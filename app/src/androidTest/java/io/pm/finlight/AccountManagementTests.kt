@@ -415,6 +415,6 @@ class AccountManagementTests {
         composeTestRule.onNodeWithText(cardName).assertExists()
         composeTestRule.onNodeWithText("Limit: ₹2,00,000").assertExists()
         composeTestRule.onNodeWithText("0%").assertExists()
-        composeTestRule.onNodeWithText("spent", substring = true).assertExists()
+        composeTestRule.onNodeWithText("unbilled", substring = true).assertExists()
     }
 }
