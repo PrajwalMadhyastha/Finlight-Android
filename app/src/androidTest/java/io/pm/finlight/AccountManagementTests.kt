@@ -364,8 +364,9 @@ class AccountManagementTests {
 
         // Verify AccountDetailScreen displays Credit Card metrics
         composeTestRule.waitUntil(timeoutMillis = 8000) {
-            composeTestRule.onAllNodesWithText("Current Cycle Spend").fetchSemanticsNodes().isNotEmpty()
+            composeTestRule.onAllNodesWithText("Total Unbilled").fetchSemanticsNodes().isNotEmpty()
         }
+        composeTestRule.onNodeWithText("Personal Spend:", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("Credit Utilization").assertIsDisplayed()
         composeTestRule.onNodeWithText("Limit:", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("Available:", substring = true).assertIsDisplayed()
