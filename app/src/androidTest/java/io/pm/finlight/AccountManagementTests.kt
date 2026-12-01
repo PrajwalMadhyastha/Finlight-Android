@@ -357,6 +357,7 @@ class AccountManagementTests {
 
         // Verify credit card account is in the list with utilization info
         composeTestRule.onNodeWithText(cardName).assertExists()
+        composeTestRule.onNodeWithText("Unbilled:", substring = true).assertExists()
         composeTestRule.onNodeWithText("0.0% used", substring = true).assertExists()
 
         // Navigate to detail
