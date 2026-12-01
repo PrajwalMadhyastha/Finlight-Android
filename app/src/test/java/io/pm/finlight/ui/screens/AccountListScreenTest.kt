@@ -22,6 +22,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import java.text.NumberFormat
+import java.util.Locale
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [Build.VERSION_CODES.UPSIDE_DOWN_CAKE], application = TestApplication::class)
@@ -30,37 +32,23 @@ class AccountListScreenTest {
     val composeTestRule = createComposeRule()
 
     private val navController: NavController = mockk(relaxed = true)
+    private val currencyFormat: NumberFormat = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN"))
 
     @Test
     fun `AccountListScreen renders account named Bank of India without crashing`() {
-        val mockViewModel: AccountViewModel =
-            mockk(relaxed = true) {
-                every { accountsWithBalance } returns
-                    MutableStateFlow(
-                        listOf(
-                            AccountWithBalance(
-                                account = Account(id = 1, name = "Bank of India", type = "Savings"),
-                                balance = 25000.0,
-                            ),
-                            AccountWithBalance(
-                                account = Account(id = 2, name = "BOI Savings", type = "Savings"),
-                                balance = 15000.0,
-                            ),
-                        ),
-                    )
-                every { isSelectionModeActive } returns MutableStateFlow(false)
-                every { selectedAccountIds } returns MutableStateFlow(emptySet())
-                every { suggestedMerges } returns MutableStateFlow(emptyList())
-                every { creditCardMetrics } returns MutableStateFlow(emptyMap())
-                every { uiEvent } returns MutableSharedFlow()
-            }
-
-        composeTestRule.setContent {
-            AccountListScreen(
-                navController = navController,
-                viewModel = mockViewModel,
-            )
-        }
+        renderAccountListScreen(
+            accounts =
+                listOf(
+                    AccountWithBalance(
+                        account = Account(id = 1, name = "Bank of India", type = "Savings"),
+                        balance = 25000.0,
+                    ),
+                    AccountWithBalance(
+                        account = Account(id = 2, name = "BOI Savings", type = "Savings"),
+                        balance = 15000.0,
+                    ),
+                ),
+        )
 
         // Verify items display without throwing 'Unknown command for: R' or any other exception
         composeTestRule.onNodeWithText("Bank of India").assertIsDisplayed()
@@ -82,44 +70,111 @@ class AccountListScreenTest {
     }
 
     @Test
-    fun `AccountListScreen renders credit card with metrics and utilization indicator`() {
+    fun `AccountListScreen renders credit card with metrics and omits personal spend when zero delta`() {
+        renderSingleCreditCard(
+            creditLimit = 100000.0,
+            currentCycleSpend = 25000.0,
+            currentCycleUnbilled = 25000.0,
+            utilizationPercentage = 25.0f,
+            daysRemainingInCycle = 11,
+        )
+
+        composeTestRule.onNodeWithText("HDFC Regalia").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Unbilled: ${currencyFormat.format(25000.0)} / ${currencyFormat.format(100000.0)}").assertIsDisplayed()
+        composeTestRule.onNodeWithText("25.0% used • 11d left").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Personal spend:", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun `AccountListScreen renders personal spend caption with limit when excluded or repaid amount exists`() {
+        renderSingleCreditCard(
+            creditLimit = 100000.0,
+            currentCycleSpend = 20000.0,
+            currentCycleUnbilled = 25000.0,
+            utilizationPercentage = 25.0f,
+            daysRemainingInCycle = 11,
+        )
+
+        composeTestRule.onNodeWithText("Unbilled: ${currencyFormat.format(25000.0)} / ${currencyFormat.format(100000.0)}").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Personal spend: ${currencyFormat.format(20000.0)}").assertIsDisplayed()
+    }
+
+    @Test
+    fun `AccountListScreen renders unbilled and personal spend caption without limit`() {
+        renderSingleCreditCard(
+            creditLimit = null,
+            currentCycleSpend = 6000.0,
+            currentCycleUnbilled = 9000.0,
+            utilizationPercentage = null,
+            daysRemainingInCycle = 7,
+        )
+
+        composeTestRule.onNodeWithText("Unbilled: ${currencyFormat.format(9000.0)} • 7d left").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Personal spend: ${currencyFormat.format(6000.0)}").assertIsDisplayed()
+    }
+
+    @Test
+    fun `AccountListScreen omits personal spend caption when delta is sub-paisa`() {
+        renderSingleCreditCard(
+            creditLimit = null,
+            currentCycleSpend = 10000.0,
+            currentCycleUnbilled = 10000.004,
+            utilizationPercentage = null,
+            daysRemainingInCycle = 7,
+        )
+
+        composeTestRule.onNodeWithText("Unbilled: ${currencyFormat.format(10000.004)} • 7d left").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Personal spend:", substring = true).assertDoesNotExist()
+    }
+
+    private fun renderSingleCreditCard(
+        creditLimit: Double?,
+        currentCycleSpend: Double,
+        currentCycleUnbilled: Double,
+        utilizationPercentage: Float?,
+        daysRemainingInCycle: Int,
+    ) {
+        val account =
+            AccountWithBalance(
+                account =
+                    Account(
+                        id = 10,
+                        name = "HDFC Regalia",
+                        type = "Credit Card",
+                        creditLimit = creditLimit,
+                        billingCycleDay = 15,
+                    ),
+                balance = -currentCycleUnbilled,
+            )
+        val metrics =
+            CreditCardMetrics(
+                creditLimit = creditLimit,
+                billingCycleDay = 15,
+                currentCycleSpend = currentCycleSpend,
+                availableLimit = creditLimit?.let { (it - currentCycleUnbilled).coerceAtLeast(0.0) },
+                utilizationPercentage = utilizationPercentage,
+                cycleStartDate = 1729036800000L,
+                cycleEndDate = 1731628800000L,
+                daysRemainingInCycle = daysRemainingInCycle,
+                currentCycleUnbilled = currentCycleUnbilled,
+            )
+        renderAccountListScreen(
+            accounts = listOf(account),
+            metrics = mapOf(10 to metrics),
+        )
+    }
+
+    private fun renderAccountListScreen(
+        accounts: List<AccountWithBalance>,
+        metrics: Map<Int, CreditCardMetrics> = emptyMap(),
+    ) {
         val mockViewModel: AccountViewModel =
             mockk(relaxed = true) {
-                every { accountsWithBalance } returns
-                    MutableStateFlow(
-                        listOf(
-                            AccountWithBalance(
-                                account =
-                                    Account(
-                                        id = 10,
-                                        name = "HDFC Regalia",
-                                        type = "Credit Card",
-                                        creditLimit = 100000.0,
-                                        billingCycleDay = 15,
-                                    ),
-                                balance = -25000.0,
-                            ),
-                        ),
-                    )
+                every { accountsWithBalance } returns MutableStateFlow(accounts)
                 every { isSelectionModeActive } returns MutableStateFlow(false)
                 every { selectedAccountIds } returns MutableStateFlow(emptySet())
                 every { suggestedMerges } returns MutableStateFlow(emptyList())
-                every { creditCardMetrics } returns
-                    MutableStateFlow(
-                        mapOf(
-                            10 to
-                                CreditCardMetrics(
-                                    creditLimit = 100000.0,
-                                    billingCycleDay = 15,
-                                    currentCycleSpend = 25000.0,
-                                    availableLimit = 75000.0,
-                                    utilizationPercentage = 25.0f,
-                                    cycleStartDate = 1729036800000L,
-                                    cycleEndDate = 1731628800000L,
-                                    daysRemainingInCycle = 11,
-                                ),
-                        ),
-                    )
+                every { creditCardMetrics } returns MutableStateFlow(metrics)
                 every { uiEvent } returns MutableSharedFlow()
             }
 
@@ -129,8 +184,5 @@ class AccountListScreenTest {
                 viewModel = mockViewModel,
             )
         }
-
-        composeTestRule.onNodeWithText("HDFC Regalia").assertIsDisplayed()
-        composeTestRule.onNodeWithText("25.0% used • 11d left").assertIsDisplayed()
     }
 }
