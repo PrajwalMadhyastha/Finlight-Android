@@ -94,8 +94,8 @@ class AccountViewModel(
             } else {
                 val accountMetricFlows =
                     creditCardAccounts.map { acc ->
-                        transactionRepository.getTransactionsForAccount(acc.id).map { txns ->
-                            acc.id to calculateCreditCardMetrics(acc, txns)
+                        observeAccountCreditCardMetrics(acc).map { metrics ->
+                            acc.id to metrics
                         }
                     }
                 combine(accountMetricFlows) { pairs ->
@@ -279,50 +279,76 @@ class AccountViewModel(
             if (account == null || !account.isCreditCard) {
                 flowOf(null)
             } else {
-                transactionRepository.getTransactionsForAccount(accountId).map { txns ->
-                    calculateCreditCardMetrics(account, txns)
-                }
+                observeAccountCreditCardMetrics(account)
             }
         }
     }
 
+    private fun observeAccountCreditCardMetrics(account: Account): Flow<CreditCardMetrics?> =
+        combine(
+            transactionRepository.getTransactionsForAccount(account.id),
+            transactionRepository.getReimbursementsForAccountExpenses(account.id),
+        ) { txns, reimbursements ->
+            calculateCreditCardMetrics(account, txns, reimbursements = reimbursements)
+        }
+
     /**
-     * Calculates the credit card utilization metrics for a given billing cycle.
+     * Calculates dual-metric credit card utilization metrics for a given billing cycle:
+     * - [CreditCardMetrics.currentCycleSpend]: Net personal spend excluding `isExcluded` items and
+     *   bill-payment transfers (`linkedTransferId != null`).
+     * - [CreditCardMetrics.currentCycleUnbilled]: Total unbilled card liability, including
+     *   `isExcluded` card expenses and external reimbursements (`accountId != account.id`) linked
+     *   to in-cycle expenses, while keeping direct card reimbursements (`accountId == account.id`)
+     *   and non-excluded non-transfer card refunds deducted.
      *
-     * Note: Current cycle spend is calculated as `(expenseSum - incomeSum).coerceAtLeast(0.0)`.
-     * `incomeSum` accounts for merchant refunds during the active billing cycle; note that any
-     * bill payments (transfers) with a linkedTransferId are excluded from incomeSum to prevent
-     * repayments from zeroing out current-cycle spend.
+     * Available limit and utilization percentage are computed against [CreditCardMetrics.currentCycleUnbilled].
      */
     fun calculateCreditCardMetrics(
         account: Account,
         transactions: List<Transaction>,
         currentTimeMillis: Long = System.currentTimeMillis(),
+        reimbursements: List<Transaction> = emptyList(),
     ): CreditCardMetrics? {
         if (!account.isCreditCard) return null
 
         val billingDay = account.billingCycleDay ?: 1
         val (cycleStart, cycleEnd) = DateUtils.getCreditCardBillingCycleRange(billingDay, currentTimeMillis)
 
-        val cycleTransactions =
-            transactions.filter {
-                it.date in cycleStart..cycleEnd && !it.isExcluded
-            }
+        val allCycleTransactions = transactions.filter { it.date in cycleStart..cycleEnd }
+        val cycleTransactions = allCycleTransactions.filter { !it.isExcluded }
 
-        val expenseSum =
+        val personalExpenseSum =
             cycleTransactions
                 .filter { it.transactionType == TransactionType.EXPENSE }
                 .sumOf { it.amount }
-        val incomeSum =
+        // Non-excluded, non-transfer credits (merchant refunds) reduce both personal spend and unbilled liability;
+        // direct card reimbursements are marked isExcluded = true so they are not double-deducted here.
+        val nonExcludedIncomeSum =
             cycleTransactions
                 .filter { it.transactionType == TransactionType.INCOME && it.linkedTransferId == null }
                 .sumOf { it.amount }
 
-        val currentCycleSpend = (expenseSum - incomeSum).coerceAtLeast(0.0)
+        val currentCycleSpend = (personalExpenseSum - nonExcludedIncomeSum).coerceAtLeast(0.0)
+
+        val allCycleExpenses = allCycleTransactions.filter { it.transactionType == TransactionType.EXPENSE }
+        val allCycleExpenseSum = allCycleExpenses.sumOf { it.amount }
+        val cycleExpenseIds = allCycleExpenses.map { it.id }.toSet()
+
+        val externalReimbursementsSum =
+            reimbursements
+                .filter {
+                    it.transactionType == TransactionType.INCOME &&
+                        it.parentReimbursementId != null &&
+                        it.parentReimbursementId in cycleExpenseIds &&
+                        it.accountId != account.id
+                }.sumOf { it.amount }
+
+        val currentCycleUnbilled =
+            (allCycleExpenseSum + externalReimbursementsSum - nonExcludedIncomeSum).coerceAtLeast(0.0)
 
         val limit = account.creditLimit?.takeIf { it > 0.0 }
-        val availableLimit = limit?.let { (it - currentCycleSpend).coerceAtLeast(0.0) }
-        val utilization = limit?.let { ((currentCycleSpend / it) * 100.0).toFloat().coerceIn(0f, 1000f) }
+        val availableLimit = limit?.let { (it - currentCycleUnbilled).coerceAtLeast(0.0) }
+        val utilization = limit?.let { ((currentCycleUnbilled / it) * 100.0).toFloat().coerceIn(0f, 1000f) }
 
         val daysRemaining =
             max(
@@ -339,6 +365,7 @@ class AccountViewModel(
             cycleStartDate = cycleStart,
             cycleEndDate = cycleEnd,
             daysRemainingInCycle = daysRemaining,
+            currentCycleUnbilled = currentCycleUnbilled,
         )
     }
 
