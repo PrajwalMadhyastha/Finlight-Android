@@ -127,6 +127,38 @@ class AccountDetailScreenTest {
     }
 
     @Test
+    fun `header hides Excluded or Repaid when fractional amounts round to identical whole rupees`() {
+        setAccountDetailContent(
+            metrics =
+                buildMetrics(
+                    currentCycleSpend = 999.6,
+                    currentCycleUnbilled = 1000.4,
+                ),
+        )
+
+        composeTestRule.onNodeWithText("Total Unbilled").assertIsDisplayed()
+        composeTestRule.onNodeWithText("₹1,000").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Personal Spend: ₹1,000").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Excluded / Repaid:", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun `header displays consistent Excluded or Repaid when fractional amounts round to different whole rupees`() {
+        setAccountDetailContent(
+            metrics =
+                buildMetrics(
+                    currentCycleSpend = 1000.4,
+                    currentCycleUnbilled = 1000.6,
+                ),
+        )
+
+        composeTestRule.onNodeWithText("Total Unbilled").assertIsDisplayed()
+        composeTestRule.onNodeWithText("₹1,001").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Personal Spend: ₹1,000").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Excluded / Repaid: ₹1").assertIsDisplayed()
+    }
+
+    @Test
     fun `header hides Excluded or Repaid when delta is zero`() {
         setAccountDetailContent(
             metrics =

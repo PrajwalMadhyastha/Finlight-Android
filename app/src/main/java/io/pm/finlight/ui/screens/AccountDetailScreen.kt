@@ -46,6 +46,8 @@ import io.pm.finlight.ui.theme.IncomeGreenLight
 import io.pm.finlight.ui.theme.getUtilizationColor
 import io.pm.finlight.ui.viewmodel.AccountViewModel
 import io.pm.finlight.utils.FormatUtils
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.text.NumberFormat
 import java.util.*
 
@@ -183,8 +185,10 @@ private fun AccountDetailHeader(
 ) {
     val currencyFormat =
         remember {
-            NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN"))
-                .apply { maximumFractionDigits = 0 }
+            NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN")).apply {
+                maximumFractionDigits = 0
+                roundingMode = RoundingMode.HALF_EVEN
+            }
         }
     val balanceColor =
         when {
@@ -226,6 +230,14 @@ private fun AccountDetailHeader(
             )
 
             if (creditCardMetrics != null) {
+                val roundedUnbilled =
+                    BigDecimal.valueOf(creditCardMetrics.currentCycleUnbilled)
+                        .setScale(0, RoundingMode.HALF_EVEN)
+                val roundedSpend =
+                    BigDecimal.valueOf(creditCardMetrics.currentCycleSpend)
+                        .setScale(0, RoundingMode.HALF_EVEN)
+                val displayedExcludedDelta = roundedUnbilled.subtract(roundedSpend)
+
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = "Total Unbilled",
@@ -233,20 +245,20 @@ private fun AccountDetailHeader(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = currencyFormat.format(creditCardMetrics.currentCycleUnbilled),
+                        text = currencyFormat.format(roundedUnbilled),
                         style = MaterialTheme.typography.displaySmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Personal Spend: ${currencyFormat.format(creditCardMetrics.currentCycleSpend)}",
+                        text = "Personal Spend: ${currencyFormat.format(roundedSpend)}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (creditCardMetrics.excludedAndRepaidAmount > 0.5) {
+                    if (displayedExcludedDelta > BigDecimal.ZERO) {
                         Text(
-                            text = "Excluded / Repaid: ${currencyFormat.format(creditCardMetrics.excludedAndRepaidAmount)}",
+                            text = "Excluded / Repaid: ${currencyFormat.format(displayedExcludedDelta)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

@@ -244,4 +244,51 @@ class TransactionQueryDaoTest {
             writeDao.insert(skippedTxn)
             assertTrue(queryDao.hasExecutedTransactionForRuleSince(skippedRuleId, cycleStart))
         }
+
+    @Test
+    fun testGetTransactionsForAccountExcludesPendingAndSkippedDrafts() =
+        runTest {
+            val confirmed =
+                Transaction(
+                    description = "Confirmed Swipe",
+                    amount = 1200.0,
+                    date = 3000L,
+                    transactionType = TransactionType.EXPENSE,
+                    accountId = 1,
+                    categoryId = 1,
+                    notes = null,
+                    status = TransactionStatus.CONFIRMED,
+                )
+            val pending =
+                Transaction(
+                    description = "Pending Recurring",
+                    amount = 500.0,
+                    date = 4000L,
+                    transactionType = TransactionType.EXPENSE,
+                    accountId = 1,
+                    categoryId = 1,
+                    notes = null,
+                    status = TransactionStatus.PENDING,
+                )
+            val skipped =
+                Transaction(
+                    description = "Skipped Recurring",
+                    amount = 700.0,
+                    date = 5000L,
+                    transactionType = TransactionType.EXPENSE,
+                    accountId = 1,
+                    categoryId = 1,
+                    notes = null,
+                    status = TransactionStatus.SKIPPED,
+                )
+
+            writeDao.insert(confirmed)
+            writeDao.insert(pending)
+            writeDao.insert(skipped)
+
+            val result = queryDao.getTransactionsForAccount(1).first()
+            assertEquals(1, result.size)
+            assertEquals("Confirmed Swipe", result.first().description)
+            assertEquals(TransactionStatus.CONFIRMED, result.first().status)
+        }
 }

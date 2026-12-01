@@ -1,12 +1,21 @@
 package io.pm.finlight.ui.components.dashboard
 
 import android.os.Build
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.height
 import androidx.navigation.NavController
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.mockk.mockk
@@ -144,6 +153,54 @@ class DashboardCardsTest {
         composeTestRule.onNodeWithText("ICICI Amazon Pay").assertIsDisplayed()
         composeTestRule.onNodeWithText("₹8,500 unbilled").assertIsDisplayed()
         composeTestRule.onNodeWithText("12d left in cycle").assertIsDisplayed()
+    }
+
+    @Test
+    fun accountsCarouselCard_largeFontScale_expandsWithoutClippingBottomText() {
+        val accounts =
+            listOf(
+                fakeAccount(id = 2, name = "Axis Credit Card", type = "Credit Card", limit = 100000.0, balance = -15000.0),
+            )
+        val metrics =
+            mapOf(
+                2 to
+                    fakeCreditCardMetrics(
+                        creditLimit = 100000.0,
+                        currentCycleSpend = 12000.0,
+                        currentCycleUnbilled = 15000.0,
+                        availableLimit = 85000.0,
+                        utilizationPercentage = 15.0f,
+                        daysRemainingInCycle = 10,
+                    ),
+            )
+
+        composeTestRule.setContent {
+            val currentDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(density = currentDensity.density, fontScale = 2.0f),
+            ) {
+                PersonalFinanceAppTheme {
+                    AccountsCarouselCard(
+                        accounts = accounts,
+                        creditCardMetrics = metrics,
+                        navController = navController,
+                    )
+                }
+            }
+        }
+
+        val unbilledNode = composeTestRule.onNodeWithText("₹15,000 unbilled • 10d left")
+        unbilledNode.assertIsDisplayed()
+        val clippedBounds = unbilledNode.getBoundsInRoot()
+        val unclippedBounds = unbilledNode.getUnclippedBoundsInRoot()
+        assertEquals(unclippedBounds.height.value, clippedBounds.height.value, 0.5f)
+        val cardBounds =
+            composeTestRule
+                .onNode(
+                    matcher = hasClickAction() and hasAnyDescendant(hasText("Axis Credit Card")),
+                    useUnmergedTree = true,
+                ).getBoundsInRoot()
+        assert(cardBounds.height.value > 124f)
     }
 
     @Test

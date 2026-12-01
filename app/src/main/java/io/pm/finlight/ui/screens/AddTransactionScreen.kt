@@ -153,7 +153,7 @@ fun AddTransactionScreen(
     val historyManualTransactions by viewModel.historyManualTransactions.collectAsState()
     val merchantPredictions by viewModel.merchantPredictions.collectAsState()
 
-    val selectedDateTime by rememberSaveable(
+    var selectedDateTime by rememberSaveable(
         stateSaver =
             Saver<Calendar, Long>(
                 save = { it.timeInMillis },
@@ -186,7 +186,10 @@ fun AddTransactionScreen(
                 val dateFormat = FormatUtils.getFormatter("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
                 initialDataMap["Date"]?.let {
                     try {
-                        selectedDateTime.time = dateFormat.parse(it) ?: Date()
+                        selectedDateTime =
+                            (selectedDateTime.clone() as Calendar).apply {
+                                time = dateFormat.parse(it) ?: Date()
+                            }
                     } catch (_: Exception) {
                     }
                 }
@@ -264,7 +267,7 @@ fun AddTransactionScreen(
     )
 
     val isTravelModeActive =
-        remember(travelModeSettings, selectedDateTime) {
+        remember(travelModeSettings, selectedDateTime.timeInMillis) {
             travelModeSettings?.let {
                 it.isEnabled &&
                     selectedDateTime.timeInMillis >= it.startDate &&
@@ -466,6 +469,7 @@ fun AddTransactionScreen(
             navController.popBackStack()
         },
         selectedDateTime = selectedDateTime,
+        onDateTimeChanged = { selectedDateTime = it },
         amount = amount.toDoubleOrNull() ?: 0.0,
         popupContainerColor = popupContainerColor,
         activeGoals = activeGoals,
