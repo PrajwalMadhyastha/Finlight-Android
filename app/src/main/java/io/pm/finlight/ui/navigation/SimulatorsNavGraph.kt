@@ -1,8 +1,11 @@
 package io.pm.finlight.ui.navigation
 
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
+import io.pm.finlight.di.FinlightViewModelFactory
 import io.pm.finlight.ui.screens.AnnualSimulatorScreen
 import io.pm.finlight.ui.screens.WhatIfSimulatorScreen
 import io.pm.finlight.ui.viewmodel.AnnualSimulatorViewModel
@@ -16,7 +19,8 @@ fun NavGraphBuilder.simulatorsNavGraph(navController: NavController) {
         popEnterTransition = standardPopEnterTransition,
         popExitTransition = standardPopExitTransition,
     ) {
-        val whatIfViewModel: WhatIfViewModel = resolveActivityViewModel()
+        val context = LocalContext.current
+        val whatIfViewModel: WhatIfViewModel = viewModel(factory = FinlightViewModelFactory.create(context))
         WhatIfSimulatorScreen(navController, whatIfViewModel)
     }
 
@@ -27,7 +31,8 @@ fun NavGraphBuilder.simulatorsNavGraph(navController: NavController) {
         popEnterTransition = standardPopEnterTransition,
         popExitTransition = standardPopExitTransition,
     ) {
-        val annualSimulatorViewModel: AnnualSimulatorViewModel = resolveActivityViewModel()
+        val context = LocalContext.current
+        val annualSimulatorViewModel: AnnualSimulatorViewModel = viewModel(factory = FinlightViewModelFactory.create(context))
         AnnualSimulatorScreen(navController, annualSimulatorViewModel)
     }
 }

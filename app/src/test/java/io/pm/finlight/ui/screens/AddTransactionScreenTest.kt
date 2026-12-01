@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.mockk.mockk
 import io.pm.finlight.Account
 import io.pm.finlight.Category
 import io.pm.finlight.Tag
@@ -20,6 +21,7 @@ import io.pm.finlight.TransactionType
 import io.pm.finlight.TravelModeSettings
 import io.pm.finlight.TripType
 import io.pm.finlight.data.model.MerchantPrediction
+import io.pm.finlight.ui.screens.addtransaction.AddTransactionDialogs
 import io.pm.finlight.ui.screens.addtransaction.AmountComposer
 import io.pm.finlight.ui.screens.addtransaction.OrbitalChipsSection
 import io.pm.finlight.ui.screens.addtransaction.PredictionCarousel
@@ -33,6 +35,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import java.util.Calendar
 import java.util.Date
 
 @RunWith(AndroidJUnit4::class)
@@ -276,5 +279,51 @@ class AddTransactionScreenTest {
 
         assertNotNull(selectedDetails)
         assertEquals(302, selectedDetails?.transaction?.id)
+    }
+
+    @Test
+    fun addTransactionDialogs_confirmingTimePicker_emitsClonedCalendarWithoutMutatingInput() {
+        val initialCalendar =
+            Calendar.getInstance().apply {
+                set(2026, Calendar.NOVEMBER, 10, 14, 30, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+        val initialTimeInMillis = initialCalendar.timeInMillis
+        var emittedCalendar: Calendar? = null
+        var dismissed = false
+
+        composeTestRule.setContent {
+            PersonalFinanceAppTheme {
+                AddTransactionDialogs(
+                    showDatePicker = false,
+                    onDismissDatePicker = {},
+                    showTimePicker = true,
+                    onDismissTimePicker = { dismissed = true },
+                    showCreateAccountDialog = false,
+                    onDismissCreateAccount = {},
+                    showCreateCategoryDialog = false,
+                    onDismissCreateCategory = {},
+                    showGoalAllocationDialog = null,
+                    onDismissGoalAllocation = {},
+                    selectedDateTime = initialCalendar,
+                    onDateTimeChanged = { emittedCalendar = it },
+                    amount = 100.0,
+                    popupContainerColor = androidx.compose.ui.graphics.Color.White,
+                    activeGoals = emptyList(),
+                    isCategoryNudgeActive = false,
+                    viewModel = mockk(relaxed = true),
+                    goalViewModel = mockk(relaxed = true),
+                    navController = mockk(relaxed = true),
+                    onOpenTimePicker = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("OK").performClick()
+
+        assertTrue(dismissed)
+        assertNotNull(emittedCalendar)
+        assertTrue(emittedCalendar !== initialCalendar)
+        assertEquals(initialTimeInMillis, initialCalendar.timeInMillis)
     }
 }

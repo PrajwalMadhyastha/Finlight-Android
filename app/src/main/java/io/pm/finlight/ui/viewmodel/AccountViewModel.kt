@@ -22,6 +22,7 @@ import io.pm.finlight.ISettingsRepository
 import io.pm.finlight.ITransactionRepository
 import io.pm.finlight.Transaction
 import io.pm.finlight.TransactionDetails
+import io.pm.finlight.TransactionStatus
 import io.pm.finlight.TransactionType
 import io.pm.finlight.domain.usecase.MergeAccountsUseCase
 import io.pm.finlight.isCreditCard
@@ -314,7 +315,10 @@ class AccountViewModel(
         val billingDay = account.billingCycleDay ?: 1
         val (cycleStart, cycleEnd) = DateUtils.getCreditCardBillingCycleRange(billingDay, currentTimeMillis)
 
-        val allCycleTransactions = transactions.filter { it.date in cycleStart..cycleEnd }
+        val allCycleTransactions =
+            transactions.filter {
+                it.status == TransactionStatus.CONFIRMED && it.date in cycleStart..cycleEnd
+            }
         val cycleTransactions = allCycleTransactions.filter { !it.isExcluded }
 
         val personalExpenseSum =
@@ -337,7 +341,8 @@ class AccountViewModel(
         val externalReimbursementsSum =
             reimbursements
                 .filter {
-                    it.transactionType == TransactionType.INCOME &&
+                    it.status == TransactionStatus.CONFIRMED &&
+                        it.transactionType == TransactionType.INCOME &&
                         it.parentReimbursementId != null &&
                         it.parentReimbursementId in cycleExpenseIds &&
                         it.accountId != account.id
@@ -371,7 +376,10 @@ class AccountViewModel(
 
     fun getAccountBalance(accountId: Int): Flow<Long> {
         return transactionRepository.getTransactionsForAccount(accountId).map { transactions ->
-            transactions.sumOf { if (it.transactionType == TransactionType.INCOME) it.amount else -it.amount }.roundToLong()
+            transactions
+                .filter { it.status == TransactionStatus.CONFIRMED }
+                .sumOf { if (it.transactionType == TransactionType.INCOME) it.amount else -it.amount }
+                .roundToLong()
         }
     }
 

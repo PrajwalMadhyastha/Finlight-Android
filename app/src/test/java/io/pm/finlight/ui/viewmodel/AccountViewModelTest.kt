@@ -1139,6 +1139,7 @@ class AccountViewModelTest : BaseViewModelTest() {
         isExcluded: Boolean = false,
         linkedTransferId: Int? = null,
         parentReimbursementId: Int? = null,
+        status: TransactionStatus = TransactionStatus.CONFIRMED,
     ) = Transaction(
         id = id,
         description = "Txn $id",
@@ -1151,6 +1152,7 @@ class AccountViewModelTest : BaseViewModelTest() {
         isExcluded = isExcluded,
         linkedTransferId = linkedTransferId,
         parentReimbursementId = parentReimbursementId,
+        status = status,
     )
 
     @Test
@@ -1336,4 +1338,34 @@ class AccountViewModelTest : BaseViewModelTest() {
                 cancelAndIgnoreRemainingEvents()
             }
         }
+
+    @Test
+    fun `calculateCreditCardMetrics ignores PENDING and SKIPPED recurring drafts`() {
+        val now = novTimestamp(10, 12)
+        val card = testCreditCard(limit = 50000.0)
+        val txns =
+            listOf(
+                testTxn(id = 101, amount = 2500.0, date = novTimestamp(5), status = TransactionStatus.CONFIRMED),
+                testTxn(id = 102, amount = 1500.0, date = novTimestamp(6), status = TransactionStatus.PENDING),
+                testTxn(id = 103, amount = 900.0, date = novTimestamp(7), status = TransactionStatus.SKIPPED),
+            )
+        val reimbursements =
+            listOf(
+                testTxn(
+                    id = 201,
+                    amount = 400.0,
+                    date = novTimestamp(8),
+                    accountId = 1,
+                    type = TransactionType.INCOME,
+                    isExcluded = true,
+                    parentReimbursementId = 101,
+                    status = TransactionStatus.PENDING,
+                ),
+            )
+
+        val metrics = viewModel.calculateCreditCardMetrics(card, txns, now, reimbursements)!!
+        assertEquals(2500.0, metrics.currentCycleSpend, 0.01)
+        assertEquals(2500.0, metrics.currentCycleUnbilled, 0.01)
+        assertEquals(47500.0, metrics.availableLimit ?: 0.0, 0.01)
+    }
 }

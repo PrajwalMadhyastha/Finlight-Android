@@ -39,6 +39,7 @@ fun AddTransactionDialogs(
     showGoalAllocationDialog: Long?,
     onDismissGoalAllocation: () -> Unit,
     selectedDateTime: Calendar,
+    onDateTimeChanged: (Calendar) -> Unit,
     amount: Double,
     popupContainerColor: Color,
     activeGoals: List<Goal>,
@@ -56,9 +57,13 @@ fun AddTransactionDialogs(
                 TextButton(onClick = {
                     datePickerState.selectedDateMillis?.let {
                         val cal = Calendar.getInstance().apply { timeInMillis = it }
-                        selectedDateTime.set(Calendar.YEAR, cal.get(Calendar.YEAR))
-                        selectedDateTime.set(Calendar.MONTH, cal.get(Calendar.MONTH))
-                        selectedDateTime.set(Calendar.DAY_OF_MONTH, cal.get(Calendar.DAY_OF_MONTH))
+                        val updated =
+                            (selectedDateTime.clone() as Calendar).apply {
+                                set(Calendar.YEAR, cal.get(Calendar.YEAR))
+                                set(Calendar.MONTH, cal.get(Calendar.MONTH))
+                                set(Calendar.DAY_OF_MONTH, cal.get(Calendar.DAY_OF_MONTH))
+                            }
+                        onDateTimeChanged(updated)
                     }
                     onDismissDatePicker()
                     onOpenTimePicker()
@@ -91,8 +96,12 @@ fun AddTransactionDialogs(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    selectedDateTime.set(Calendar.HOUR_OF_DAY, timePickerState.hour)
-                    selectedDateTime.set(Calendar.MINUTE, timePickerState.minute)
+                    val updated =
+                        (selectedDateTime.clone() as Calendar).apply {
+                            set(Calendar.HOUR_OF_DAY, timePickerState.hour)
+                            set(Calendar.MINUTE, timePickerState.minute)
+                        }
+                    onDateTimeChanged(updated)
                     onDismissTimePicker()
                 }) { Text("OK") }
             },

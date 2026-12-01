@@ -7,9 +7,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
@@ -102,13 +102,14 @@ private fun AccountItem(
         modifier =
             Modifier
                 .width(190.dp)
-                .height(124.dp)
+                .heightIn(min = 124.dp)
                 .clickable { navController.navigate("account_detail/${account.account.id}") },
     ) {
         Column(
             modifier =
                 Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .heightIn(min = 124.dp)
                     .padding(14.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -117,7 +118,7 @@ private fun AccountItem(
                 contentDescription = "${account.account.name} Logo",
                 modifier = Modifier.height(24.dp),
             )
-            Column {
+            Column(modifier = Modifier.padding(top = 8.dp)) {
                 Text(
                     text = account.account.name,
                     style = MaterialTheme.typography.bodyMedium,
