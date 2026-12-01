@@ -147,6 +147,19 @@ class TransactionRepositoryDomainDaoTest {
         }
 
     @Test
+    fun testDelegationToGetReimbursementsForAccountExpenses() =
+        runTest {
+            val reimbursement = Transaction(id = 3, description = "Splitwise Refund", amount = 250.0, date = 2000L, accountId = 5, categoryId = 1, transactionType = TransactionType.INCOME, notes = null, parentReimbursementId = 10)
+            every { reimbursementDao.getReimbursementsForAccountExpenses(7) } returns flowOf(listOf(reimbursement))
+
+            repository.getReimbursementsForAccountExpenses(7).test {
+                assertEquals(listOf(reimbursement), awaitItem())
+                awaitComplete()
+            }
+            verify(exactly = 1) { reimbursementDao.getReimbursementsForAccountExpenses(7) }
+        }
+
+    @Test
     fun testDelegationToFindPotentialTransfers() =
         runTest {
             val candidate = Transaction(id = 2, description = "Income", amount = 100.0, date = 1000L, accountId = 2, categoryId = 1, transactionType = TransactionType.INCOME, notes = null)

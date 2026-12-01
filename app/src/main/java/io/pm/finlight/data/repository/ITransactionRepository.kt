@@ -254,6 +254,8 @@ interface ITransactionRepository {
 
     fun getReimbursementsForExpense(expenseId: Int): Flow<List<TransactionDetails>>
 
+    fun getReimbursementsForAccountExpenses(accountId: Int): Flow<List<Transaction>>
+
     fun getCandidateReimbursements(excludeExpenseId: Int): Flow<List<TransactionDetails>>
 
     fun getLinkedExpenseForReimbursement(incomeId: Int): Flow<TransactionDetails?>

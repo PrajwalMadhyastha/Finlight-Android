@@ -498,6 +498,9 @@ class TransactionRepository(
     override fun getReimbursementsForExpense(expenseId: Int): Flow<List<TransactionDetails>> =
         transactionReimbursementDao.getReimbursementsForExpense(expenseId)
 
+    override fun getReimbursementsForAccountExpenses(accountId: Int): Flow<List<Transaction>> =
+        transactionReimbursementDao.getReimbursementsForAccountExpenses(accountId)
+
     override fun getCandidateReimbursements(excludeExpenseId: Int): Flow<List<TransactionDetails>> =
         transactionReimbursementDao.getCandidateReimbursements(excludeExpenseId)
 
