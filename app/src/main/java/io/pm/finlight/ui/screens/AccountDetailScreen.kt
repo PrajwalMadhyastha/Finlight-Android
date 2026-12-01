@@ -228,16 +228,30 @@ private fun AccountDetailHeader(
             if (creditCardMetrics != null) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = "Current Cycle Spend",
+                        text = "Total Unbilled",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = currencyFormat.format(creditCardMetrics.currentCycleSpend),
+                        text = currencyFormat.format(creditCardMetrics.currentCycleUnbilled),
                         style = MaterialTheme.typography.displaySmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Personal Spend: ${currencyFormat.format(creditCardMetrics.currentCycleSpend)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (creditCardMetrics.excludedAndRepaidAmount > 0.5) {
+                        Text(
+                            text = "Excluded / Repaid: ${currencyFormat.format(creditCardMetrics.excludedAndRepaidAmount)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
                     val cycleDateFormatter = remember { FormatUtils.getFormatter("dd MMM", Locale.getDefault()) }
                     val startFormatted = cycleDateFormatter.format(Date(creditCardMetrics.cycleStartDate))
                     val endFormatted = cycleDateFormatter.format(Date(creditCardMetrics.cycleEndDate))
