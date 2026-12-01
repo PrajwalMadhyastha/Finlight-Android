@@ -256,7 +256,7 @@ private fun AccountListItem(
                     Spacer(Modifier.height(2.dp))
                     if (creditCardMetrics.creditLimit != null) {
                         Text(
-                            text = "Spent: ${currencyFormat.format(creditCardMetrics.currentCycleSpend)} / ${currencyFormat.format(creditCardMetrics.creditLimit)}",
+                            text = "Unbilled: ${currencyFormat.format(creditCardMetrics.currentCycleUnbilled)} / ${currencyFormat.format(creditCardMetrics.creditLimit)}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -278,8 +278,16 @@ private fun AccountListItem(
                         )
                     } else {
                         Text(
-                            text = "Spent: ${currencyFormat.format(creditCardMetrics.currentCycleSpend)} • ${creditCardMetrics.daysRemainingInCycle}d left",
+                            text = "Unbilled: ${currencyFormat.format(creditCardMetrics.currentCycleUnbilled)} • ${creditCardMetrics.daysRemainingInCycle}d left",
                             style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (creditCardMetrics.excludedAndRepaidAmount >= 0.01) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "Personal spend: ${currencyFormat.format(creditCardMetrics.currentCycleSpend)}",
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }

@@ -99,34 +99,51 @@ class DashboardCardsTest {
         val metrics =
             mapOf(
                 2 to
-                    CreditCardMetrics(
+                    fakeCreditCardMetrics(
                         creditLimit = 100000.0,
-                        billingCycleDay = 15,
-                        currentCycleSpend = 15000.0,
+                        currentCycleSpend = 12000.0,
+                        currentCycleUnbilled = 15000.0,
                         availableLimit = 85000.0,
                         utilizationPercentage = 15.0f,
-                        cycleStartDate = 1000L,
-                        cycleEndDate = 2000L,
                         daysRemainingInCycle = 10,
                     ),
             )
 
-        composeTestRule.setContent {
-            PersonalFinanceAppTheme {
-                AccountsCarouselCard(
-                    accounts = accounts,
-                    creditCardMetrics = metrics,
-                    navController = navController,
-                )
-            }
-        }
+        renderAccountsCarousel(accounts = accounts, metrics = metrics)
 
         composeTestRule.onNodeWithText("HDFC Bank").assertIsDisplayed()
         composeTestRule.onNodeWithText("Axis Credit Card").assertIsDisplayed()
         composeTestRule.onNodeWithText("15%").assertIsDisplayed()
+        composeTestRule.onNodeWithText("₹15,000 unbilled • 10d left").assertIsDisplayed()
 
         composeTestRule.onNodeWithText("HDFC Bank").performClick()
         verify { navController.navigate("account_detail/1") }
+    }
+
+    @Test
+    fun accountsCarouselCard_noLimitCreditCard_rendersUnbilledCopy() {
+        val accounts =
+            listOf(
+                fakeAccount(id = 3, name = "ICICI Amazon Pay", type = "Credit Card", limit = null, balance = -8500.0),
+            )
+        val metrics =
+            mapOf(
+                3 to
+                    fakeCreditCardMetrics(
+                        creditLimit = null,
+                        currentCycleSpend = 5000.0,
+                        currentCycleUnbilled = 8500.0,
+                        availableLimit = null,
+                        utilizationPercentage = null,
+                        daysRemainingInCycle = 12,
+                    ),
+            )
+
+        renderAccountsCarousel(accounts = accounts, metrics = metrics)
+
+        composeTestRule.onNodeWithText("ICICI Amazon Pay").assertIsDisplayed()
+        composeTestRule.onNodeWithText("₹8,500 unbilled").assertIsDisplayed()
+        composeTestRule.onNodeWithText("12d left in cycle").assertIsDisplayed()
     }
 
     @Test
@@ -249,6 +266,40 @@ class DashboardCardsTest {
         composeTestRule.onNodeWithTag("btn_annual_simulator").performClick()
         verify { navController.navigate("annual_simulator") }
     }
+
+    private fun renderAccountsCarousel(
+        accounts: List<AccountWithBalance>,
+        metrics: Map<Int, CreditCardMetrics>,
+    ) {
+        composeTestRule.setContent {
+            PersonalFinanceAppTheme {
+                AccountsCarouselCard(
+                    accounts = accounts,
+                    creditCardMetrics = metrics,
+                    navController = navController,
+                )
+            }
+        }
+    }
+
+    private fun fakeCreditCardMetrics(
+        creditLimit: Double?,
+        currentCycleSpend: Double,
+        currentCycleUnbilled: Double,
+        availableLimit: Double?,
+        utilizationPercentage: Float?,
+        daysRemainingInCycle: Int,
+    ) = CreditCardMetrics(
+        creditLimit = creditLimit,
+        billingCycleDay = 15,
+        currentCycleSpend = currentCycleSpend,
+        availableLimit = availableLimit,
+        utilizationPercentage = utilizationPercentage,
+        cycleStartDate = 1000L,
+        cycleEndDate = 2000L,
+        daysRemainingInCycle = daysRemainingInCycle,
+        currentCycleUnbilled = currentCycleUnbilled,
+    )
 
     private fun fakeAccount(
         id: Int,

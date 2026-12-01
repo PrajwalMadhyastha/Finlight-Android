@@ -165,7 +165,7 @@ private fun AccountItem(
                         )
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            text = "${currencyFormat.format(metrics.currentCycleSpend)} spent • ${metrics.daysRemainingInCycle}d left",
+                            text = "${currencyFormat.format(metrics.currentCycleUnbilled)} unbilled • ${metrics.daysRemainingInCycle}d left",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -173,7 +173,7 @@ private fun AccountItem(
                         )
                     } else {
                         Text(
-                            text = "${currencyFormat.format(metrics.currentCycleSpend)} spent",
+                            text = "${currencyFormat.format(metrics.currentCycleUnbilled)} unbilled",
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface,
