@@ -1,43 +1,78 @@
 package io.pm.finlight.ui.screens
 
+import android.app.Application
 import android.os.Build
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextInputSelection
+import androidx.compose.ui.text.TextRange
+import androidx.lifecycle.SavedStateHandle
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
 import io.pm.finlight.Account
+import io.pm.finlight.AccountRepository
 import io.pm.finlight.Category
+import io.pm.finlight.CategoryRepository
+import io.pm.finlight.MerchantCategoryMappingRepository
+import io.pm.finlight.MerchantMappingRepository
+import io.pm.finlight.MerchantRenameRuleRepository
+import io.pm.finlight.SettingsRepository
 import io.pm.finlight.Tag
+import io.pm.finlight.TagRepository
 import io.pm.finlight.TestApplication
 import io.pm.finlight.Transaction
 import io.pm.finlight.TransactionDetails
+import io.pm.finlight.TransactionRepository
 import io.pm.finlight.TransactionType
+import io.pm.finlight.TransactionViewModel
 import io.pm.finlight.TravelModeSettings
 import io.pm.finlight.TripType
 import io.pm.finlight.data.model.MerchantPrediction
+import io.pm.finlight.ui.components.MerchantPredictionSheet
+import io.pm.finlight.ui.screens.addtransaction.AddTransactionBottomSheet
 import io.pm.finlight.ui.screens.addtransaction.AddTransactionDialogs
 import io.pm.finlight.ui.screens.addtransaction.AmountComposer
+import io.pm.finlight.ui.screens.addtransaction.ComposerSheet
 import io.pm.finlight.ui.screens.addtransaction.OrbitalChipsSection
 import io.pm.finlight.ui.screens.addtransaction.PredictionCarousel
 import io.pm.finlight.ui.screens.addtransaction.QuickFillCarousel
 import io.pm.finlight.ui.screens.addtransaction.TransactionHistorySheet
 import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
+import io.pm.finlight.utils.DefaultDispatcherProvider
+import kotlinx.coroutines.flow.flowOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.Calendar
 import java.util.Date
+import java.util.concurrent.TimeUnit
 
+@OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [Build.VERSION_CODES.UPSIDE_DOWN_CAKE], application = TestApplication::class)
 class AddTransactionScreenTest {
@@ -325,5 +360,267 @@ class AddTransactionScreenTest {
         assertNotNull(emittedCalendar)
         assertTrue(emittedCalendar !== initialCalendar)
         assertEquals(initialTimeInMillis, initialCalendar.timeInMillis)
+    }
+
+    private fun createTestTransactionViewModel(predictions: List<MerchantPrediction>): TransactionViewModel {
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val transactionRepo =
+            mockk<TransactionRepository>(relaxed = true).apply {
+                every { searchMerchants(any()) } returns flowOf(predictions)
+                every { getRecentManualTransactions(any()) } returns flowOf(emptyList())
+                every { getTransactionDetailsForRange(any(), any(), any(), any(), any()) } returns flowOf(emptyList())
+                every { getFinancialSummaryForRangeFlow(any(), any()) } returns flowOf(null)
+                every { getSpendingByCategoryForMonth(any(), any(), any(), any(), any(), any()) } returns flowOf(emptyList())
+                every { getSpendingByMerchantForMonth(any(), any(), any(), any(), any(), any()) } returns flowOf(emptyList())
+                every { getFirstTransactionDate() } returns flowOf(null)
+                every { getMonthlyTrends(any()) } returns flowOf(emptyList())
+            }
+        val accountRepo =
+            mockk<AccountRepository>(relaxed = true).apply {
+                every { allAccounts } returns flowOf(listOf(sampleAccount))
+            }
+        val categoryRepo =
+            mockk<CategoryRepository>(relaxed = true).apply {
+                every { allCategories } returns flowOf(listOf(sampleCategory))
+                coEvery { getAllCategoriesSnapshot() } returns listOf(sampleCategory)
+            }
+        val tagRepo =
+            mockk<TagRepository>(relaxed = true).apply {
+                every { allTags } returns flowOf(listOf(sampleTag))
+            }
+        val settingsRepo =
+            mockk<SettingsRepository>(relaxed = true).apply {
+                every { getHasSeenOnboarding() } returns flowOf(true)
+                every { getGoalIncomeThreshold() } returns flowOf(5000)
+                every { getTravelModeSettings() } returns flowOf(null)
+                every { getPrivacyModeEnabled() } returns flowOf(false)
+                every { getOverallBudgetForMonth(any(), any()) } returns flowOf(0f)
+            }
+        val merchantRenameRepo =
+            mockk<MerchantRenameRuleRepository>(relaxed = true).apply {
+                every { getAliasesAsMap() } returns flowOf(emptyMap())
+                every { getAllRules() } returns flowOf(emptyList())
+            }
+        val merchantCatRepo =
+            mockk<MerchantCategoryMappingRepository>(relaxed = true).apply {
+                every { getAllMappings() } returns flowOf(emptyList())
+            }
+        val merchantMapRepo =
+            mockk<MerchantMappingRepository>(relaxed = true).apply {
+                every { allMappings } returns flowOf(emptyList())
+            }
+        return TransactionViewModel(
+            application = application,
+            transactionRepository = transactionRepo,
+            accountRepository = accountRepo,
+            categoryRepository = categoryRepo,
+            tagRepository = tagRepo,
+            settingsRepository = settingsRepo,
+            smsRepository = mockk(relaxed = true),
+            merchantRenameRuleRepository = merchantRenameRepo,
+            merchantCategoryMappingRepository = merchantCatRepo,
+            merchantMappingRepository = merchantMapRepo,
+            splitTransactionRepository = mockk(relaxed = true),
+            resolveTravelModeTagUseCase = mockk(relaxed = true),
+            mergeTransactionsUseCase = mockk(relaxed = true),
+            dispatcherProvider = DefaultDispatcherProvider(),
+            manageReimbursementUseCase = mockk(relaxed = true),
+            autoSaveSmsTransactionUseCase = mockk(relaxed = true),
+            customSmsRuleRepository = mockk(relaxed = true),
+            ignoreRuleRepository = mockk(relaxed = true),
+            smsParseTemplateRepository = mockk(relaxed = true),
+            savedStateHandle = SavedStateHandle(),
+        )
+    }
+
+    private fun waitForPredictionText(text: String) {
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+            composeTestRule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun renderMerchantPredictionSheet(
+        viewModel: TransactionViewModel,
+        queryChanges: MutableList<String>,
+        onPredictionSelected: (MerchantPrediction) -> Unit = {},
+        onManualSave: (String) -> Unit = {},
+    ) {
+        composeTestRule.setContent {
+            PersonalFinanceAppTheme {
+                MerchantPredictionSheet(
+                    viewModel = viewModel,
+                    initialDescription = "",
+                    onQueryChanged = { queryChanges.add(it) },
+                    onPredictionSelected = onPredictionSelected,
+                    onManualSave = onManualSave,
+                    onDismiss = {},
+                )
+            }
+        }
+    }
+
+    @Test
+    fun merchantPredictionSheet_imeComposingFinishAfterPredictionClick_doesNotRevertQuery() {
+        val milkPrediction = samplePrediction(description = "Milk", categoryId = sampleCategory.id, accountId = sampleAccount.id)
+        val viewModel = createTestTransactionViewModel(predictions = listOf(milkPrediction))
+        val queryChanges = mutableListOf<String>()
+        var selectedPrediction: MerchantPrediction? = null
+
+        renderMerchantPredictionSheet(
+            viewModel = viewModel,
+            queryChanges = queryChanges,
+            onPredictionSelected = { selectedPrediction = it },
+        )
+
+        val inputNode = composeTestRule.onNodeWithTag("description_text_field")
+        inputNode.performTextInput("Mi")
+        waitForPredictionText("Milk")
+
+        // Selection-only TextFieldValue emission (same text) must not re-fire onQueryChanged
+        queryChanges.clear()
+        inputNode.performTextInputSelection(TextRange(0, 1))
+        composeTestRule.waitForIdle()
+        assertTrue("Selection-only update must not emit onQueryChanged, got: $queryChanges", queryChanges.isEmpty())
+
+        // Click prediction and verify post-selection IME finish/selection events do not emit onQueryChanged("Mi")
+        composeTestRule.onNodeWithText("Milk").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("Milk", selectedPrediction?.description)
+
+        queryChanges.clear()
+        inputNode.performTextInputSelection(TextRange(0, 2))
+        composeTestRule.waitForIdle()
+        assertTrue("Post-selection TextFieldValue update must not emit onQueryChanged, got: $queryChanges", queryChanges.isEmpty())
+    }
+
+    @Test
+    fun merchantPredictionSheet_manualSaveCommitsAndIgnoresTrailingSelectionUpdates() {
+        val viewModel = createTestTransactionViewModel(predictions = emptyList())
+        val queryChanges = mutableListOf<String>()
+        var manualSaved: String? = null
+
+        renderMerchantPredictionSheet(
+            viewModel = viewModel,
+            queryChanges = queryChanges,
+            onManualSave = { manualSaved = it },
+        )
+
+        val inputNode = composeTestRule.onNodeWithTag("description_text_field")
+        inputNode.performTextInput("Bakery")
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("merchant_save_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("Bakery", manualSaved)
+
+        queryChanges.clear()
+        inputNode.performTextInputSelection(TextRange(0, 3))
+        composeTestRule.waitForIdle()
+        assertTrue("Post-save TextFieldValue update must not emit onQueryChanged, got: $queryChanges", queryChanges.isEmpty())
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Test
+    fun addTransactionBottomSheet_merchantPredictionSelected_updatesDescriptionAndSurvivesDismiss() {
+        val milkPrediction = samplePrediction(description = "Milk", categoryId = sampleCategory.id, accountId = sampleAccount.id)
+        val viewModel = createTestTransactionViewModel(predictions = listOf(milkPrediction))
+        var activeSheet by mutableStateOf<ComposerSheet?>(ComposerSheet.Merchant)
+
+        composeTestRule.setContent {
+            val merchantDescription by viewModel.addTransactionDescription.collectAsState()
+            val selectedCategory by viewModel.addTransactionCategory.collectAsState()
+            PersonalFinanceAppTheme {
+                AddTransactionBottomSheet(
+                    activeSheet = activeSheet,
+                    onDismissSheet = { activeSheet = null },
+                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                    containerColor = Color.White,
+                    accounts = listOf(sampleAccount),
+                    categories = listOf(sampleCategory),
+                    selectedCategory = selectedCategory,
+                    allTags = listOf(sampleTag),
+                    selectedTags = emptySet(),
+                    notes = "",
+                    historyTransactions = emptyList(),
+                    merchantDescription = merchantDescription,
+                    viewModel = viewModel,
+                    isCategoryNudgeActive = false,
+                    onCategoryNudgeSave = {},
+                    onNotesConfirmed = {},
+                    onQuickFillSelected = {},
+                    onOpenCreateAccount = {},
+                    onOpenCreateCategory = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("description_text_field").performTextInput("Mi")
+        waitForPredictionText("Milk")
+
+        composeTestRule.onNodeWithText("Milk").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("Milk", viewModel.addTransactionDescription.value)
+        assertEquals(sampleCategory.id, viewModel.addTransactionCategory.value?.id)
+        assertEquals(sampleAccount.id, viewModel.addTransactionAccount.value?.id)
+
+        // Re-open ComposerSheet.Merchant, type a different query, and Cancel — prior description must remain "Milk"
+        activeSheet = ComposerSheet.Merchant
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("description_text_field").performTextInput("Coffee")
+        composeTestRule.onNodeWithText("Cancel").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("Milk", viewModel.addTransactionDescription.value)
+    }
+
+    @Test
+    fun amountComposer_externalPredictionUpdate_updatesTextAndMovesCursorToEnd() {
+        val milkPrediction = samplePrediction(description = "Milk", categoryId = sampleCategory.id, accountId = sampleAccount.id)
+        var description by mutableStateOf("")
+
+        composeTestRule.setContent {
+            PersonalFinanceAppTheme {
+                Column {
+                    AmountComposer(
+                        amount = "",
+                        onAmountChange = {},
+                        focusRequester = FocusRequester(),
+                        description = description,
+                        onDescriptionChange = { description = it },
+                        onDescriptionClick = {},
+                        isTravelMode = false,
+                        travelModeSettings = null,
+                        highlightDescription = false,
+                        isDescriptionEntered = description.isNotBlank(),
+                        hasInteractedWithNumpad = false,
+                    )
+                    PredictionCarousel(
+                        predictions = listOf(milkPrediction),
+                        onPredictionSelected = { description = it.description },
+                    )
+                }
+            }
+        }
+
+        val descriptionField = composeTestRule.onNodeWithTag("description_text_field")
+        descriptionField.performTextInput("Mi")
+        assertEquals("Mi", description)
+
+        // Selection-only update on AmountComposer must not drop or alter description
+        descriptionField.performTextInputSelection(TextRange(0, 2))
+        composeTestRule.waitForIdle()
+        assertEquals("Mi", description)
+
+        composeTestRule.onNodeWithText("Milk").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("Milk", description)
+        descriptionField.assertTextEquals("Milk")
+
+        // Subsequent input must append at the end ("Milk!") rather than mid-word ("Mi!lk")
+        descriptionField.performTextInput("!")
+        assertEquals("Milk!", description)
     }
 }

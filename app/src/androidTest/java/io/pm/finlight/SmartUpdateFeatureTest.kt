@@ -82,12 +82,21 @@ class SmartUpdateFeatureTest {
 
         // 6. Select Account
         composeTestRule.onNodeWithTag("account_select_chip").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5000) {
+            composeTestRule.onAllNodesWithText(TestDataSeeder.ACCOUNT_WALLET_NAME).fetchSemanticsNodes().isNotEmpty()
+        }
         composeTestRule.onNodeWithText(TestDataSeeder.ACCOUNT_WALLET_NAME).performClick()
+        composeTestRule.waitForIdle()
 
         // 7. Select Category
         if (!isIncome) {
             composeTestRule.onNodeWithTag("category_select_chip").performClick()
+            composeTestRule.waitUntil(timeoutMillis = 5000) {
+                composeTestRule.onAllNodesWithText("Select Category").fetchSemanticsNodes().isNotEmpty() &&
+                    composeTestRule.onAllNodesWithText(TestDataSeeder.CATEGORY_FOOD_NAME).fetchSemanticsNodes().isNotEmpty()
+            }
             composeTestRule.onAllNodesWithText(TestDataSeeder.CATEGORY_FOOD_NAME).onLast().performClick()
+            composeTestRule.waitForIdle()
         }
 
         // 8. Save

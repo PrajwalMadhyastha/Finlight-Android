@@ -49,6 +49,7 @@ fun MerchantPredictionSheet(
     var currentDescription by remember {
         mutableStateOf(TextFieldValue(initialDescription, TextRange(initialDescription.length)))
     }
+    var isSelectionCommitted by remember { mutableStateOf(false) }
     val predictions by viewModel.merchantPredictions.collectAsState()
     val focusRequester = remember { FocusRequester() }
 
@@ -96,8 +97,11 @@ fun MerchantPredictionSheet(
             OutlinedTextField(
                 value = currentDescription,
                 onValueChange = {
+                    val previousText = currentDescription.text
                     currentDescription = it
-                    onQueryChanged(it.text)
+                    if (!isSelectionCommitted && it.text != previousText) {
+                        onQueryChanged(it.text)
+                    }
                 },
                 label = { Text("Search or enter new merchant") },
                 modifier =
@@ -116,7 +120,15 @@ fun MerchantPredictionSheet(
                     items(predictions, key = { "${it.description}_${it.categoryId}_${it.accountId}" }) { prediction ->
                         PredictionItem(
                             prediction = prediction,
-                            onClick = { onPredictionSelected(prediction) },
+                            onClick = {
+                                isSelectionCommitted = true
+                                currentDescription =
+                                    TextFieldValue(
+                                        prediction.description,
+                                        TextRange(prediction.description.length),
+                                    )
+                                onPredictionSelected(prediction)
+                            },
                         )
                     }
                 }
@@ -144,7 +156,10 @@ fun MerchantPredictionSheet(
                 TextButton(onClick = onDismiss) { Text("Cancel") }
                 Spacer(Modifier.width(8.dp))
                 Button(
-                    onClick = { onManualSave(currentDescription.text) },
+                    onClick = {
+                        isSelectionCommitted = true
+                        onManualSave(currentDescription.text)
+                    },
                     enabled = currentDescription.text.isNotBlank(),
                     modifier = Modifier.testTag("merchant_save_button")
                 ) {
