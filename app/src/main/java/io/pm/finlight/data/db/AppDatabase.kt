@@ -55,7 +55,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         GoalContribution::class,
         MergeRecord::class,
     ],
-    version = 59,
+    version = 60,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -1099,6 +1099,15 @@ abstract class AppDatabase : RoomDatabase() {
                 }
             }
 
+        // --- Migration 59→60: Add displayOrder to accounts table for custom account ordering ---
+        val MIGRATION_59_60 =
+            object : Migration(59, 60) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE accounts ADD COLUMN displayOrder INTEGER NOT NULL DEFAULT 0")
+                    Log.i("Migration_59_60", "Added displayOrder column to accounts table.")
+                }
+            }
+
         @androidx.annotation.VisibleForTesting
         fun setTestInstance(database: AppDatabase) {
             INSTANCE = database
@@ -1145,6 +1154,7 @@ abstract class AppDatabase : RoomDatabase() {
                             MIGRATION_56_57,
                             MIGRATION_57_58,
                             MIGRATION_58_59,
+                            MIGRATION_59_60,
                         )
                         .fallbackToDestructiveMigration()
                         .addCallback(DatabaseCallback(context))

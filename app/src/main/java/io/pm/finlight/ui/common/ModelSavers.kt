@@ -41,6 +41,7 @@ val AccountSaver: Saver<Account?, Any> =
                     account.type,
                     if (creditLimit != null) creditLimit.toString() else "",
                     account.billingCycleDay ?: -1,
+                    account.displayOrder,
                 )
             }
         },
@@ -50,12 +51,14 @@ val AccountSaver: Saver<Account?, Any> =
             } else {
                 val limitStr = list[3] as String
                 val billingDay = list[4] as Int
+                val displayOrder = if (list.size > 5) list[5] as Int else 0
                 Account(
                     id = list[0] as Int,
                     name = list[1] as String,
                     type = list[2] as String,
                     creditLimit = limitStr.toDoubleOrNull(),
                     billingCycleDay = if (billingDay == -1) null else billingDay,
+                    displayOrder = displayOrder,
                 )
             }
         },

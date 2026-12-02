@@ -3,13 +3,17 @@ package io.pm.finlight.ui.screens
 import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.navigation.NavController
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import io.pm.finlight.Account
 import io.pm.finlight.AccountWithBalance
 import io.pm.finlight.CreditCardMetrics
@@ -127,6 +131,58 @@ class AccountListScreenTest {
         composeTestRule.onNodeWithText("Personal spend:", substring = true).assertDoesNotExist()
     }
 
+    @Test
+    fun `AccountListScreen in reorder mode shows contextual top bar, hides merge suggestion, and handles buttons`() {
+        val accountA = AccountWithBalance(Account(id = 1, name = "Alpha Bank", type = "Bank"), 1000.0)
+        val accountB = AccountWithBalance(Account(id = 2, name = "Beta Wallet", type = "Cash"), 500.0)
+        val accounts = listOf(accountA, accountB)
+        val mockVm =
+            renderAccountListScreen(
+                accounts = accounts,
+                isReorderMode = true,
+                reorderDraftAccounts = accounts,
+                suggestedMerges = listOf(accountA.account to accountB.account),
+            )
+
+        composeTestRule.onNodeWithText("Reorder Accounts").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Done").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Cancel Reorder").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Potential Duplicates Found").assertDoesNotExist()
+
+        composeTestRule.onNodeWithContentDescription("Move Alpha Bank up").assertIsNotEnabled()
+        composeTestRule.onNodeWithContentDescription("Move Alpha Bank down").assertIsEnabled()
+        composeTestRule.onNodeWithContentDescription("Move Beta Wallet up").assertIsEnabled()
+        composeTestRule.onNodeWithContentDescription("Move Beta Wallet down").assertIsNotEnabled()
+
+        composeTestRule.onNodeWithContentDescription("Move Alpha Bank down").performClick()
+        verify { mockVm.moveReorderAccount(0, 1) }
+
+        composeTestRule.onNodeWithContentDescription("Move Beta Wallet up").performClick()
+        verify { mockVm.moveReorderAccount(1, 0) }
+
+        composeTestRule.onNodeWithText("Done").performClick()
+        verify { mockVm.saveReorder() }
+
+        composeTestRule.onNodeWithContentDescription("Cancel Reorder").performClick()
+        verify { mockVm.cancelReorderMode() }
+    }
+
+    @Test
+    fun `AccountListScreen with initialReorder true invokes enterReorderMode once`() {
+        val mockVm =
+            renderAccountListScreen(
+                accounts =
+                    listOf(
+                        AccountWithBalance(Account(id = 1, name = "Alpha", type = "Bank"), 100.0),
+                        AccountWithBalance(Account(id = 2, name = "Beta", type = "Cash"), 200.0),
+                    ),
+                initialReorder = true,
+            )
+
+        composeTestRule.waitForIdle()
+        verify(exactly = 1) { mockVm.enterReorderMode(null) }
+    }
+
     private fun renderSingleCreditCard(
         creditLimit: Double?,
         currentCycleSpend: Double,
@@ -167,13 +223,19 @@ class AccountListScreenTest {
     private fun renderAccountListScreen(
         accounts: List<AccountWithBalance>,
         metrics: Map<Int, CreditCardMetrics> = emptyMap(),
-    ) {
+        isReorderMode: Boolean = false,
+        reorderDraftAccounts: List<AccountWithBalance> = emptyList(),
+        suggestedMerges: List<Pair<Account, Account>> = emptyList(),
+        initialReorder: Boolean = false,
+    ): AccountViewModel {
         val mockViewModel: AccountViewModel =
             mockk(relaxed = true) {
                 every { accountsWithBalance } returns MutableStateFlow(accounts)
                 every { isSelectionModeActive } returns MutableStateFlow(false)
                 every { selectedAccountIds } returns MutableStateFlow(emptySet())
-                every { suggestedMerges } returns MutableStateFlow(emptyList())
+                every { isReorderModeActive } returns MutableStateFlow(isReorderMode)
+                every { this@mockk.reorderDraftAccounts } returns MutableStateFlow(reorderDraftAccounts)
+                every { this@mockk.suggestedMerges } returns MutableStateFlow(suggestedMerges)
                 every { creditCardMetrics } returns MutableStateFlow(metrics)
                 every { uiEvent } returns MutableSharedFlow()
             }
@@ -182,7 +244,9 @@ class AccountListScreenTest {
             AccountListScreen(
                 navController = navController,
                 viewModel = mockViewModel,
+                initialReorder = initialReorder,
             )
         }
+        return mockViewModel
     }
 }

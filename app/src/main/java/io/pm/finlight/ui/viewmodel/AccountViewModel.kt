@@ -29,9 +29,12 @@ import io.pm.finlight.isCreditCard
 import io.pm.finlight.utils.DateUtils
 import io.pm.finlight.utils.DefaultDispatcherProvider
 import io.pm.finlight.utils.DispatcherProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -79,6 +82,17 @@ class AccountViewModel(
 
     private val _selectedAccountIds = MutableStateFlow<Set<Int>>(emptySet())
     val selectedAccountIds = _selectedAccountIds.asStateFlow()
+
+    private val _isReorderModeActive = MutableStateFlow(false)
+    val isReorderModeActive: StateFlow<Boolean> = _isReorderModeActive.asStateFlow()
+
+    private val _reorderDraftAccounts = MutableStateFlow<List<AccountWithBalance>>(emptyList())
+    val reorderDraftAccounts: StateFlow<List<AccountWithBalance>> = _reorderDraftAccounts.asStateFlow()
+
+    private var enterReorderJob: Job? = null
+
+    @Volatile
+    private var isSavingReorder = false
 
     private val _suggestedMerges = MutableStateFlow<List<Pair<Account, Account>>>(emptyList())
     val suggestedMerges = _suggestedMerges.asStateFlow()
@@ -179,6 +193,7 @@ class AccountViewModel(
     }
 
     fun enterSelectionModeWithSuggestions(accounts: List<Account>) {
+        resetReorderState()
         _isSelectionModeActive.value = true
         _selectedAccountIds.value = accounts.map { it.id }.toSet()
     }
@@ -223,8 +238,94 @@ class AccountViewModel(
     }
 
     fun enterSelectionMode(accountId: Int?) {
+        resetReorderState()
         _isSelectionModeActive.value = true
         _selectedAccountIds.value = accountId?.let { setOf(it) } ?: emptySet()
+    }
+
+    fun enterReorderMode(initialAccounts: List<AccountWithBalance>? = null) {
+        enterReorderJob?.cancel()
+        enterReorderJob = null
+        clearSelectionMode()
+
+        if (initialAccounts != null) {
+            applyReorderSnapshot(initialAccounts)
+            return
+        }
+
+        enterReorderJob =
+            viewModelScope.launch(dispatcherProvider.io) {
+                try {
+                    val snapshot = repository.accountsWithBalance.firstOrNull() ?: emptyList()
+                    ensureActive()
+                    applyReorderSnapshot(snapshot)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e("AccountViewModel", "Error loading accounts for reorder", e)
+                    _reorderDraftAccounts.value = emptyList()
+                    _isReorderModeActive.value = false
+                    _uiEvent.send("Error loading accounts for reorder: ${e.message}")
+                }
+            }
+    }
+
+    private fun applyReorderSnapshot(accounts: List<AccountWithBalance>) {
+        val snapshot = accounts.distinctBy { it.account.id }
+        if (snapshot.size < 2) {
+            _reorderDraftAccounts.value = emptyList()
+            _isReorderModeActive.value = false
+            _uiEvent.trySend("Add at least 2 accounts to reorder.")
+        } else {
+            _reorderDraftAccounts.value = snapshot
+            _isReorderModeActive.value = true
+        }
+    }
+
+    fun moveReorderAccount(
+        fromIndex: Int,
+        toIndex: Int,
+    ) {
+        val currentList = _reorderDraftAccounts.value
+        if (fromIndex !in currentList.indices || toIndex !in currentList.indices || fromIndex == toIndex) return
+        _reorderDraftAccounts.value =
+            currentList.toMutableList().apply {
+                add(toIndex, removeAt(fromIndex))
+            }
+    }
+
+    fun saveReorder() {
+        if (!_isReorderModeActive.value || isSavingReorder) return
+        val orderedIds = _reorderDraftAccounts.value.map { it.account.id }
+        if (orderedIds.isEmpty()) {
+            cancelReorderMode()
+            return
+        }
+        isSavingReorder = true
+        viewModelScope.launch(dispatcherProvider.io) {
+            try {
+                repository.updateAccountOrders(orderedIds)
+                resetReorderState()
+                _uiEvent.send("Account order saved.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiEvent.send("Error saving account order: ${e.message}")
+            } finally {
+                isSavingReorder = false
+            }
+        }
+    }
+
+    fun cancelReorderMode() {
+        resetReorderState()
+    }
+
+    private fun resetReorderState() {
+        enterReorderJob?.cancel()
+        enterReorderJob = null
+        _isReorderModeActive.value = false
+        _reorderDraftAccounts.value = emptyList()
     }
 
     fun toggleAccountSelection(accountId: Int) {

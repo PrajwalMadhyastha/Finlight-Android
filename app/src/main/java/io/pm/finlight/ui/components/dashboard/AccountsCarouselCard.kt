@@ -11,10 +11,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -25,13 +30,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import androidx.navigation.compose.rememberNavController
+import io.pm.finlight.Account
 import io.pm.finlight.AccountWithBalance
 import io.pm.finlight.CreditCardMetrics
 import io.pm.finlight.isCreditCard
 import io.pm.finlight.ui.components.GlassPanel
 import io.pm.finlight.ui.components.rememberSafeBankLogoPainter
+import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
 import io.pm.finlight.ui.theme.getUtilizationColor
 import java.text.NumberFormat
 import java.util.Locale
@@ -60,6 +69,19 @@ fun AccountsCarouselCard(
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
             )
+            if (accounts.size >= 2) {
+                IconButton(
+                    onClick = { navController.navigate("account_list?reorder=true") },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SwapVert,
+                        contentDescription = "Reorder Accounts",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
             Text(
                 text = "View All",
                 style = MaterialTheme.typography.labelLarge,
@@ -205,5 +227,26 @@ private fun AccountItem(
                 }
             }
         }
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun AccountsCarouselCardPreview() {
+    PersonalFinanceAppTheme {
+        AccountsCarouselCard(
+            accounts =
+                listOf(
+                    AccountWithBalance(
+                        account = Account(id = 1, name = "HDFC Salary", type = "Bank", displayOrder = 0),
+                        balance = 85000.0,
+                    ),
+                    AccountWithBalance(
+                        account = Account(id = 2, name = "Cash Wallet", type = "Cash", displayOrder = 1),
+                        balance = 3200.0,
+                    ),
+                ),
+            navController = rememberNavController(),
+        )
     }
 }

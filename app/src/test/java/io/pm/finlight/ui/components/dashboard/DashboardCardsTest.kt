@@ -130,6 +130,30 @@ class DashboardCardsTest {
     }
 
     @Test
+    fun accountsCarouselCard_hidesReorderWhenLessThanTwoAccounts_andShowsAndNavigatesWhenTwoOrMore() {
+        val singleAccount = listOf(fakeAccount(id = 1, name = "HDFC Bank", balance = 50000.0))
+        renderAccountsCarousel(accounts = singleAccount, metrics = emptyMap())
+        composeTestRule.onNodeWithContentDescription("Reorder Accounts").assertDoesNotExist()
+    }
+
+    @Test
+    fun accountsCarouselCard_showsReorderButtonWhenTwoOrMoreAccounts_andPreservesSuppliedOrder() {
+        val accounts =
+            listOf(
+                fakeAccount(id = 2, name = "Zebra Wallet", balance = 500.0),
+                fakeAccount(id = 1, name = "Alpha Bank", balance = 50000.0),
+            )
+        renderAccountsCarousel(accounts = accounts, metrics = emptyMap())
+
+        val zebraX = composeTestRule.onNodeWithText("Zebra Wallet").getBoundsInRoot().left
+        val alphaX = composeTestRule.onNodeWithText("Alpha Bank").getBoundsInRoot().left
+        assert(zebraX < alphaX) { "Expected Zebra Wallet ($zebraX) to render before Alpha Bank ($alphaX)" }
+
+        composeTestRule.onNodeWithContentDescription("Reorder Accounts").assertIsDisplayed().performClick()
+        verify { navController.navigate("account_list?reorder=true") }
+    }
+
+    @Test
     fun accountsCarouselCard_noLimitCreditCard_rendersUnbilledCopy() {
         val accounts =
             listOf(

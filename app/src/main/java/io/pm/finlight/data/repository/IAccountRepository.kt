@@ -58,4 +58,6 @@ interface IAccountRepository {
     suspend fun getAliasesForAccount(accountId: Int): List<AccountAlias>
 
     suspend fun findAliasByName(aliasName: String): AccountAlias?
+
+    suspend fun updateAccountOrders(orderedAccountIds: List<Int>)
 }

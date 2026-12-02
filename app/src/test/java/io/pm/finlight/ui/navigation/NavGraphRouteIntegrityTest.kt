@@ -94,7 +94,7 @@ class NavGraphRouteIntegrityTest {
                 "add_budget",
                 "edit_budget/{budgetId}",
                 "category_list",
-                "account_list",
+                "account_list?reorder={reorder}",
                 "add_account",
                 "edit_account/{accountId}",
                 "account_detail/{accountId}",
@@ -147,5 +147,19 @@ class NavGraphRouteIntegrityTest {
         val linkRecurringDest = navGraph.findNode("link_recurring_transaction/{potentialTransactionJson}")
         assertNotNull(linkRecurringDest)
         assertTrue(linkRecurringDest!!.hasDeepLink(Uri.parse("app://finlight.pm.io/link_recurring/testJson")))
+    }
+
+    @Test
+    fun testAccountListRouteResolvesDefaultAndExplicitReorderArgs() {
+        val accountListDest = navGraph.findNode("account_list?reorder={reorder}")
+        assertNotNull(accountListDest)
+
+        val defaultMatch = accountListDest!!.matchDeepLink("account_list")
+        assertNotNull(defaultMatch)
+        assertEquals(false, defaultMatch!!.matchingArgs?.getBoolean("reorder"))
+
+        val explicitTrueMatch = accountListDest.matchDeepLink("account_list?reorder=true")
+        assertNotNull(explicitTrueMatch)
+        assertEquals(true, explicitTrueMatch!!.matchingArgs?.getBoolean("reorder"))
     }
 }

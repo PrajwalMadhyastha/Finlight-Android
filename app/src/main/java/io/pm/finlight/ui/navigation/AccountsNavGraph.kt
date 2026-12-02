@@ -12,14 +12,22 @@ import io.pm.finlight.ui.viewmodel.AccountViewModel
 
 fun NavGraphBuilder.accountsNavGraph(navController: NavController) {
     composable(
-        route = "account_list",
+        route = "account_list?reorder={reorder}",
+        arguments =
+            listOf(
+                navArgument("reorder") {
+                    type = NavType.BoolType
+                    defaultValue = false
+                },
+            ),
         enterTransition = standardEnterTransition,
         exitTransition = standardExitTransition,
         popEnterTransition = standardPopEnterTransition,
         popExitTransition = standardPopExitTransition,
-    ) {
+    ) { backStackEntry ->
         val accountViewModel: AccountViewModel = resolveActivityViewModel()
-        AccountListScreen(navController, accountViewModel)
+        val initialReorder = backStackEntry.arguments?.getBoolean("reorder") ?: false
+        AccountListScreen(navController, accountViewModel, initialReorder = initialReorder)
     }
 
     composable(
