@@ -124,7 +124,7 @@ fun AddTransactionBottomSheet(
                     MerchantPredictionSheet(
                         viewModel = viewModel,
                         initialDescription = merchantDescription,
-                        onQueryChanged = { viewModel.onAddTransactionDescriptionChanged(it) },
+                        onQueryChanged = {},
                         onPredictionSelected = { prediction ->
                             viewModel.onAddTransactionDescriptionChanged(prediction.description)
                             prediction.categoryId?.let { catId ->

@@ -365,4 +365,73 @@ class TransactionCrudTests {
         // Let's use `assert(hasText("200000000"))`
         amountInput.assert(hasText("200000000"))
     }
+
+    private fun seedMilkAndOpenAddScreen() {
+        addTransactionForTest(customDescription = "Milk", customAmount = "45.0")
+        composeTestRule.onNodeWithTag("dashboard_lazy_column")
+            .performScrollToNode(hasText("Recent Transactions"))
+        composeTestRule.onNodeWithContentDescription("Add Transaction").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 8000) {
+            composeTestRule.onAllNodesWithText("Save Transaction").fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    @Test
+    fun test_predictionCarouselSelection_populatesDescriptionCategoryAndAccount() {
+        seedMilkAndOpenAddScreen()
+
+        val descriptionField = composeTestRule.onNodeWithTag("description_text_field")
+        descriptionField.performTextInput("Mi")
+        androidx.test.espresso.Espresso.closeSoftKeyboard()
+
+        composeTestRule.waitUntil(timeoutMillis = 8000) {
+            composeTestRule.onAllNodesWithText("Past Merchants").fetchSemanticsNodes().isNotEmpty() &&
+                composeTestRule.onAllNodesWithText("Milk").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeTestRule.onNodeWithText("Milk").performClick()
+        composeTestRule.waitForIdle()
+
+        descriptionField.assert(hasText("Milk"))
+        composeTestRule.onNodeWithTag("category_select_chip").assert(hasText(TestDataSeeder.CATEGORY_FOOD_NAME))
+        composeTestRule.onNodeWithTag("account_select_chip").assert(hasText(TestDataSeeder.ACCOUNT_WALLET_NAME))
+
+        // Typing after prediction selection should append at the end ("Milk!"), not mid-word
+        descriptionField.performTextInput("!")
+        androidx.test.espresso.Espresso.closeSoftKeyboard()
+        composeTestRule.waitForIdle()
+        descriptionField.assert(hasText("Milk!"))
+    }
+
+    @Test
+    fun test_merchantPredictionSheetSelection_populatesDescriptionAndSurvivesDismiss() {
+        seedMilkAndOpenAddScreen()
+
+        composeTestRule.onNodeWithContentDescription("Search Predictions").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 8000) {
+            composeTestRule.onAllNodesWithText("Search or enter new merchant").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        val searchInput = composeTestRule.onAllNodes(hasSetTextAction()).onFirst()
+        searchInput.performTextInput("Mi")
+
+        composeTestRule.waitUntil(timeoutMillis = 8000) {
+            composeTestRule.onAllNodes(
+                hasText("Milk") and hasText(TestDataSeeder.ACCOUNT_WALLET_NAME),
+            ).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeTestRule.onNode(
+            hasText("Milk") and hasText(TestDataSeeder.ACCOUNT_WALLET_NAME),
+        ).performClick()
+
+        composeTestRule.waitUntil(timeoutMillis = 8000) {
+            composeTestRule.onAllNodesWithText("Search or enter new merchant").fetchSemanticsNodes().isEmpty()
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("description_text_field").assert(hasText("Milk"))
+        composeTestRule.onNodeWithTag("category_select_chip").assert(hasText(TestDataSeeder.CATEGORY_FOOD_NAME))
+        composeTestRule.onNodeWithTag("account_select_chip").assert(hasText(TestDataSeeder.ACCOUNT_WALLET_NAME))
+    }
 }
