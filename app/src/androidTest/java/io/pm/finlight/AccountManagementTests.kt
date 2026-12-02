@@ -418,4 +418,57 @@ class AccountManagementTests {
         composeTestRule.onNodeWithText("0%").assertExists()
         composeTestRule.onNodeWithText("unbilled", substring = true).assertExists()
     }
+
+    /**
+     * Test custom account ordering from AccountListScreen and Dashboard AccountsCarouselCard,
+     * verifying persisted order reflects on both screens.
+     */
+    @Test
+    fun test_reorderAccounts_persistsAcrossAccountListAndDashboardCarousel() {
+        navigateToAccountList()
+
+        // Default seeded order is alphabetical: Test Bank (1), Test Wallet (2)
+        val initialBankY = composeTestRule.onNodeWithText(TestDataSeeder.ACCOUNT_BANK_NAME).fetchSemanticsNode().boundsInRoot.top
+        val initialWalletY = composeTestRule.onNodeWithText(TestDataSeeder.ACCOUNT_WALLET_NAME).fetchSemanticsNode().boundsInRoot.top
+        assert(initialBankY < initialWalletY) { "Expected Test Bank above Test Wallet initially" }
+
+        // Enter Reorder Mode from AccountListScreen top bar
+        composeTestRule.onNodeWithContentDescription("Reorder Accounts").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5000) {
+            composeTestRule.onAllNodesWithText("Reorder Accounts").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Move Test Wallet up above Test Bank and tap Done
+        composeTestRule.onNodeWithContentDescription("Move ${TestDataSeeder.ACCOUNT_WALLET_NAME} up").performClick()
+        composeTestRule.onNodeWithText("Done").performClick()
+
+        composeTestRule.waitUntil(timeoutMillis = 5000) {
+            composeTestRule.onAllNodesWithContentDescription("Add").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        val updatedWalletY = composeTestRule.onNodeWithText(TestDataSeeder.ACCOUNT_WALLET_NAME).fetchSemanticsNode().boundsInRoot.top
+        val updatedBankY = composeTestRule.onNodeWithText(TestDataSeeder.ACCOUNT_BANK_NAME).fetchSemanticsNode().boundsInRoot.top
+        assert(updatedWalletY < updatedBankY) { "Expected Test Wallet above Test Bank after reorder save" }
+
+        // Navigate back to Dashboard and verify AccountsCarouselCard reflects the new order
+        composeTestRule.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        composeTestRule.waitUntil(timeoutMillis = 8000) {
+            composeTestRule.onAllNodesWithTag("dashboard_lazy_column").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("dashboard_lazy_column").performScrollToNode(hasText("Accounts"))
+
+        val carouselWalletX = composeTestRule.onNodeWithText(TestDataSeeder.ACCOUNT_WALLET_NAME).fetchSemanticsNode().boundsInRoot.left
+        val carouselBankX = composeTestRule.onNodeWithText(TestDataSeeder.ACCOUNT_BANK_NAME).fetchSemanticsNode().boundsInRoot.left
+        assert(carouselWalletX < carouselBankX) { "Expected Test Wallet before Test Bank in Dashboard carousel" }
+
+        // Tapping Reorder Accounts icon on AccountsCarouselCard opens AccountListScreen directly in Reorder Mode
+        composeTestRule.onNodeWithContentDescription("Reorder Accounts").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 8000) {
+            composeTestRule.onAllNodesWithText("Reorder Accounts").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithContentDescription("Cancel Reorder").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5000) {
+            composeTestRule.onAllNodesWithContentDescription("Add").fetchSemanticsNodes().isNotEmpty()
+        }
+    }
 }

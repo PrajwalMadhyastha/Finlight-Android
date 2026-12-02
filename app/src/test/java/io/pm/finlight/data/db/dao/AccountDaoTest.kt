@@ -230,4 +230,59 @@ class AccountDaoTest {
                 cancelAndIgnoreRemainingEvents()
             }
         }
+
+    @Test
+    fun `getMaxDisplayOrder returns -1 when empty and max value when populated`() =
+        runTest {
+            accountDao.deleteAll()
+            assertEquals(-1, accountDao.getMaxDisplayOrder())
+
+            accountDao.insertAll(
+                listOf(
+                    Account(id = 10, name = "Alpha", type = "Bank", displayOrder = 2),
+                    Account(id = 11, name = "Beta", type = "Cash", displayOrder = 7),
+                ),
+            )
+            assertEquals(7, accountDao.getMaxDisplayOrder())
+        }
+
+    @Test
+    fun `updateDisplayOrder updates target row without affecting other rows`() =
+        runTest {
+            accountDao.updateDisplayOrder(account2.id, 5)
+
+            val updated2 = accountDao.getAccountByIdSync(account2.id)
+            val untouched1 = accountDao.getAccountByIdSync(account1.id)
+            assertEquals(5, updated2?.displayOrder)
+            assertEquals(0, untouched1?.displayOrder)
+        }
+
+    @Test
+    fun `queries order by displayOrder ASC then name ASC on ties`() =
+        runTest {
+            accountDao.deleteAll()
+            accountDao.insertAll(
+                listOf(
+                    Account(id = 10, name = "Zebra Bank", type = "Bank", displayOrder = 0),
+                    Account(id = 11, name = "Beta Bank", type = "Bank", displayOrder = 2),
+                    Account(id = 12, name = "Alpha Bank", type = "Bank", displayOrder = 2),
+                    Account(id = 13, name = "Gamma Bank", type = "Bank", displayOrder = 1),
+                ),
+            )
+
+            val expectedNames = listOf("Zebra Bank", "Gamma Bank", "Alpha Bank", "Beta Bank")
+
+            val snapshotNames = accountDao.getAllAccountsSnapshot().map { it.name }
+            assertEquals(expectedNames, snapshotNames)
+
+            accountDao.getAllAccounts().test {
+                assertEquals(expectedNames, awaitItem().map { it.name })
+                cancelAndIgnoreRemainingEvents()
+            }
+
+            accountDao.getAccountsWithBalance().test {
+                assertEquals(expectedNames, awaitItem().map { it.account.name })
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
 }

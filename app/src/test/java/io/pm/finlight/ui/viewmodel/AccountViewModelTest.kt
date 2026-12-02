@@ -1368,4 +1368,163 @@ class AccountViewModelTest : BaseViewModelTest() {
         assertEquals(2500.0, metrics.currentCycleUnbilled, 0.01)
         assertEquals(47500.0, metrics.availableLimit ?: 0.0, 0.01)
     }
+
+    private fun sampleReorderAccounts(count: Int = 3): List<AccountWithBalance> =
+        (1..count).map { idx ->
+            AccountWithBalance(
+                account = Account(id = idx, name = "Account $idx", type = "Bank", displayOrder = idx - 1),
+                balance = idx * 1000.0,
+            )
+        }
+
+    @Test
+    fun `enterReorderMode with initialAccounts deduplicates and clears selection mode`() =
+        runTest {
+            val items = sampleReorderAccounts(2)
+            viewModel.enterSelectionMode(1)
+
+            viewModel.enterReorderMode(initialAccounts = listOf(items[0], items[0], items[1]))
+
+            assertEquals(false, viewModel.isSelectionModeActive.value)
+            assertTrue(viewModel.selectedAccountIds.value.isEmpty())
+            assertEquals(true, viewModel.isReorderModeActive.value)
+            assertEquals(items, viewModel.reorderDraftAccounts.value)
+        }
+
+    @Test
+    fun `enterReorderMode with fewer than 2 accounts stays inactive and emits message`() =
+        runTest {
+            viewModel.uiEvent.test {
+                viewModel.enterReorderMode(initialAccounts = sampleReorderAccounts(1))
+
+                assertEquals(false, viewModel.isReorderModeActive.value)
+                assertTrue(viewModel.reorderDraftAccounts.value.isEmpty())
+                assertEquals("Add at least 2 accounts to reorder.", awaitItem())
+            }
+        }
+
+    @Test
+    fun `enterReorderMode without initialAccounts loads from repository and handles empty or error flows`() =
+        runTest {
+            val items = sampleReorderAccounts(2)
+            `when`(accountRepository.accountsWithBalance).thenReturn(flowOf(items))
+            val vmWithItems =
+                AccountViewModel(accountRepository, transactionRepository, settingsRepository, mergeAccountsUseCase, testDispatcher)
+            vmWithItems.enterReorderMode()
+            advanceUntilIdle()
+            assertEquals(true, vmWithItems.isReorderModeActive.value)
+            assertEquals(items, vmWithItems.reorderDraftAccounts.value)
+
+            `when`(accountRepository.accountsWithBalance).thenReturn(kotlinx.coroutines.flow.emptyFlow())
+            val vmEmpty =
+                AccountViewModel(accountRepository, transactionRepository, settingsRepository, mergeAccountsUseCase, testDispatcher)
+            vmEmpty.uiEvent.test {
+                vmEmpty.enterReorderMode()
+                advanceUntilIdle()
+                assertEquals(false, vmEmpty.isReorderModeActive.value)
+                assertEquals("Add at least 2 accounts to reorder.", awaitItem())
+            }
+
+            var collectCount = 0
+            `when`(accountRepository.accountsWithBalance).thenReturn(
+                kotlinx.coroutines.flow.flow {
+                    if (collectCount++ == 0) emit(emptyList()) else throw RuntimeException("DB fail")
+                },
+            )
+            val vmError =
+                AccountViewModel(accountRepository, transactionRepository, settingsRepository, mergeAccountsUseCase, testDispatcher)
+            vmError.uiEvent.test {
+                vmError.enterReorderMode()
+                advanceUntilIdle()
+                assertEquals(false, vmError.isReorderModeActive.value)
+                assertTrue(vmError.reorderDraftAccounts.value.isEmpty())
+                assertEquals("Error loading accounts for reorder: DB fail", awaitItem())
+            }
+        }
+
+    @Test
+    fun `cancelReorderMode and selection modes cancel in-flight enterReorderJob`() =
+        runTest {
+            val stdDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+            val items = sampleReorderAccounts(2)
+            `when`(accountRepository.accountsWithBalance).thenReturn(flowOf(items))
+            val vm = AccountViewModel(accountRepository, transactionRepository, settingsRepository, mergeAccountsUseCase, stdDispatcher)
+
+            vm.enterReorderMode()
+            vm.cancelReorderMode()
+            advanceUntilIdle()
+
+            assertEquals(false, vm.isReorderModeActive.value)
+            assertTrue(vm.reorderDraftAccounts.value.isEmpty())
+
+            vm.enterReorderMode()
+            vm.enterSelectionMode(1)
+            advanceUntilIdle()
+            assertEquals(false, vm.isReorderModeActive.value)
+            assertEquals(true, vm.isSelectionModeActive.value)
+
+            vm.enterReorderMode(items)
+            vm.enterSelectionModeWithSuggestions(items.map { it.account })
+            assertEquals(false, vm.isReorderModeActive.value)
+            assertTrue(vm.reorderDraftAccounts.value.isEmpty())
+            assertEquals(setOf(1, 2), vm.selectedAccountIds.value)
+        }
+
+    @Test
+    fun `moveReorderAccount shifts elements and ignores invalid indices`() =
+        runTest {
+            val items = sampleReorderAccounts(3)
+            viewModel.enterReorderMode(items)
+
+            viewModel.moveReorderAccount(0, 2)
+            assertEquals(listOf(2, 3, 1), viewModel.reorderDraftAccounts.value.map { it.account.id })
+
+            viewModel.moveReorderAccount(2, 1)
+            assertEquals(listOf(2, 1, 3), viewModel.reorderDraftAccounts.value.map { it.account.id })
+
+            // Out-of-bounds and no-op indices are ignored
+            viewModel.moveReorderAccount(-1, 1)
+            viewModel.moveReorderAccount(0, 5)
+            viewModel.moveReorderAccount(1, 1)
+            assertEquals(listOf(2, 1, 3), viewModel.reorderDraftAccounts.value.map { it.account.id })
+        }
+
+    @Test
+    fun `saveReorder persists once with reentrancy guard, handles failure, and ignores inactive state`() =
+        runTest {
+            // Inactive state is a no-op
+            viewModel.saveReorder()
+            advanceUntilIdle()
+            verify(accountRepository, never()).updateAccountOrders(anyList())
+
+            // Re-entrancy guard & success using StandardTestDispatcher so second tap happens before coroutine runs
+            val stdDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+            val stdVm = AccountViewModel(accountRepository, transactionRepository, settingsRepository, mergeAccountsUseCase, stdDispatcher)
+            val items = sampleReorderAccounts(3)
+            stdVm.enterReorderMode(items)
+            stdVm.moveReorderAccount(2, 0)
+
+            stdVm.saveReorder()
+            stdVm.saveReorder() // Second tap while isSavingReorder == true must be ignored
+            advanceUntilIdle()
+
+            verify(accountRepository, times(1)).updateAccountOrders(listOf(3, 1, 2))
+            assertEquals(false, stdVm.isReorderModeActive.value)
+            assertTrue(stdVm.reorderDraftAccounts.value.isEmpty())
+            stdVm.uiEvent.test {
+                assertEquals("Account order saved.", awaitItem())
+            }
+
+            // Failure preserves draft and emits error
+            org.mockito.kotlin.whenever(accountRepository.updateAccountOrders(anyList()))
+                .thenThrow(RuntimeException("Write error"))
+            viewModel.enterReorderMode(items)
+            viewModel.uiEvent.test {
+                viewModel.saveReorder()
+                advanceUntilIdle()
+                assertEquals(true, viewModel.isReorderModeActive.value)
+                assertEquals(items, viewModel.reorderDraftAccounts.value)
+                assertEquals("Error saving account order: Write error", awaitItem())
+            }
+        }
 }

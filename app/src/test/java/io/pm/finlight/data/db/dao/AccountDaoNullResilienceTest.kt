@@ -28,8 +28,8 @@ class AccountDaoNullResilienceTest {
 
             // Recreate accounts table without NOT NULL constraints to simulate legacy migration
             db.execSQL("DROP TABLE IF EXISTS accounts")
-            db.execSQL("CREATE TABLE accounts (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, name TEXT, type TEXT, creditLimit REAL, billingCycleDay INTEGER)")
-            db.execSQL("INSERT INTO accounts (id, name, type) VALUES (99, NULL, NULL)")
+            db.execSQL("CREATE TABLE accounts (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, name TEXT, type TEXT, creditLimit REAL, billingCycleDay INTEGER, displayOrder INTEGER)")
+            db.execSQL("INSERT INTO accounts (id, name, type, displayOrder) VALUES (99, NULL, NULL, NULL)")
 
             val dao = dbRule.db.accountDao()
             val accountsWithBalance = dao.getAccountsWithBalance().first()
@@ -38,6 +38,7 @@ class AccountDaoNullResilienceTest {
             assertNotNull(accountWithNull)
             assertEquals("Unnamed Account", accountWithNull?.account?.name)
             assertEquals("General", accountWithNull?.account?.type)
+            assertEquals(0, accountWithNull?.account?.displayOrder)
             assertEquals(0.0, accountWithNull?.balance ?: -1.0, 0.001)
 
             // Test snapshot query also doesn't NPE
@@ -46,5 +47,6 @@ class AccountDaoNullResilienceTest {
             assertNotNull(snapshotAccount)
             assertEquals("Unnamed Account", snapshotAccount?.name)
             assertEquals("General", snapshotAccount?.type)
+            assertEquals(0, snapshotAccount?.displayOrder)
         }
 }

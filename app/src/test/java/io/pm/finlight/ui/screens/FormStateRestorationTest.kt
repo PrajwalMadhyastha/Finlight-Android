@@ -91,11 +91,17 @@ class FormStateRestorationTest {
                 type = "Credit Card",
                 creditLimit = 150000.0,
                 billingCycleDay = 25,
+                displayOrder = 3,
             )
         val saved = saveWith(AccountSaver, original)
         val restored = AccountSaver.restore(saved!!)
 
         assertEquals(original, restored)
+
+        // Legacy 5-element saved list (without displayOrder) restores displayOrder = 0
+        val legacySaved = listOf(99, "Axis Bank", "Credit Card", "150000.0", 25)
+        val restoredLegacy = AccountSaver.restore(legacySaved)
+        assertEquals(0, restoredLegacy?.displayOrder)
 
         val accountWithNulls = Account(id = 100, name = "Cash Wallet", type = "Cash")
         val savedWithNulls = saveWith(AccountSaver, accountWithNulls)

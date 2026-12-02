@@ -52,7 +52,14 @@ class AccountRepository(
     }
 
     override suspend fun insert(account: Account): Long {
-        return accountDao.insert(account)
+        val accountToInsert =
+            if (account.displayOrder == 0) {
+                val maxOrder = accountDao.getMaxDisplayOrder()
+                if (maxOrder > 0) account.copy(displayOrder = maxOrder + 1) else account
+            } else {
+                account
+            }
+        return accountDao.insert(accountToInsert)
     }
 
     override suspend fun update(account: Account) {
@@ -124,7 +131,9 @@ class AccountRepository(
                 }
 
                 // 3. No exact match, create a new account
-                val newAccount = Account(name = trimmedName, type = accountType)
+                val maxOrder = accountDao.getMaxDisplayOrder()
+                val nextOrder = if (maxOrder > 0) maxOrder + 1 else 0
+                val newAccount = Account(name = trimmedName, type = accountType, displayOrder = nextOrder)
                 val newId = accountDao.insert(newAccount)
 
                 // Handle OnConflictStrategy.IGNORE: if newId == -1L (already created concurrently
@@ -146,4 +155,14 @@ class AccountRepository(
 
     override suspend fun findAliasByName(aliasName: String): AccountAlias? =
         accountAliasDao.findByAlias(aliasName)
+
+    override suspend fun updateAccountOrders(orderedAccountIds: List<Int>) {
+        if (orderedAccountIds.isEmpty()) return
+        val distinctIds = orderedAccountIds.distinct()
+        db.withTransaction {
+            distinctIds.forEachIndexed { index, accountId ->
+                accountDao.updateDisplayOrder(accountId, index)
+            }
+        }
+    }
 }

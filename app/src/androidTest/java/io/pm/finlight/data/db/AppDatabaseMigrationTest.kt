@@ -961,4 +961,31 @@ class AppDatabaseMigrationTest {
         assertEquals(24, cursor2.getInt(1))
         cursor2.close()
     }
+
+    @Test
+    fun migrate59To60_addsDisplayOrderToAccounts() {
+        val testDbName = "migration-59-60-test"
+        val db = helper.createDatabase(testDbName, 59)
+
+        db.execSQL("INSERT INTO accounts (id, name, type) VALUES (1, 'HDFC Salary', 'Bank')")
+        db.execSQL("INSERT INTO accounts (id, name, type) VALUES (2, 'SBI Cashback', 'Credit Card')")
+        db.close()
+
+        val migratedDb = helper.runMigrationsAndValidate(testDbName, 60, true, AppDatabase.MIGRATION_59_60)
+
+        val cursor1 = migratedDb.query("SELECT id, name, displayOrder FROM accounts WHERE id = 1")
+        assertTrue(cursor1.moveToFirst())
+        assertEquals("HDFC Salary", cursor1.getString(1))
+        assertEquals(0, cursor1.getInt(2))
+        cursor1.close()
+
+        migratedDb.execSQL("UPDATE accounts SET displayOrder = 2 WHERE id = 1")
+        migratedDb.execSQL("UPDATE accounts SET displayOrder = 1 WHERE id = 2")
+        val orderedCursor = migratedDb.query("SELECT id FROM accounts ORDER BY displayOrder ASC, name ASC")
+        assertTrue(orderedCursor.moveToFirst())
+        assertEquals(2, orderedCursor.getInt(0))
+        assertTrue(orderedCursor.moveToNext())
+        assertEquals(1, orderedCursor.getInt(0))
+        orderedCursor.close()
+    }
 }

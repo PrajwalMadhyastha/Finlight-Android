@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Merge
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -120,6 +121,7 @@ fun MainAppScaffold(
 
     val isTransactionSelectionMode by transactionViewModel.isSelectionModeActive.collectAsState()
     val isAccountSelectionMode by accountViewModel.isSelectionModeActive.collectAsState()
+    val isAccountReorderMode by accountViewModel.isReorderModeActive.collectAsState()
     val selectedIdsCount by transactionViewModel.selectedTransactionIds.map { it.size }.collectAsState(initial = 0)
     val showDeleteConfirmation by transactionViewModel.showDeleteConfirmation.collectAsState()
 
@@ -194,7 +196,7 @@ fun MainAppScaffold(
         }
 
     val fabRoutes = setOf("account_list")
-    val showFab = baseCurrentRoute in fabRoutes && !isAccountSelectionMode
+    val showFab = baseCurrentRoute in fabRoutes && !isAccountSelectionMode && !isAccountReorderMode
 
     Box(modifier = modifier.fillMaxSize()) {
         when (selectedTheme) {
@@ -229,6 +231,7 @@ fun MainAppScaffold(
                         profilePictureUri = profilePictureUri,
                         isPrivacyModeEnabled = isPrivacyModeEnabled,
                         isAccountSelectionMode = isAccountSelectionMode,
+                        isAccountReorderMode = isAccountReorderMode,
                         filterState = filterState,
                         navController = navController,
                         settingsViewModel = settingsViewModel,
@@ -353,6 +356,7 @@ private fun MainTopAppBar(
     profilePictureUri: String?,
     isPrivacyModeEnabled: Boolean,
     isAccountSelectionMode: Boolean,
+    isAccountReorderMode: Boolean,
     filterState: TransactionFilterState,
     navController: NavHostController,
     settingsViewModel: SettingsViewModel,
@@ -363,7 +367,15 @@ private fun MainTopAppBar(
         title = { Text(currentTitle) },
         navigationIcon = {
             if (!showBottomBar) {
-                IconButton(onClick = { navController.popBackStack() }) {
+                IconButton(
+                    onClick = {
+                        if (baseCurrentRoute == "account_list") {
+                            accountViewModel.cancelReorderMode()
+                            accountViewModel.clearSelectionMode()
+                        }
+                        navController.popBackStack()
+                    },
+                ) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
             }
@@ -432,11 +444,12 @@ private fun MainTopAppBar(
                     }
                 }
                 "account_list" -> {
-                    if (!isAccountSelectionMode) {
-                        TextButton(onClick = { accountViewModel.enterSelectionMode(null) }) {
+                    if (!isAccountSelectionMode && !isAccountReorderMode) {
+                        IconButton(onClick = { accountViewModel.enterReorderMode() }) {
+                            Icon(Icons.Default.SwapVert, contentDescription = "Reorder Accounts")
+                        }
+                        IconButton(onClick = { accountViewModel.enterSelectionMode(null) }) {
                             Icon(Icons.AutoMirrored.Filled.MergeType, contentDescription = "Merge Accounts")
-                            Spacer(Modifier.width(4.dp))
-                            Text("Merge Accounts")
                         }
                     }
                     HelpActionIcon(helpKey = "account_list")

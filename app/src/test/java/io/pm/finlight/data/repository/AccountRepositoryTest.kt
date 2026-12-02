@@ -69,6 +69,9 @@ class AccountRepositoryTest : BaseViewModelTest() {
         `when`(db.openHelper).thenReturn(openHelper)
         `when`(openHelper.writableDatabase).thenReturn(writableDb)
         `when`(db.transactionExecutor).thenReturn(testDispatcher.asExecutor())
+        kotlinx.coroutines.runBlocking {
+            `when`(accountDao.getMaxDisplayOrder()).thenReturn(0)
+        }
 
         repository = AccountRepository(accountDao, accountAliasDao, db, mergeAccountsUseCase)
     }
@@ -125,7 +128,34 @@ class AccountRepositoryTest : BaseViewModelTest() {
     fun `insert calls DAO`() =
         runTest {
             val account = Account(name = "Test", type = "Bank")
+            `when`(accountDao.getMaxDisplayOrder()).thenReturn(-1)
             repository.insert(account)
+            verify(accountDao).insert(account)
+        }
+
+    @Test
+    fun `insert assigns maxOrder plus 1 when displayOrder is 0 and maxOrder is positive`() =
+        runTest {
+            val account = Account(name = "New Card", type = "Credit Card")
+            `when`(accountDao.getMaxDisplayOrder()).thenReturn(4)
+            `when`(accountDao.insert(account.copy(displayOrder = 5))).thenReturn(11L)
+
+            val result = repository.insert(account)
+
+            assertEquals(11L, result)
+            verify(accountDao).insert(account.copy(displayOrder = 5))
+        }
+
+    @Test
+    fun `insert preserves non-zero displayOrder even when maxOrder is positive`() =
+        runTest {
+            val account = Account(name = "Pinned", type = "Bank", displayOrder = 2)
+            `when`(accountDao.insert(account)).thenReturn(12L)
+
+            val result = repository.insert(account)
+
+            assertEquals(12L, result)
+            verify(accountDao, never()).getMaxDisplayOrder()
             verify(accountDao).insert(account)
         }
 
@@ -428,5 +458,50 @@ class AccountRepositoryTest : BaseViewModelTest() {
 
             assertEquals(alias, result)
             verify(accountAliasDao).findByAlias("OldBank")
+        }
+
+    @Test
+    fun `findOrCreateByName assigns maxOrder plus 1 when maxOrder is positive`() =
+        runTest {
+            mockWithTransaction()
+            val created = Account(id = 15, name = "New Salary", type = "Bank", displayOrder = 4)
+            `when`(accountAliasDao.findByAlias("New Salary")).thenReturn(null)
+            `when`(accountDao.findByName("New Salary")).thenReturn(null)
+            `when`(accountDao.getMaxDisplayOrder()).thenReturn(3)
+            `when`(accountDao.insert(Account(name = "New Salary", type = "Bank", displayOrder = 4))).thenReturn(15L)
+            `when`(accountDao.getAccountByIdSync(15)).thenReturn(created)
+
+            val result = repository.findOrCreateByName("New Salary", "Bank")
+
+            assertEquals(created, result)
+            verify(accountDao).insert(Account(name = "New Salary", type = "Bank", displayOrder = 4))
+        }
+
+    @Test
+    fun `updateAccountOrders updates indices inside transaction and deduplicates ids`() =
+        runTest {
+            mockWithTransaction()
+            clearInvocations(accountDao)
+
+            repository.updateAccountOrders(listOf(30, 10, 30, 20))
+
+            val inOrder = inOrder(accountDao, writableDb)
+            inOrder.verify(writableDb).beginTransaction()
+            inOrder.verify(accountDao).updateDisplayOrder(30, 0)
+            inOrder.verify(accountDao).updateDisplayOrder(10, 1)
+            inOrder.verify(accountDao).updateDisplayOrder(20, 2)
+            inOrder.verify(writableDb).setTransactionSuccessful()
+            inOrder.verify(writableDb).endTransaction()
+            verifyNoMoreInteractions(accountDao)
+        }
+
+    @Test
+    fun `updateAccountOrders with empty list is a no-op`() =
+        runTest {
+            clearInvocations(accountDao)
+            repository.updateAccountOrders(emptyList())
+
+            verifyNoInteractions(accountDao)
+            verifyNoInteractions(writableDb)
         }
 }
