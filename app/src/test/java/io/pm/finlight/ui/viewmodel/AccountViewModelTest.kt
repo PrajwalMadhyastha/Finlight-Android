@@ -6,6 +6,7 @@ import app.cash.turbine.test
 import io.pm.finlight.*
 import io.pm.finlight.utils.DateUtils
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -54,6 +55,7 @@ class AccountViewModelTest : BaseViewModelTest() {
         `when`(accountRepository.accountsWithBalance).thenReturn(flowOf(emptyList()))
         `when`(settingsRepository.getDismissedMergeSuggestions()).thenReturn(flowOf(emptySet()))
         `when`(accountRepository.allAccounts).thenReturn(flowOf(emptyList()))
+        `when`(transactionRepository.getReimbursementsForAccountExpenses(anyInt())).thenReturn(flowOf(emptyList()))
         runBlocking {
             `when`(accountRepository.getAllAccountsSnapshot()).thenReturn(emptyList())
         }
@@ -761,14 +763,54 @@ class AccountViewModelTest : BaseViewModelTest() {
         }
 
     @Test
-    fun `calculateCreditCardMetrics returns null for non-credit card or invalid limit`() {
+    fun `calculateCreditCardMetrics returns null for non-credit card and valid metrics for credit card without limit`() {
         val bankAccount = Account(id = 1, name = "Savings", type = "Bank", creditLimit = 50000.0, billingCycleDay = 15)
         val ccNoLimit = Account(id = 2, name = "Card", type = "Credit Card", creditLimit = null, billingCycleDay = 15)
         val ccZeroLimit = Account(id = 3, name = "Card", type = "Credit Card", creditLimit = 0.0, billingCycleDay = 15)
 
         assertEquals(null, viewModel.calculateCreditCardMetrics(bankAccount, emptyList()))
-        assertEquals(null, viewModel.calculateCreditCardMetrics(ccNoLimit, emptyList()))
-        assertEquals(null, viewModel.calculateCreditCardMetrics(ccZeroLimit, emptyList()))
+
+        val noLimitMetrics = viewModel.calculateCreditCardMetrics(ccNoLimit, emptyList())
+        org.junit.Assert.assertNotNull(noLimitMetrics)
+        assertEquals(null, noLimitMetrics?.creditLimit)
+        assertEquals(null, noLimitMetrics?.availableLimit)
+        assertEquals(null, noLimitMetrics?.utilizationPercentage)
+        assertEquals(0.0, noLimitMetrics?.currentCycleSpend ?: 0.0, 0.01)
+
+        val zeroLimitMetrics = viewModel.calculateCreditCardMetrics(ccZeroLimit, emptyList())
+        org.junit.Assert.assertNotNull(zeroLimitMetrics)
+        assertEquals(null, zeroLimitMetrics?.creditLimit)
+    }
+
+    @Test
+    fun `calculateCreditCardMetrics excludes linked transfer bill payments from offsetting cycle spend`() {
+        val testTime =
+            Calendar.getInstance().apply {
+                set(2025, Calendar.NOVEMBER, 10, 12, 0, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+
+        val card = Account(id = 10, name = "HDFC Regalia", type = "Credit Card", creditLimit = 100000.0, billingCycleDay = 1)
+
+        val insideCycleExpense =
+            Calendar.getInstance().apply {
+                set(2025, Calendar.NOVEMBER, 5, 10, 0, 0)
+            }.timeInMillis
+        val insideCycleBillPayment =
+            Calendar.getInstance().apply {
+                set(2025, Calendar.NOVEMBER, 6, 10, 0, 0)
+            }.timeInMillis
+
+        val txns =
+            listOf(
+                Transaction(id = 1, description = "Groceries", amount = 15000.0, date = insideCycleExpense, accountId = 10, categoryId = 1, notes = null, transactionType = TransactionType.EXPENSE),
+                // Bill payment transferred from bank to credit card
+                Transaction(id = 2, description = "Bill Payment", amount = 15000.0, date = insideCycleBillPayment, accountId = 10, categoryId = 1, notes = null, transactionType = TransactionType.INCOME, linkedTransferId = 999),
+            )
+
+        val metrics = viewModel.calculateCreditCardMetrics(card, txns, testTime)
+        org.junit.Assert.assertNotNull(metrics)
+        assertEquals(15000.0, metrics!!.currentCycleSpend, 0.01)
     }
 
     @Test
@@ -807,12 +849,14 @@ class AccountViewModelTest : BaseViewModelTest() {
         org.junit.Assert.assertNotNull(metrics)
         metrics!!
 
-        // Net spend: 25000 - 5000 = 20000
+        // Net spend: 25000 - 5000 = 20000; Unbilled includes excluded 5000 -> 25000
         assertEquals(20000.0, metrics.currentCycleSpend, 0.01)
-        assertEquals(80000.0, metrics.availableLimit, 0.01)
-        assertEquals(20.0f, metrics.utilizationPercentage, 0.01f)
+        assertEquals(25000.0, metrics.currentCycleUnbilled, 0.01)
+        assertEquals(5000.0, metrics.excludedAndRepaidAmount, 0.01)
+        assertEquals(75000.0, metrics.availableLimit ?: 0.0, 0.01)
+        assertEquals(25.0f, metrics.utilizationPercentage ?: 0f, 0.01f)
         assertEquals(24, metrics.billingCycleDay)
-        assertEquals(100000.0, metrics.creditLimit, 0.01)
+        assertEquals(100000.0, metrics.creditLimit ?: 0.0, 0.01)
         assertTrue(metrics.daysRemainingInCycle > 0)
     }
 
@@ -868,7 +912,7 @@ class AccountViewModelTest : BaseViewModelTest() {
             val nonCcAccounts =
                 listOf(
                     AccountWithBalance(Account(id = 1, name = "Savings", type = "Bank"), 1000.0),
-                    AccountWithBalance(Account(id = 2, name = "Card No Limit", type = "Credit Card", creditLimit = null), 0.0),
+                    AccountWithBalance(Account(id = 2, name = "Cash Wallet", type = "Wallet"), 500.0),
                 )
             `when`(accountRepository.accountsWithBalance).thenReturn(flowOf(nonCcAccounts))
 
@@ -936,26 +980,25 @@ class AccountViewModelTest : BaseViewModelTest() {
         }
 
     @Test
-    fun `getCreditCardMetrics returns null for null account, null limit, or non-positive limit`() =
+    fun `getCreditCardMetrics returns null for null or non-credit card account, and metrics for cards with or without limit`() =
         runTest {
             // Null account
             `when`(accountRepository.getAccountById(99)).thenReturn(flowOf(null))
             assertEquals(null, viewModel.getCreditCardMetrics(99).first())
 
-            // Null limit
-            val cardNullLimit = Account(id = 101, name = "Card", type = "Credit Card", creditLimit = null)
+            // Non-credit card account
+            val bankAccount = Account(id = 100, name = "Bank", type = "Bank")
+            `when`(accountRepository.getAccountById(100)).thenReturn(flowOf(bankAccount))
+            assertEquals(null, viewModel.getCreditCardMetrics(100).first())
+
+            // Credit card with null limit still computes metrics
+            val cardNullLimit = Account(id = 101, name = "Card", type = "Credit Card", creditLimit = null, billingCycleDay = 15)
             `when`(accountRepository.getAccountById(101)).thenReturn(flowOf(cardNullLimit))
-            assertEquals(null, viewModel.getCreditCardMetrics(101).first())
-
-            // 0.0 limit
-            val cardZeroLimit = Account(id = 102, name = "Card", type = "Credit Card", creditLimit = 0.0)
-            `when`(accountRepository.getAccountById(102)).thenReturn(flowOf(cardZeroLimit))
-            assertEquals(null, viewModel.getCreditCardMetrics(102).first())
-
-            // Negative limit
-            val cardNegLimit = Account(id = 103, name = "Card", type = "Credit Card", creditLimit = -100.0)
-            `when`(accountRepository.getAccountById(103)).thenReturn(flowOf(cardNegLimit))
-            assertEquals(null, viewModel.getCreditCardMetrics(103).first())
+            `when`(transactionRepository.getTransactionsForAccount(101)).thenReturn(flowOf(emptyList()))
+            val nullLimitMetrics = viewModel.getCreditCardMetrics(101).first()
+            org.junit.Assert.assertNotNull(nullLimitMetrics)
+            assertEquals(null, nullLimitMetrics?.creditLimit)
+            assertEquals(15, nullLimitMetrics?.billingCycleDay)
         }
 
     @Test
@@ -1015,7 +1058,7 @@ class AccountViewModelTest : BaseViewModelTest() {
         }
 
     @Test
-    fun `calculateCreditCardMetrics ignores excluded transactions and transactions outside cycle`() {
+    fun `calculateCreditCardMetrics excludes excluded transactions from personal spend but includes them in unbilled`() {
         val currentTime = System.currentTimeMillis()
         val card = Account(id = 10, name = "Card", type = "Credit Card", creditLimit = 50000.0, billingCycleDay = 15)
         val (cycleStart, _) = DateUtils.getCreditCardBillingCycleRange(15, currentTime)
@@ -1060,7 +1103,428 @@ class AccountViewModelTest : BaseViewModelTest() {
         val metrics = viewModel.calculateCreditCardMetrics(card, txns, currentTime)
         org.junit.Assert.assertNotNull(metrics)
         assertEquals(2000.0, metrics?.currentCycleSpend ?: 0.0, 0.01)
-        assertEquals(48000.0, metrics?.availableLimit ?: 0.0, 0.01)
-        assertEquals(4.0f, metrics?.utilizationPercentage ?: 0.0f, 0.01f)
+        assertEquals(3500.0, metrics?.currentCycleUnbilled ?: 0.0, 0.01)
+        assertEquals(1500.0, metrics?.excludedAndRepaidAmount ?: 0.0, 0.01)
+        assertEquals(46500.0, metrics?.availableLimit ?: 0.0, 0.01)
+        assertEquals(7.0f, metrics?.utilizationPercentage ?: 0.0f, 0.01f)
     }
+
+    private fun novTimestamp(
+        day: Int,
+        hour: Int = 10,
+    ): Long =
+        Calendar.getInstance().apply {
+            set(2025, Calendar.NOVEMBER, day, hour, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+    private fun testCreditCard(
+        id: Int = 10,
+        limit: Double? = 100000.0,
+        billingCycleDay: Int? = 1,
+    ) = Account(
+        id = id,
+        name = "HDFC Regalia",
+        type = "Credit Card",
+        creditLimit = limit,
+        billingCycleDay = billingCycleDay,
+    )
+
+    private fun testTxn(
+        id: Int,
+        amount: Double,
+        date: Long,
+        accountId: Int = 10,
+        type: TransactionType = TransactionType.EXPENSE,
+        isExcluded: Boolean = false,
+        linkedTransferId: Int? = null,
+        parentReimbursementId: Int? = null,
+        status: TransactionStatus = TransactionStatus.CONFIRMED,
+    ) = Transaction(
+        id = id,
+        description = "Txn $id",
+        amount = amount,
+        date = date,
+        accountId = accountId,
+        categoryId = 1,
+        notes = null,
+        transactionType = type,
+        isExcluded = isExcluded,
+        linkedTransferId = linkedTransferId,
+        parentReimbursementId = parentReimbursementId,
+        status = status,
+    )
+
+    @Test
+    fun `calculateCreditCardMetrics includes excluded card expenses in unbilled and excludes excluded credits`() {
+        val now = novTimestamp(10, 12)
+        val card = testCreditCard(limit = 50000.0)
+        val txns =
+            listOf(
+                testTxn(id = 1, amount = 4000.0, date = novTimestamp(5), isExcluded = true),
+                // Excluded income credit should not reduce unbilled or personal spend
+                testTxn(id = 2, amount = 1000.0, date = novTimestamp(6), type = TransactionType.INCOME, isExcluded = true),
+                // Bill-payment transfer should not reduce unbilled or personal spend
+                testTxn(id = 3, amount = 4000.0, date = novTimestamp(7), type = TransactionType.INCOME, linkedTransferId = 88),
+            )
+
+        val metrics = viewModel.calculateCreditCardMetrics(card, txns, now)!!
+        assertEquals(0.0, metrics.currentCycleSpend, 0.01)
+        assertEquals(4000.0, metrics.currentCycleUnbilled, 0.01)
+        assertEquals(4000.0, metrics.excludedAndRepaidAmount, 0.01)
+        assertEquals(46000.0, metrics.availableLimit ?: 0.0, 0.01)
+        assertEquals(8.0f, metrics.utilizationPercentage ?: 0f, 0.01f)
+    }
+
+    @Test
+    fun `calculateCreditCardMetrics restores external reimbursements linked to in-cycle expenses`() {
+        val now = novTimestamp(10, 12)
+        val card = testCreditCard(limit = 100000.0)
+        val (_, cycleEnd) = DateUtils.getCreditCardBillingCycleRange(1, now)
+        // Original swipe 5000 reduced to 2000 by ManageReimbursementUseCase after 2000 in-cycle and 1000 post-cycle UPI reimbursements
+        val txns = listOf(testTxn(id = 101, amount = 2000.0, date = novTimestamp(5)))
+        val reimbursements =
+            listOf(
+                // Valid external reimbursement in cycle
+                testTxn(id = 201, amount = 2000.0, date = novTimestamp(6), accountId = 1, type = TransactionType.INCOME, isExcluded = true, parentReimbursementId = 101),
+                // Valid external reimbursement dated after cycle end for an in-cycle expense -> still restores gross swipe
+                testTxn(id = 204, amount = 1000.0, date = cycleEnd + 86_400_000L, accountId = 1, type = TransactionType.INCOME, isExcluded = true, parentReimbursementId = 101),
+                // Non-INCOME row should be ignored as defense-in-depth
+                testTxn(id = 202, amount = 999.0, date = novTimestamp(6), accountId = 1, type = TransactionType.EXPENSE, parentReimbursementId = 101),
+                // Unlinked row (parentReimbursementId == null) should be ignored
+                testTxn(id = 203, amount = 500.0, date = novTimestamp(6), accountId = 1, type = TransactionType.INCOME, parentReimbursementId = null),
+            )
+
+        val metrics = viewModel.calculateCreditCardMetrics(card, txns, now, reimbursements)!!
+        assertEquals(2000.0, metrics.currentCycleSpend, 0.01)
+        assertEquals(5000.0, metrics.currentCycleUnbilled, 0.01)
+        assertEquals(3000.0, metrics.excludedAndRepaidAmount, 0.01)
+        assertEquals(95000.0, metrics.availableLimit ?: 0.0, 0.01)
+        assertEquals(5.0f, metrics.utilizationPercentage ?: 0f, 0.01f)
+    }
+
+    @Test
+    fun `calculateCreditCardMetrics keeps direct card reimbursements and refunds deducted from unbilled`() {
+        val now = novTimestamp(10, 12)
+        val card = testCreditCard(limit = 100000.0)
+        // Original swipe 5000 reduced to 3000 by 2000 direct card reimbursement (accountId == card.id, isExcluded = true),
+        // plus an unlinked 500 merchant refund (isExcluded = false)
+        val txns =
+            listOf(
+                testTxn(id = 101, amount = 3000.0, date = novTimestamp(5)),
+                testTxn(id = 102, amount = 2000.0, date = novTimestamp(6), accountId = 10, type = TransactionType.INCOME, isExcluded = true, parentReimbursementId = 101),
+                testTxn(id = 103, amount = 500.0, date = novTimestamp(7), accountId = 10, type = TransactionType.INCOME, isExcluded = false),
+            )
+        val reimbursements = listOf(txns[1])
+
+        val metrics = viewModel.calculateCreditCardMetrics(card, txns, now, reimbursements)!!
+        assertEquals(2500.0, metrics.currentCycleSpend, 0.01)
+        assertEquals(2500.0, metrics.currentCycleUnbilled, 0.01)
+        assertEquals(0.0, metrics.excludedAndRepaidAmount, 0.01)
+        assertEquals(97500.0, metrics.availableLimit ?: 0.0, 0.01)
+        assertEquals(2.5f, metrics.utilizationPercentage ?: 0f, 0.01f)
+    }
+
+    @Test
+    fun `calculateCreditCardMetrics ignores reimbursements linked to out-of-cycle expenses`() {
+        val now = novTimestamp(10, 12)
+        val card = testCreditCard(limit = 50000.0, billingCycleDay = 1)
+        val (cycleStart, _) = DateUtils.getCreditCardBillingCycleRange(1, now)
+        val previousCycleDate = cycleStart - 86_400_000L
+
+        val txns =
+            listOf(
+                testTxn(id = 100, amount = 1000.0, date = previousCycleDate),
+                testTxn(id = 101, amount = 2000.0, date = novTimestamp(5)),
+            )
+        val reimbursements =
+            listOf(
+                // Reimbursement received in November for an October (out-of-cycle) expense -> must not inflate November unbilled
+                testTxn(id = 200, amount = 1500.0, date = novTimestamp(6), accountId = 1, type = TransactionType.INCOME, isExcluded = true, parentReimbursementId = 100),
+            )
+
+        val metrics = viewModel.calculateCreditCardMetrics(card, txns, now, reimbursements)!!
+        assertEquals(2000.0, metrics.currentCycleSpend, 0.01)
+        assertEquals(2000.0, metrics.currentCycleUnbilled, 0.01)
+        assertEquals(0.0, metrics.excludedAndRepaidAmount, 0.01)
+    }
+
+    @Test
+    fun `calculateCreditCardMetrics clamps unbilled and spend to 0_0 when refunds exceed expenses`() {
+        val now = novTimestamp(10, 12)
+        val card = testCreditCard(limit = 50000.0)
+        val txns =
+            listOf(
+                testTxn(id = 101, amount = 1000.0, date = novTimestamp(5)),
+                testTxn(id = 102, amount = 2500.0, date = novTimestamp(6), type = TransactionType.INCOME),
+            )
+
+        val metrics = viewModel.calculateCreditCardMetrics(card, txns, now)!!
+        assertEquals(0.0, metrics.currentCycleSpend, 0.01)
+        assertEquals(0.0, metrics.currentCycleUnbilled, 0.01)
+        assertEquals(0.0, metrics.excludedAndRepaidAmount, 0.01)
+        assertEquals(50000.0, metrics.availableLimit ?: 0.0, 0.01)
+        assertEquals(0.0f, metrics.utilizationPercentage ?: -1f, 0.01f)
+    }
+
+    @Test
+    fun `creditCardMetrics reacts to reimbursement stream updates via combine`() =
+        runTest {
+            val card = testCreditCard(id = 10, limit = 50000.0, billingCycleDay = 1)
+            val now = System.currentTimeMillis()
+            val txnsFlow = MutableStateFlow(listOf(testTxn(id = 101, amount = 3000.0, date = now)))
+            val reimbursementsFlow = MutableStateFlow<List<Transaction>>(emptyList())
+
+            `when`(accountRepository.accountsWithBalance).thenReturn(flowOf(listOf(AccountWithBalance(card, -3000.0))))
+            `when`(transactionRepository.getTransactionsForAccount(10)).thenReturn(txnsFlow)
+            `when`(transactionRepository.getReimbursementsForAccountExpenses(10)).thenReturn(reimbursementsFlow)
+
+            val vm =
+                AccountViewModel(
+                    accountRepository,
+                    transactionRepository,
+                    settingsRepository,
+                    mergeAccountsUseCase,
+                    testDispatcher,
+                )
+
+            vm.creditCardMetrics.test {
+                var initial = awaitItem()
+                if (initial.isEmpty()) initial = awaitItem()
+                assertEquals(3000.0, initial[10]?.currentCycleSpend ?: 0.0, 0.01)
+                assertEquals(3000.0, initial[10]?.currentCycleUnbilled ?: 0.0, 0.01)
+
+                reimbursementsFlow.value =
+                    listOf(
+                        testTxn(id = 201, amount = 2000.0, date = now, accountId = 1, type = TransactionType.INCOME, isExcluded = true, parentReimbursementId = 101),
+                    )
+                val updated = awaitItem()
+                assertEquals(3000.0, updated[10]?.currentCycleSpend ?: 0.0, 0.01)
+                assertEquals(5000.0, updated[10]?.currentCycleUnbilled ?: 0.0, 0.01)
+                assertEquals(2000.0, updated[10]?.excludedAndRepaidAmount ?: 0.0, 0.01)
+                assertEquals(45000.0, updated[10]?.availableLimit ?: 0.0, 0.01)
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
+
+    @Test
+    fun `getCreditCardMetrics reacts to reimbursement stream updates via combine`() =
+        runTest {
+            val card = testCreditCard(id = 20, limit = 100000.0, billingCycleDay = 1)
+            val now = System.currentTimeMillis()
+            val txnsFlow = MutableStateFlow(listOf(testTxn(id = 301, amount = 4000.0, date = now, accountId = 20)))
+            val reimbursementsFlow = MutableStateFlow<List<Transaction>>(emptyList())
+
+            `when`(accountRepository.getAccountById(20)).thenReturn(flowOf(card))
+            `when`(transactionRepository.getTransactionsForAccount(20)).thenReturn(txnsFlow)
+            `when`(transactionRepository.getReimbursementsForAccountExpenses(20)).thenReturn(reimbursementsFlow)
+
+            viewModel.getCreditCardMetrics(20).test {
+                val initial = awaitItem()!!
+                assertEquals(4000.0, initial.currentCycleSpend, 0.01)
+                assertEquals(4000.0, initial.currentCycleUnbilled, 0.01)
+                assertEquals(96000.0, initial.availableLimit ?: 0.0, 0.01)
+
+                reimbursementsFlow.value =
+                    listOf(
+                        testTxn(id = 401, amount = 6000.0, date = now, accountId = 2, type = TransactionType.INCOME, isExcluded = true, parentReimbursementId = 301),
+                    )
+                val updated = awaitItem()!!
+                assertEquals(4000.0, updated.currentCycleSpend, 0.01)
+                assertEquals(10000.0, updated.currentCycleUnbilled, 0.01)
+                assertEquals(6000.0, updated.excludedAndRepaidAmount, 0.01)
+                assertEquals(90000.0, updated.availableLimit ?: 0.0, 0.01)
+                assertEquals(10.0f, updated.utilizationPercentage ?: 0f, 0.01f)
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
+
+    @Test
+    fun `calculateCreditCardMetrics ignores PENDING and SKIPPED recurring drafts`() {
+        val now = novTimestamp(10, 12)
+        val card = testCreditCard(limit = 50000.0)
+        val txns =
+            listOf(
+                testTxn(id = 101, amount = 2500.0, date = novTimestamp(5), status = TransactionStatus.CONFIRMED),
+                testTxn(id = 102, amount = 1500.0, date = novTimestamp(6), status = TransactionStatus.PENDING),
+                testTxn(id = 103, amount = 900.0, date = novTimestamp(7), status = TransactionStatus.SKIPPED),
+            )
+        val reimbursements =
+            listOf(
+                testTxn(
+                    id = 201,
+                    amount = 400.0,
+                    date = novTimestamp(8),
+                    accountId = 1,
+                    type = TransactionType.INCOME,
+                    isExcluded = true,
+                    parentReimbursementId = 101,
+                    status = TransactionStatus.PENDING,
+                ),
+            )
+
+        val metrics = viewModel.calculateCreditCardMetrics(card, txns, now, reimbursements)!!
+        assertEquals(2500.0, metrics.currentCycleSpend, 0.01)
+        assertEquals(2500.0, metrics.currentCycleUnbilled, 0.01)
+        assertEquals(47500.0, metrics.availableLimit ?: 0.0, 0.01)
+    }
+
+    private fun sampleReorderAccounts(count: Int = 3): List<AccountWithBalance> =
+        (1..count).map { idx ->
+            AccountWithBalance(
+                account = Account(id = idx, name = "Account $idx", type = "Bank", displayOrder = idx - 1),
+                balance = idx * 1000.0,
+            )
+        }
+
+    @Test
+    fun `enterReorderMode with initialAccounts deduplicates and clears selection mode`() =
+        runTest {
+            val items = sampleReorderAccounts(2)
+            viewModel.enterSelectionMode(1)
+
+            viewModel.enterReorderMode(initialAccounts = listOf(items[0], items[0], items[1]))
+
+            assertEquals(false, viewModel.isSelectionModeActive.value)
+            assertTrue(viewModel.selectedAccountIds.value.isEmpty())
+            assertEquals(true, viewModel.isReorderModeActive.value)
+            assertEquals(items, viewModel.reorderDraftAccounts.value)
+        }
+
+    @Test
+    fun `enterReorderMode with fewer than 2 accounts stays inactive and emits message`() =
+        runTest {
+            viewModel.uiEvent.test {
+                viewModel.enterReorderMode(initialAccounts = sampleReorderAccounts(1))
+
+                assertEquals(false, viewModel.isReorderModeActive.value)
+                assertTrue(viewModel.reorderDraftAccounts.value.isEmpty())
+                assertEquals("Add at least 2 accounts to reorder.", awaitItem())
+            }
+        }
+
+    @Test
+    fun `enterReorderMode without initialAccounts loads from repository and handles empty or error flows`() =
+        runTest {
+            val items = sampleReorderAccounts(2)
+            `when`(accountRepository.accountsWithBalance).thenReturn(flowOf(items))
+            val vmWithItems =
+                AccountViewModel(accountRepository, transactionRepository, settingsRepository, mergeAccountsUseCase, testDispatcher)
+            vmWithItems.enterReorderMode()
+            advanceUntilIdle()
+            assertEquals(true, vmWithItems.isReorderModeActive.value)
+            assertEquals(items, vmWithItems.reorderDraftAccounts.value)
+
+            `when`(accountRepository.accountsWithBalance).thenReturn(kotlinx.coroutines.flow.emptyFlow())
+            val vmEmpty =
+                AccountViewModel(accountRepository, transactionRepository, settingsRepository, mergeAccountsUseCase, testDispatcher)
+            vmEmpty.uiEvent.test {
+                vmEmpty.enterReorderMode()
+                advanceUntilIdle()
+                assertEquals(false, vmEmpty.isReorderModeActive.value)
+                assertEquals("Add at least 2 accounts to reorder.", awaitItem())
+            }
+
+            var collectCount = 0
+            `when`(accountRepository.accountsWithBalance).thenReturn(
+                kotlinx.coroutines.flow.flow {
+                    if (collectCount++ == 0) emit(emptyList()) else throw RuntimeException("DB fail")
+                },
+            )
+            val vmError =
+                AccountViewModel(accountRepository, transactionRepository, settingsRepository, mergeAccountsUseCase, testDispatcher)
+            vmError.uiEvent.test {
+                vmError.enterReorderMode()
+                advanceUntilIdle()
+                assertEquals(false, vmError.isReorderModeActive.value)
+                assertTrue(vmError.reorderDraftAccounts.value.isEmpty())
+                assertEquals("Error loading accounts for reorder: DB fail", awaitItem())
+            }
+        }
+
+    @Test
+    fun `cancelReorderMode and selection modes cancel in-flight enterReorderJob`() =
+        runTest {
+            val stdDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+            val items = sampleReorderAccounts(2)
+            `when`(accountRepository.accountsWithBalance).thenReturn(flowOf(items))
+            val vm = AccountViewModel(accountRepository, transactionRepository, settingsRepository, mergeAccountsUseCase, stdDispatcher)
+
+            vm.enterReorderMode()
+            vm.cancelReorderMode()
+            advanceUntilIdle()
+
+            assertEquals(false, vm.isReorderModeActive.value)
+            assertTrue(vm.reorderDraftAccounts.value.isEmpty())
+
+            vm.enterReorderMode()
+            vm.enterSelectionMode(1)
+            advanceUntilIdle()
+            assertEquals(false, vm.isReorderModeActive.value)
+            assertEquals(true, vm.isSelectionModeActive.value)
+
+            vm.enterReorderMode(items)
+            vm.enterSelectionModeWithSuggestions(items.map { it.account })
+            assertEquals(false, vm.isReorderModeActive.value)
+            assertTrue(vm.reorderDraftAccounts.value.isEmpty())
+            assertEquals(setOf(1, 2), vm.selectedAccountIds.value)
+        }
+
+    @Test
+    fun `moveReorderAccount shifts elements and ignores invalid indices`() =
+        runTest {
+            val items = sampleReorderAccounts(3)
+            viewModel.enterReorderMode(items)
+
+            viewModel.moveReorderAccount(0, 2)
+            assertEquals(listOf(2, 3, 1), viewModel.reorderDraftAccounts.value.map { it.account.id })
+
+            viewModel.moveReorderAccount(2, 1)
+            assertEquals(listOf(2, 1, 3), viewModel.reorderDraftAccounts.value.map { it.account.id })
+
+            // Out-of-bounds and no-op indices are ignored
+            viewModel.moveReorderAccount(-1, 1)
+            viewModel.moveReorderAccount(0, 5)
+            viewModel.moveReorderAccount(1, 1)
+            assertEquals(listOf(2, 1, 3), viewModel.reorderDraftAccounts.value.map { it.account.id })
+        }
+
+    @Test
+    fun `saveReorder persists once with reentrancy guard, handles failure, and ignores inactive state`() =
+        runTest {
+            // Inactive state is a no-op
+            viewModel.saveReorder()
+            advanceUntilIdle()
+            verify(accountRepository, never()).updateAccountOrders(anyList())
+
+            // Re-entrancy guard & success using StandardTestDispatcher so second tap happens before coroutine runs
+            val stdDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+            val stdVm = AccountViewModel(accountRepository, transactionRepository, settingsRepository, mergeAccountsUseCase, stdDispatcher)
+            val items = sampleReorderAccounts(3)
+            stdVm.enterReorderMode(items)
+            stdVm.moveReorderAccount(2, 0)
+
+            stdVm.saveReorder()
+            stdVm.saveReorder() // Second tap while isSavingReorder == true must be ignored
+            advanceUntilIdle()
+
+            verify(accountRepository, times(1)).updateAccountOrders(listOf(3, 1, 2))
+            assertEquals(false, stdVm.isReorderModeActive.value)
+            assertTrue(stdVm.reorderDraftAccounts.value.isEmpty())
+            stdVm.uiEvent.test {
+                assertEquals("Account order saved.", awaitItem())
+            }
+
+            // Failure preserves draft and emits error
+            org.mockito.kotlin.whenever(accountRepository.updateAccountOrders(anyList()))
+                .thenThrow(RuntimeException("Write error"))
+            viewModel.enterReorderMode(items)
+            viewModel.uiEvent.test {
+                viewModel.saveReorder()
+                advanceUntilIdle()
+                assertEquals(true, viewModel.isReorderModeActive.value)
+                assertEquals(items, viewModel.reorderDraftAccounts.value)
+                assertEquals("Error saving account order: Write error", awaitItem())
+            }
+        }
 }

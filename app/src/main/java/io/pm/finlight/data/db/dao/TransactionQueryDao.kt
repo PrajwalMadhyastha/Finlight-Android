@@ -233,7 +233,7 @@ interface TransactionQueryDao {
     @Query("SELECT * FROM transactions WHERE id = :id")
     suspend fun getTransactionByIdSync(id: Int): Transaction?
 
-    @Query("SELECT * FROM transactions WHERE accountId = :accountId ORDER BY date DESC")
+    @Query("SELECT * FROM transactions WHERE accountId = :accountId AND status = $SQL_STATUS_CONFIRMED ORDER BY date DESC")
     fun getTransactionsForAccount(accountId: Int): Flow<List<Transaction>>
 
     @Query("SELECT COUNT(*) FROM transactions WHERE categoryId = :categoryId")

@@ -8,6 +8,7 @@ package io.pm.finlight.data.db.dao
 import androidx.room.Dao
 import androidx.room.Query
 import androidx.room.Transaction as RoomTransaction
+import io.pm.finlight.Transaction
 import io.pm.finlight.TransactionDetails
 import kotlinx.coroutines.flow.Flow
 
@@ -87,4 +88,18 @@ interface TransactionReimbursementDao {
     """,
     )
     fun getCandidateReimbursements(excludeExpenseId: Int): Flow<List<TransactionDetails>>
+
+    /**
+     * Returns all income reimbursement transactions whose parent expense belongs to [accountId],
+     * regardless of which account received the reimbursement.
+     */
+    @Query(
+        """
+        SELECT R.* FROM transactions AS R
+        INNER JOIN transactions AS E ON R.parentReimbursementId = E.id
+        WHERE E.accountId = :accountId
+          AND R.transactionType = $SQL_INCOME
+        """,
+    )
+    fun getReimbursementsForAccountExpenses(accountId: Int): Flow<List<Transaction>>
 }

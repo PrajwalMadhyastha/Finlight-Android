@@ -22,15 +22,19 @@ import io.pm.finlight.ISettingsRepository
 import io.pm.finlight.ITransactionRepository
 import io.pm.finlight.Transaction
 import io.pm.finlight.TransactionDetails
+import io.pm.finlight.TransactionStatus
 import io.pm.finlight.TransactionType
 import io.pm.finlight.domain.usecase.MergeAccountsUseCase
 import io.pm.finlight.isCreditCard
 import io.pm.finlight.utils.DateUtils
 import io.pm.finlight.utils.DefaultDispatcherProvider
 import io.pm.finlight.utils.DispatcherProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -79,6 +83,17 @@ class AccountViewModel(
     private val _selectedAccountIds = MutableStateFlow<Set<Int>>(emptySet())
     val selectedAccountIds = _selectedAccountIds.asStateFlow()
 
+    private val _isReorderModeActive = MutableStateFlow(false)
+    val isReorderModeActive: StateFlow<Boolean> = _isReorderModeActive.asStateFlow()
+
+    private val _reorderDraftAccounts = MutableStateFlow<List<AccountWithBalance>>(emptyList())
+    val reorderDraftAccounts: StateFlow<List<AccountWithBalance>> = _reorderDraftAccounts.asStateFlow()
+
+    private var enterReorderJob: Job? = null
+
+    @Volatile
+    private var isSavingReorder = false
+
     private val _suggestedMerges = MutableStateFlow<List<Pair<Account, Account>>>(emptyList())
     val suggestedMerges = _suggestedMerges.asStateFlow()
 
@@ -87,15 +102,15 @@ class AccountViewModel(
             val creditCardAccounts =
                 accounts
                     .map { it.account }
-                    .filter { it.isCreditCard && (it.creditLimit ?: 0.0) > 0.0 }
+                    .filter { it.isCreditCard }
 
             if (creditCardAccounts.isEmpty()) {
                 flowOf(emptyMap())
             } else {
                 val accountMetricFlows =
                     creditCardAccounts.map { acc ->
-                        transactionRepository.getTransactionsForAccount(acc.id).map { txns ->
-                            acc.id to calculateCreditCardMetrics(acc, txns)
+                        observeAccountCreditCardMetrics(acc).map { metrics ->
+                            acc.id to metrics
                         }
                     }
                 combine(accountMetricFlows) { pairs ->
@@ -178,6 +193,7 @@ class AccountViewModel(
     }
 
     fun enterSelectionModeWithSuggestions(accounts: List<Account>) {
+        resetReorderState()
         _isSelectionModeActive.value = true
         _selectedAccountIds.value = accounts.map { it.id }.toSet()
     }
@@ -222,8 +238,94 @@ class AccountViewModel(
     }
 
     fun enterSelectionMode(accountId: Int?) {
+        resetReorderState()
         _isSelectionModeActive.value = true
         _selectedAccountIds.value = accountId?.let { setOf(it) } ?: emptySet()
+    }
+
+    fun enterReorderMode(initialAccounts: List<AccountWithBalance>? = null) {
+        enterReorderJob?.cancel()
+        enterReorderJob = null
+        clearSelectionMode()
+
+        if (initialAccounts != null) {
+            applyReorderSnapshot(initialAccounts)
+            return
+        }
+
+        enterReorderJob =
+            viewModelScope.launch(dispatcherProvider.io) {
+                try {
+                    val snapshot = repository.accountsWithBalance.firstOrNull() ?: emptyList()
+                    ensureActive()
+                    applyReorderSnapshot(snapshot)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e("AccountViewModel", "Error loading accounts for reorder", e)
+                    _reorderDraftAccounts.value = emptyList()
+                    _isReorderModeActive.value = false
+                    _uiEvent.send("Error loading accounts for reorder: ${e.message}")
+                }
+            }
+    }
+
+    private fun applyReorderSnapshot(accounts: List<AccountWithBalance>) {
+        val snapshot = accounts.distinctBy { it.account.id }
+        if (snapshot.size < 2) {
+            _reorderDraftAccounts.value = emptyList()
+            _isReorderModeActive.value = false
+            _uiEvent.trySend("Add at least 2 accounts to reorder.")
+        } else {
+            _reorderDraftAccounts.value = snapshot
+            _isReorderModeActive.value = true
+        }
+    }
+
+    fun moveReorderAccount(
+        fromIndex: Int,
+        toIndex: Int,
+    ) {
+        val currentList = _reorderDraftAccounts.value
+        if (fromIndex !in currentList.indices || toIndex !in currentList.indices || fromIndex == toIndex) return
+        _reorderDraftAccounts.value =
+            currentList.toMutableList().apply {
+                add(toIndex, removeAt(fromIndex))
+            }
+    }
+
+    fun saveReorder() {
+        if (!_isReorderModeActive.value || isSavingReorder) return
+        val orderedIds = _reorderDraftAccounts.value.map { it.account.id }
+        if (orderedIds.isEmpty()) {
+            cancelReorderMode()
+            return
+        }
+        isSavingReorder = true
+        viewModelScope.launch(dispatcherProvider.io) {
+            try {
+                repository.updateAccountOrders(orderedIds)
+                resetReorderState()
+                _uiEvent.send("Account order saved.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiEvent.send("Error saving account order: ${e.message}")
+            } finally {
+                isSavingReorder = false
+            }
+        }
+    }
+
+    fun cancelReorderMode() {
+        resetReorderState()
+    }
+
+    private fun resetReorderState() {
+        enterReorderJob?.cancel()
+        enterReorderJob = null
+        _isReorderModeActive.value = false
+        _reorderDraftAccounts.value = emptyList()
     }
 
     fun toggleAccountSelection(accountId: Int) {
@@ -276,52 +378,83 @@ class AccountViewModel(
 
     fun getCreditCardMetrics(accountId: Int): Flow<CreditCardMetrics?> {
         return repository.getAccountById(accountId).flatMapLatest { account ->
-            if (account == null || !account.isCreditCard || account.creditLimit == null || account.creditLimit <= 0.0) {
+            if (account == null || !account.isCreditCard) {
                 flowOf(null)
             } else {
-                transactionRepository.getTransactionsForAccount(accountId).map { txns ->
-                    calculateCreditCardMetrics(account, txns)
-                }
+                observeAccountCreditCardMetrics(account)
             }
         }
     }
 
+    private fun observeAccountCreditCardMetrics(account: Account): Flow<CreditCardMetrics?> =
+        combine(
+            transactionRepository.getTransactionsForAccount(account.id),
+            transactionRepository.getReimbursementsForAccountExpenses(account.id),
+        ) { txns, reimbursements ->
+            calculateCreditCardMetrics(account, txns, reimbursements = reimbursements)
+        }
+
     /**
-     * Calculates the credit card utilization metrics for a given billing cycle.
+     * Calculates dual-metric credit card utilization metrics for a given billing cycle:
+     * - [CreditCardMetrics.currentCycleSpend]: Net personal spend excluding `isExcluded` items and
+     *   bill-payment transfers (`linkedTransferId != null`).
+     * - [CreditCardMetrics.currentCycleUnbilled]: Total unbilled card liability, including
+     *   `isExcluded` card expenses and external reimbursements (`accountId != account.id`) linked
+     *   to in-cycle expenses, while keeping direct card reimbursements (`accountId == account.id`)
+     *   and non-excluded non-transfer card refunds deducted.
      *
-     * Note: Current cycle spend is calculated as `(expenseSum - incomeSum).coerceAtLeast(0.0)`.
-     * `incomeSum` accounts for merchant refunds during the active billing cycle; note that any
-     * bill payments recorded as income directly on the credit card account during the active
-     * billing cycle will also offset current-cycle spend.
+     * Available limit and utilization percentage are computed against [CreditCardMetrics.currentCycleUnbilled].
      */
     fun calculateCreditCardMetrics(
         account: Account,
         transactions: List<Transaction>,
         currentTimeMillis: Long = System.currentTimeMillis(),
+        reimbursements: List<Transaction> = emptyList(),
     ): CreditCardMetrics? {
-        val limit = account.creditLimit ?: return null
-        if (limit <= 0.0 || !account.isCreditCard) return null
+        if (!account.isCreditCard) return null
 
         val billingDay = account.billingCycleDay ?: 1
         val (cycleStart, cycleEnd) = DateUtils.getCreditCardBillingCycleRange(billingDay, currentTimeMillis)
 
-        val cycleTransactions =
+        val allCycleTransactions =
             transactions.filter {
-                it.date in cycleStart..cycleEnd && !it.isExcluded
+                it.status == TransactionStatus.CONFIRMED && it.date in cycleStart..cycleEnd
             }
+        val cycleTransactions = allCycleTransactions.filter { !it.isExcluded }
 
-        val expenseSum =
+        val personalExpenseSum =
             cycleTransactions
                 .filter { it.transactionType == TransactionType.EXPENSE }
                 .sumOf { it.amount }
-        val incomeSum =
+        // Non-excluded, non-transfer credits (merchant refunds) reduce both personal spend and unbilled liability;
+        // direct card reimbursements are marked isExcluded = true so they are not double-deducted here.
+        val nonExcludedIncomeSum =
             cycleTransactions
-                .filter { it.transactionType == TransactionType.INCOME }
+                .filter { it.transactionType == TransactionType.INCOME && it.linkedTransferId == null }
                 .sumOf { it.amount }
 
-        val currentCycleSpend = (expenseSum - incomeSum).coerceAtLeast(0.0)
-        val availableLimit = (limit - currentCycleSpend).coerceAtLeast(0.0)
-        val utilization = ((currentCycleSpend / limit) * 100.0).toFloat().coerceIn(0f, 1000f)
+        val currentCycleSpend = (personalExpenseSum - nonExcludedIncomeSum).coerceAtLeast(0.0)
+
+        val allCycleExpenses = allCycleTransactions.filter { it.transactionType == TransactionType.EXPENSE }
+        val allCycleExpenseSum = allCycleExpenses.sumOf { it.amount }
+        val cycleExpenseIds = allCycleExpenses.map { it.id }.toSet()
+
+        val externalReimbursementsSum =
+            reimbursements
+                .filter {
+                    it.status == TransactionStatus.CONFIRMED &&
+                        it.transactionType == TransactionType.INCOME &&
+                        it.parentReimbursementId != null &&
+                        it.parentReimbursementId in cycleExpenseIds &&
+                        it.accountId != account.id
+                }.sumOf { it.amount }
+
+        val currentCycleUnbilled =
+            (allCycleExpenseSum + externalReimbursementsSum - nonExcludedIncomeSum).coerceAtLeast(0.0)
+
+        val limit = account.creditLimit?.takeIf { it > 0.0 }
+        val availableLimit = limit?.let { (it - currentCycleUnbilled).coerceAtLeast(0.0) }
+        val utilization = limit?.let { ((currentCycleUnbilled / it) * 100.0).toFloat().coerceIn(0f, 1000f) }
 
         val daysRemaining =
             max(
@@ -338,12 +471,16 @@ class AccountViewModel(
             cycleStartDate = cycleStart,
             cycleEndDate = cycleEnd,
             daysRemainingInCycle = daysRemaining,
+            currentCycleUnbilled = currentCycleUnbilled,
         )
     }
 
     fun getAccountBalance(accountId: Int): Flow<Long> {
         return transactionRepository.getTransactionsForAccount(accountId).map { transactions ->
-            transactions.sumOf { if (it.transactionType == TransactionType.INCOME) it.amount else -it.amount }.roundToLong()
+            transactions
+                .filter { it.status == TransactionStatus.CONFIRMED }
+                .sumOf { if (it.transactionType == TransactionType.INCOME) it.amount else -it.amount }
+                .roundToLong()
         }
     }
 

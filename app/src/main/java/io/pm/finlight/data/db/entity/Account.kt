@@ -28,6 +28,8 @@ data class Account(
     // Optional credit card specific fields
     val creditLimit: Double? = null,
     val billingCycleDay: Int? = null,
+    @ColumnInfo(defaultValue = "0")
+    val displayOrder: Int = 0,
     // The balance field is intentionally removed from the database entity.
     // It will be calculated on-the-fly.
 )

@@ -170,7 +170,8 @@ object HelpContentRegistry {
                         This screen lists all your financial accounts.
 
                         - **View Details:** Tap any account to see its transaction history.
-                        - **Merge Duplicates:** If you have duplicate accounts (e.g., "ICICI" and "ICICI Bank"), **long-press** any item to enter selection mode. Select two or more accounts and tap 'Merge' to combine them into one. The app will learn from this and auto-map future transactions correctly.
+                        - **Reorder Accounts:** Tap the reorder icon (↕) in the top bar to arrange accounts using drag-and-drop or the Up/Down buttons, then tap **Done**. Your custom order also updates the Dashboard Accounts card.
+                        - **Merge Duplicates:** If you have duplicate accounts (e.g., "ICICI" and "ICICI Bank"), tap the merge icon or **long-press** any item to enter selection mode. Select two or more accounts and tap 'Merge' to combine them into one. The app will learn from this and auto-map future transactions correctly.
                         """,
             "rule_creation_screen",
             "How to Create a Rule",

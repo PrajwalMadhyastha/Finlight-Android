@@ -19,19 +19,27 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 
 @Composable
 fun rememberDragDropState(
     lazyListState: LazyListState = rememberLazyListState(),
+    pinnedIndices: Set<Int> = setOf(0),
     onMove: (Int, Int) -> Unit,
 ): DragDropState {
-    return remember { DragDropState(lazyListState, onMove) }
+    val currentOnMove by rememberUpdatedState(onMove)
+    return remember(lazyListState, pinnedIndices) {
+        DragDropState(lazyListState, pinnedIndices) { from, to ->
+            currentOnMove(from, to)
+        }
+    }
 }
 
 class DragDropState(
     val lazyListState: LazyListState,
+    private val pinnedIndices: Set<Int> = setOf(0),
     private val onMove: (Int, Int) -> Unit,
 ) {
     var draggingItemKey by mutableStateOf<Any?>(null)
@@ -50,7 +58,7 @@ class DragDropState(
         lazyListState.layoutInfo.visibleItemsInfo
             .firstOrNull { item -> offset.y.toInt() in item.offset..(item.offset + item.size) }
             ?.also {
-                if (it.index == 0) return // Prevent dragging the hero card
+                if (it.index in pinnedIndices) return // Prevent dragging pinned items
                 draggingItemKey = it.key
             }
     }
@@ -67,7 +75,7 @@ class DragDropState(
         // Find the target item by checking which item's vertical range the dragged item's center is currently in.
         val targetItem =
             lazyListState.layoutInfo.visibleItemsInfo.find {
-                it.key != draggingItemKey && it.index != 0 &&
+                it.key != draggingItemKey && it.index !in pinnedIndices &&
                     draggedItemCenterY in it.offset.toFloat()..(it.offset + it.size).toFloat()
             }
 
