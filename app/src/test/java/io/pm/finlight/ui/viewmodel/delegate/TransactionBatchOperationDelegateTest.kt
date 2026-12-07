@@ -1,12 +1,19 @@
 package io.pm.finlight.ui.viewmodel.delegate
 
+import android.util.Log
+import io.mockk.every
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
+import io.pm.finlight.BuildConfig
 import io.pm.finlight.IMerchantCategoryMappingRepository
 import io.pm.finlight.IMerchantRenameRuleRepository
 import io.pm.finlight.ISmsParseTemplateRepository
 import io.pm.finlight.ISmsRepository
 import io.pm.finlight.ITransactionRepository
+import io.pm.finlight.SmsMessage
 import io.pm.finlight.Transaction
 import io.pm.finlight.ui.components.ShareableField
+import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.utils.TestDispatcherProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
@@ -167,5 +174,60 @@ class TransactionBatchOperationDelegateTest {
         runTest(testDispatcher) {
             delegate.dismissCanonicalNudge()
             assertNull(delegate.canonicalNudgeState.value)
+        }
+
+    @Test
+    fun `batch update and template creation omit merchant names and amounts and gate debug logs`() =
+        runTest(testDispatcher) {
+            mockkStatic(Log::class)
+            val debugMessages = mutableListOf<String>()
+            val warnMessages = mutableListOf<String>()
+            every { Log.d(any(), capture(debugMessages)) } returns 0
+            every { Log.w(any(), capture(warnMessages)) } returns 0
+            every { Log.e(any(), any(), any()) } returns 0
+
+            val initial =
+                Transaction(
+                    id = 1,
+                    description = "RAW_SECRET_COFFEE",
+                    categoryId = 1,
+                    amount = 456.78,
+                    date = 0L,
+                    accountId = 1,
+                    notes = null,
+                    originalDescription = "RAW_SECRET_COFFEE",
+                    sourceSmsId = 55L,
+                )
+            val current = initial.copy(description = "SecretCoffee", categoryId = 9)
+            whenever(transactionRepository.getTransactionById(1)).thenReturn(flowOf(current))
+            whenever(transactionRepository.findSimilarTransactions("RAW_SECRET_COFFEE", 1)).thenReturn(emptyList())
+            whenever(smsRepository.getSmsDetailsById(55L)).thenReturn(
+                SmsMessage(55L, "BANK", "Paid at RAW_SECRET_COFFEE today", 1000L),
+            )
+            whenever(merchantRenameRuleRepository.getAliasesAsMap()).thenReturn(flowOf(emptyMap()))
+            whenever(transactionRepository.getDistinctOriginalDescriptions()).thenReturn(emptyList())
+
+            try {
+                SecureLog.isDebugProvider = { true }
+                delegate.onAttemptToLeaveScreen(initial) {}
+                testScope.advanceUntilIdle()
+                delegate.performBatchUpdate(initial) {}
+                testScope.advanceUntilIdle()
+
+                val allLogs = debugMessages + warnMessages
+                assertTrue(allLogs.isNotEmpty())
+                assertFalse(allLogs.any { it.contains("RAW_SECRET_COFFEE") || it.contains("SecretCoffee") || it.contains("456.78") })
+
+                debugMessages.clear()
+                SecureLog.isDebugProvider = { false }
+                delegate.onAttemptToLeaveScreen(initial) {}
+                testScope.advanceUntilIdle()
+                delegate.performBatchUpdate(initial) {}
+                testScope.advanceUntilIdle()
+                assertTrue(debugMessages.isEmpty())
+            } finally {
+                SecureLog.isDebugProvider = { BuildConfig.DEBUG }
+                unmockkStatic(Log::class)
+            }
         }
 }
