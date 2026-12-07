@@ -41,11 +41,24 @@ open class SecurityManager(private val context: Context) {
     private val keyStore: KeyStore by lazy { getKeyStore() }
 
     /**
+     * Executes [block] with the database passphrase and deterministically zeroizes
+     * the passphrase buffer in memory once [block] completes or throws.
+     */
+    inline fun <T> useTemporaryPassphrase(block: (ByteArray) -> T): T {
+        val passphrase = getPassphrase()
+        return try {
+            block(passphrase)
+        } finally {
+            passphrase.fill(0)
+        }
+    }
+
+    /**
      * Retrieves the database passphrase. If it doesn't exist, it generates a new one.
      * @return The passphrase as a ByteArray.
      */
     fun getPassphrase(): ByteArray {
-        var encryptedPassphrase = getEncryptedPassphrase()
+        val encryptedPassphrase = getEncryptedPassphrase()
         if (encryptedPassphrase != null) {
             try {
                 return decrypt(encryptedPassphrase)
@@ -85,9 +98,14 @@ open class SecurityManager(private val context: Context) {
             }
         }
         val newPassphrase = generateRandomPassphrase()
-        val newEncryptedPassphrase = encrypt(newPassphrase)
-        saveEncryptedPassphrase(newEncryptedPassphrase)
-        return decrypt(newEncryptedPassphrase)
+        return try {
+            val newEncryptedPassphrase = encrypt(newPassphrase)
+            saveEncryptedPassphrase(newEncryptedPassphrase)
+            newPassphrase
+        } catch (t: Throwable) {
+            newPassphrase.fill(0)
+            throw t
+        }
     }
 
     /**
@@ -132,8 +150,9 @@ open class SecurityManager(private val context: Context) {
 
     /**
      * Generates a new 32-byte random passphrase.
+     * Made open to allow deterministic inspection in tests.
      */
-    private fun generateRandomPassphrase(): ByteArray {
+    internal open fun generateRandomPassphrase(): ByteArray {
         val key = ByteArray(32)
         java.security.SecureRandom().nextBytes(key)
         return key
