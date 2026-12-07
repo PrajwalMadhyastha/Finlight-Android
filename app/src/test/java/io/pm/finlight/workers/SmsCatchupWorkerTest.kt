@@ -27,6 +27,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import io.pm.finlight.core.NerEntity
+import io.pm.finlight.utils.SecureLog
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -37,6 +38,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowApplication
+import org.robolectric.shadows.ShadowLog
 
 @ExperimentalCoroutinesApi
 @RunWith(AndroidJUnit4::class)
@@ -64,6 +66,8 @@ class SmsCatchupWorkerTest : BaseViewModelTest() {
     override fun setup() {
         super.setup()
         context = ApplicationProvider.getApplicationContext()
+        SecureLog.isDebugProvider = { true }
+        ShadowLog.clear()
         ShadowApplication.getInstance().grantPermissions(Manifest.permission.READ_SMS)
 
         val config =
@@ -153,6 +157,8 @@ class SmsCatchupWorkerTest : BaseViewModelTest() {
 
     @After
     override fun tearDown() {
+        SecureLog.isDebugProvider = { BuildConfig.DEBUG }
+        ShadowLog.clear()
         ServiceLocator.reset()
         unmockkAll()
         super.tearDown()
@@ -865,5 +871,36 @@ class SmsCatchupWorkerTest : BaseViewModelTest() {
             kotlin.test.assertFailsWith<kotlinx.coroutines.CancellationException> {
                 worker.doWork()
             }
+        }
+
+    @Test
+    fun `catchup worker never logs raw merchant name or amount and suppresses debug logs in release mode`() =
+        runTest {
+            val sms = SmsMessage(1L, "AM-HDFCBK", "Spent Rs.9876.54 at SecretCatchupMerchant", System.currentTimeMillis())
+            coEvery { smsRepository.fetchAllSms(any(), any()) } returns listOf(sms)
+            val txn =
+                PotentialTransaction(
+                    sourceSmsId = 1L,
+                    smsSender = "AM-HDFCBK",
+                    amount = 9876.54,
+                    transactionType = "expense",
+                    merchantName = "SecretCatchupMerchant",
+                    originalMessage = "Spent Rs.9876.54 at SecretCatchupMerchant",
+                    sourceSmsHash = "catchup_pii_hash",
+                )
+            coEvery { SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any()) } returns ParseResult.Success(txn)
+
+            val result = TestListenableWorkerBuilder<SmsCatchupWorker>(context).build().doWork()
+            assertEquals(ListenableWorker.Result.success(), result)
+
+            val msgs = ShadowLog.getLogsForTag("SmsCatchupWorker").map { it.msg }
+            assertTrue(msgs.isNotEmpty())
+            assertFalse("Must not log merchant name", msgs.any { it.contains("SecretCatchupMerchant") })
+            assertFalse("Must not log transaction amount", msgs.any { it.contains("9876.54") })
+
+            ShadowLog.clear()
+            SecureLog.isDebugProvider = { false }
+            TestListenableWorkerBuilder<SmsCatchupWorker>(context).build().doWork()
+            assertTrue(ShadowLog.getLogsForTag("SmsCatchupWorker").none { it.type == Log.DEBUG || it.type == Log.INFO })
         }
 }
