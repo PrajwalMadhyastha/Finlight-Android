@@ -18,11 +18,11 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Telephony
 import android.telephony.SmsMessage
-import android.util.Log
 import androidx.annotation.VisibleForTesting
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.workers.SmsProcessorWorker
 
 class SmsReceiver : BroadcastReceiver() {
@@ -55,7 +55,7 @@ class SmsReceiver : BroadcastReceiver() {
             if (body.isBlank()) continue
             val date = parts.firstOrNull()?.timestampMillis?.takeIf { it > 0L } ?: System.currentTimeMillis()
 
-            Log.d(tag, "SMS received from $sender. Enqueuing SmsProcessorWorker.")
+            SecureLog.d(tag, "SMS received (senderHash=${sender.hashCode()}). Enqueuing SmsProcessorWorker.")
 
             val workRequest =
                 OneTimeWorkRequestBuilder<SmsProcessorWorker>()

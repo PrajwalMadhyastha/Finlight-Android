@@ -34,6 +34,7 @@ import io.mockk.unmockkStatic
 import io.mockk.verify
 import io.pm.finlight.Account
 import io.pm.finlight.BaseViewModelTest
+import io.pm.finlight.BuildConfig
 import io.pm.finlight.IAccountRepository
 import io.pm.finlight.ICustomSmsRuleRepository
 import io.pm.finlight.IIgnoreRuleRepository
@@ -63,6 +64,7 @@ import io.pm.finlight.ml.NerExtractor
 import io.pm.finlight.ml.SmsClassifier
 import io.pm.finlight.utils.IWorkScheduler
 import io.pm.finlight.utils.NotificationHelper
+import io.pm.finlight.utils.SecureLog
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -79,6 +81,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 
 @ExperimentalCoroutinesApi
 @RunWith(AndroidJUnit4::class)
@@ -201,6 +204,8 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
     override fun setup() {
         super.setup()
         context = ApplicationProvider.getApplicationContext()
+        SecureLog.isDebugProvider = { true }
+        ShadowLog.clear()
 
         val config =
             Configuration.Builder()
@@ -302,6 +307,8 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
 
     @After
     override fun tearDown() {
+        SecureLog.isDebugProvider = { BuildConfig.DEBUG }
+        ShadowLog.clear()
         ServiceLocator.reset()
         unmockkAll()
         super.tearDown()
@@ -1109,5 +1116,43 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
 
             assertEquals(ListenableWorker.Result.success(), result)
             verify { mockMappingRepo.allMappings }
+        }
+
+    @Test
+    fun `processing pipeline sanitizes sender, merchant, and rule names and suppresses debug logs in release mode`() =
+        runTest {
+            // 1. ML ignore branch must not log sender
+            every { mockClassifier.classify(any()) } returns 0.01f
+            coEvery { SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any()) } returns null
+            buildWorker("+919876543210", "OTP 1234").doWork()
+
+            // 2. NotParsed branch must not log reason text containing PII
+            every { mockClassifier.classify(any()) } returns 0.9f
+            coEvery {
+                SmsParser.parseWithReason(any(), any(), any(), any(), any(), any(), any(), any(), any())
+            } returns ParseResult.NotParsed("Unmatched SecretMerchantPattern")
+            buildWorker("SecretBank", "Unmatched SecretMerchantPattern").doWork()
+
+            // 3. Success + auto-healing branches must not log merchant or rename names
+            val txn = createPotentialTransaction(smsSender = "SecretSender", merchantName = "SecretCoffee", sourceSmsHash = "hashPiiTest")
+            coEvery { SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any()) } returns
+                ParseResult.Success(
+                    transaction = txn,
+                    newlyDiscoveredRenameAlias = "RAW_SECRET_NAME" to "SecretCoffee",
+                    newlyDiscoveredCategoryAlias = "SecretCoffee" to 7,
+                )
+            buildWorker("SecretSender", "Spent Rs.100 at SecretCoffee").doWork()
+
+            val debugMsgs = ShadowLog.getLogsForTag("SmsProcessorWorker").map { it.msg }
+            assertTrue(debugMsgs.isNotEmpty())
+            listOf("+919876543210", "SecretMerchantPattern", "SecretSender", "SecretCoffee", "RAW_SECRET_NAME").forEach { secret ->
+                assertFalse("Must not log '$secret'", debugMsgs.any { it.contains(secret) })
+            }
+
+            // 4. Release mode suppresses debug logs
+            ShadowLog.clear()
+            SecureLog.isDebugProvider = { false }
+            buildWorker("SecretSender", "Spent Rs.100 at SecretCoffee").doWork()
+            assertTrue(ShadowLog.getLogsForTag("SmsProcessorWorker").none { it.type == Log.DEBUG })
         }
 }

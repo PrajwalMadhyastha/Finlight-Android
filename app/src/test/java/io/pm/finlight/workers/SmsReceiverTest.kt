@@ -14,6 +14,7 @@ import android.content.Intent
 import android.os.Build
 import android.provider.Telephony
 import android.telephony.SmsMessage as AndroidSmsMessage
+import android.util.Log
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.work.OneTimeWorkRequest
@@ -24,9 +25,13 @@ import io.mockk.mockkObject
 import io.mockk.slot
 import io.mockk.unmockkAll
 import io.mockk.verify
+import io.pm.finlight.BuildConfig
 import io.pm.finlight.SmsReceiver
 import io.pm.finlight.TestApplication
+import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.workers.SmsProcessorWorker
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -34,6 +39,7 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowLog
 
 @RunWith(AndroidJUnit4::class)
 @Config(
@@ -59,6 +65,8 @@ class SmsReceiverTest {
     fun setup() {
         context = ApplicationProvider.getApplicationContext()
         receiver = SmsReceiver()
+        SecureLog.isDebugProvider = { true }
+        ShadowLog.clear()
 
         mockkObject(WorkManager)
         mockWorkManager = mockk(relaxed = true)
@@ -67,6 +75,8 @@ class SmsReceiverTest {
 
     @After
     fun tearDown() {
+        SecureLog.isDebugProvider = { BuildConfig.DEBUG }
+        ShadowLog.clear()
         ShadowTelephonyIntents.mockSmsMessages = emptyArray()
         unmockkAll()
     }
@@ -301,5 +311,20 @@ class SmsReceiverTest {
         assert(data.getString(SmsProcessorWorker.KEY_SENDER) == "AM-HDFCBK")
         assert(data.getString(SmsProcessorWorker.KEY_BODY) == "Spent Rs.500 at Zomato")
         assert(data.getLong(SmsProcessorWorker.KEY_DATE, -1L) == ts)
+    }
+
+    @Test
+    fun `sms dispatch does not log raw sender PII and suppresses debug logs in release mode`() {
+        val sensitiveSender = "+919876543210"
+        receiver.onReceive(context, createSmsIntent(sensitiveSender, "Spent Rs.500 at Zomato"))
+
+        val debugLogs = ShadowLog.getLogsForTag("SmsReceiver")
+        assertTrue(debugLogs.any { it.type == Log.DEBUG })
+        assertFalse(debugLogs.any { it.msg.contains("9876543210") || it.msg.contains(sensitiveSender) })
+
+        ShadowLog.clear()
+        SecureLog.isDebugProvider = { false }
+        receiver.onReceive(context, createSmsIntent(sensitiveSender, "Spent Rs.500 at Zomato"))
+        assertTrue(ShadowLog.getLogsForTag("SmsReceiver").isEmpty())
     }
 }

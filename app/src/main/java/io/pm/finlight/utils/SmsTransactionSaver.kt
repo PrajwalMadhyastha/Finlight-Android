@@ -9,7 +9,6 @@
 package io.pm.finlight.utils
 
 import android.content.Context
-import android.util.Log
 import io.pm.finlight.Account
 import io.pm.finlight.AccountRepository
 import io.pm.finlight.IAccountRepository
@@ -108,7 +107,7 @@ class SmsTransactionSaver(
         source: String = "Auto-Captured",
     ): Long? {
         if (potentialTxn.amount <= 0.0 || potentialTxn.amount.isNaN() || potentialTxn.amount.isInfinite()) {
-            Log.e(tag, "Invalid transaction amount: ${potentialTxn.amount}. Transaction dropped.")
+            SecureLog.e(tag, "Invalid transaction amount. Transaction dropped.")
             return null
         }
 
@@ -120,7 +119,10 @@ class SmsTransactionSaver(
             run {
                 val alias = accountRepository.findAliasByName(accountName)
                 if (alias != null) {
-                    Log.d(tag, "Found alias for '$accountName' → account ID ${alias.destinationAccountId}")
+                    SecureLog.d(
+                        tag,
+                        "Found account alias (accountHash=${accountName.hashCode()}) → account ID ${alias.destinationAccountId}",
+                    )
                     alias.destinationAccountId
                 } else {
                     var account = accountRepository.findByName(accountName)
@@ -135,7 +137,10 @@ class SmsTransactionSaver(
                             if (newId != -1L) {
                                 accountRepository.getAccountByIdSync(newId.toInt())
                             } else {
-                                Log.d(tag, "Account '$accountName' already existed (IGNORE conflict). Fetching by name.")
+                                SecureLog.d(
+                                    tag,
+                                    "Account (accountHash=${accountName.hashCode()}) already existed (IGNORE conflict). Fetching by name.",
+                                )
                                 accountRepository.findByName(accountName)
                             }
                     }
@@ -144,7 +149,7 @@ class SmsTransactionSaver(
             }
 
         if (finalAccountId == null) {
-            Log.e(tag, "Failed to resolve or create account for '$accountName'. Transaction dropped.")
+            SecureLog.e(tag, "Failed to resolve or create account (accountHash=${accountName.hashCode()}). Transaction dropped.")
             return null
         }
 
@@ -200,17 +205,17 @@ class SmsTransactionSaver(
         // --- Pre-save duplicate guard ---
         potentialTxn.sourceSmsHash?.let { hash ->
             if (transactionRepository.existsBySmsHash(hash)) {
-                Log.d(tag, "Transaction with sourceSmsHash '$hash' already exists. Dropping duplicate save.")
+                SecureLog.d(tag, "Transaction with matching sourceSmsHash already exists. Dropping duplicate save.")
                 return null
             }
             val legacyHash = SmsParser.computeLegacySmsHash(potentialTxn.smsSender, potentialTxn.originalMessage)
             if (transactionRepository.existsBySmsHash(legacyHash)) {
-                Log.d(tag, "Transaction with legacy sourceSmsHash '$legacyHash' already exists. Upgrading to new hash and dropping duplicate save.")
+                SecureLog.d(tag, "Transaction with legacy sourceSmsHash already exists. Upgrading to new hash and dropping duplicate save.")
                 transactionRepository.updateSmsHashByLegacy(oldHash = legacyHash, newHash = hash)
                 return null
             }
             if (transactionRepository.existsDeletedSmsHash(hash) || transactionRepository.existsDeletedSmsHash(legacyHash)) {
-                Log.d(tag, "Transaction with sourceSmsHash '$hash' was deleted by user. Dropping duplicate save.")
+                SecureLog.d(tag, "Transaction was deleted by user (hash match). Dropping duplicate save.")
                 if (transactionRepository.existsDeletedSmsHash(legacyHash)) {
                     transactionRepository.insertDeletedSmsHash(hash)
                 }
@@ -221,7 +226,7 @@ class SmsTransactionSaver(
         val finalTags = resolveTravelModeTagUseCase.getFinalTags(potentialTxn.date, emptySet(), travelSettings)
         val newId = transactionRepository.insertTransactionWithTags(transactionToSave, finalTags)
         if (newId <= 0L) {
-            Log.d(tag, "Transaction insert ignored due to unique constraint conflict on sourceSmsHash.")
+            SecureLog.d(tag, "Transaction insert ignored due to unique constraint conflict on sourceSmsHash.")
             return null
         }
 
