@@ -3,15 +3,20 @@ package io.pm.finlight.utils
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import androidx.concurrent.futures.CallbackToFutureAdapter
 import androidx.datastore.preferences.core.edit
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.work.Configuration
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ListenableWorker
 import androidx.work.WorkManager
+import androidx.work.WorkerFactory
+import androidx.work.WorkerParameters
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
+import com.google.common.util.concurrent.ListenableFuture
 import io.mockk.coEvery
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
@@ -54,6 +59,26 @@ class DefaultWorkSchedulerTest : BaseViewModelTest() {
         override fun now(): Calendar = current.clone() as Calendar
     }
 
+    /**
+     * Prevents zero-delay workers (such as TransactionNotificationWorker) from executing real
+     * background database queries and transitioning to FAILED/SUCCEEDED before scheduling
+     * assertions inspect WorkInfo.State.
+     */
+    private class PendingStubWorkerFactory : WorkerFactory() {
+        override fun createWorker(
+            appContext: Context,
+            workerClassName: String,
+            workerParameters: WorkerParameters,
+        ): ListenableWorker =
+            object : ListenableWorker(appContext, workerParameters) {
+                override fun startWork(): ListenableFuture<Result> =
+                    CallbackToFutureAdapter.getFuture { completer ->
+                        completer.addCancellationListener({}, Runnable::run)
+                        "PendingStubWorker($workerClassName)"
+                    }
+            }
+    }
+
     @Before
     override fun setup() {
         super.setup()
@@ -70,6 +95,7 @@ class DefaultWorkSchedulerTest : BaseViewModelTest() {
             Configuration.Builder()
                 .setMinimumLoggingLevel(Log.DEBUG)
                 .setExecutor(SynchronousExecutor())
+                .setWorkerFactory(PendingStubWorkerFactory())
                 .build()
         WorkManagerTestInitHelper.initializeTestWorkManager(context, config)
         workManager = WorkManager.getInstance(context)
