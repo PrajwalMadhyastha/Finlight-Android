@@ -72,6 +72,7 @@ data class AppDataBackup(
     val monthlyReportMinute: Int? = null,
     val autocaptureNotificationEnabled: Boolean? = null,
     val unknownTransactionPopupEnabled: Boolean? = null,
+    val smsIngestionEnabled: Boolean? = null,
     // Profile Picture (Base64 encoded)
     val profilePictureBase64: String? = null,
 )

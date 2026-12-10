@@ -31,6 +31,7 @@ import io.pm.finlight.utils.IWorkScheduler
 import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.utils.TestDispatcherProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
@@ -2031,21 +2032,23 @@ class SettingsViewModelTest : BaseViewModelTest() {
     @Test
     fun `isSmsIngestionEnabled emits null initially then reflects repository flow`() =
         runTest {
-            val ingestionFlow = MutableStateFlow(false)
+            val ingestionFlow = MutableSharedFlow<Boolean>(replay = 0)
             `when`(settingsRepository.getSmsIngestionEnabled()).thenReturn(ingestionFlow)
             initializeViewModel()
 
-            val values = mutableListOf<Boolean?>()
-            val job =
-                launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) {
-                    viewModel.isSmsIngestionEnabled.collect { values.add(it) }
-                }
+            assertNull(viewModel.isSmsIngestionEnabled.value)
 
-            assertTrue("isSmsIngestionEnabled should emit repository value", values.contains(false))
-            ingestionFlow.value = true
-            advanceUntilIdle()
-            assertTrue("isSmsIngestionEnabled should emit updated repository value", values.contains(true))
-            job.cancel()
+            viewModel.isSmsIngestionEnabled.test {
+                assertNull(awaitItem())
+
+                ingestionFlow.emit(false)
+                assertEquals(false, awaitItem())
+
+                ingestionFlow.emit(true)
+                assertEquals(true, awaitItem())
+
+                cancelAndIgnoreRemainingEvents()
+            }
         }
 
     @Test
