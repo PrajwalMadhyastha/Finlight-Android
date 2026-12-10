@@ -3,6 +3,7 @@ package io.pm.finlight.workers
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
+import android.util.Log
 import androidx.datastore.preferences.core.edit
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -15,6 +16,7 @@ import io.mockk.mockkObject
 import io.mockk.unmockkAll
 import io.mockk.verify
 import io.pm.finlight.Account
+import io.pm.finlight.BuildConfig
 import io.pm.finlight.Category
 import io.pm.finlight.Goal
 import io.pm.finlight.GoalDao
@@ -29,6 +31,7 @@ import io.pm.finlight.data.db.dao.TransactionWriteDao
 import io.pm.finlight.data.financeSettingsDataStore
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.utils.IWorkScheduler
+import io.pm.finlight.utils.SecureLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.emptyFlow
@@ -39,6 +42,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -47,6 +51,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowApplication
+import org.robolectric.shadows.ShadowLog
 import java.util.Calendar
 
 @ExperimentalCoroutinesApi
@@ -452,6 +457,42 @@ class GoalSurplusWorkerTest {
                     forceNextMonth = true,
                     policy = ExistingWorkPolicy.REPLACE,
                 )
+            }
+        }
+
+    @Test
+    fun testDoWork_omitsFinancialAmountsFromLogsAndSuppressesDebugInRelease() =
+        runTest {
+            ShadowApplication.getInstance().grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+            val (prevYear, prevMonth) = getPreviousYearAndMonth()
+            settingsRepository.saveGoalNudgesEnabled(true)
+            settingsRepository.saveOverallBudgetForMonth(prevYear, prevMonth, 5432f)
+
+            val mockGoalRepo = mockk<IGoalRepository>()
+            every { mockGoalRepo.getActiveGoals() } returns
+                flowOf(listOf(Goal(id = 1, name = "Emergency Fund", targetAmount = 10000.0, accountId = 1, targetDate = null)))
+            every { mockGoalRepo.getAllGoalsWithAccountName() } returns flowOf(emptyList())
+            ServiceLocator.setGoalRepository(mockGoalRepo)
+
+            try {
+                SecureLog.isDebugProvider = { true }
+                ShadowLog.clear()
+
+                val worker = SummaryWorkerTestFixtures.createWorker<GoalSurplusWorker>(context)
+                assertEquals(ListenableWorker.Result.success(), worker.doWork())
+
+                val debugLogs = ShadowLog.getLogsForTag("GoalSurplusWorker")
+                assertTrue(debugLogs.any { it.type == Log.DEBUG })
+                assertFalse(debugLogs.any { it.msg.contains("5432") })
+
+                ShadowLog.clear()
+                SecureLog.isDebugProvider = { false }
+                settingsRepository.saveGoalNudgesEnabled(false)
+                assertEquals(ListenableWorker.Result.success(), worker.doWork())
+                assertTrue(ShadowLog.getLogsForTag("GoalSurplusWorker").none { it.type == Log.DEBUG })
+            } finally {
+                SecureLog.isDebugProvider = { BuildConfig.DEBUG }
+                ShadowLog.clear()
             }
         }
 }

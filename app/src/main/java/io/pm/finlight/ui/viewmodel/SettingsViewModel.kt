@@ -15,7 +15,6 @@ import android.app.Application
 import android.app.backup.BackupManager
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.util.Log
 import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -36,6 +35,7 @@ import io.pm.finlight.utils.DefaultDispatcherProvider
 import io.pm.finlight.utils.DispatcherProvider
 import io.pm.finlight.utils.FormatUtils
 import io.pm.finlight.utils.IWorkScheduler
+import io.pm.finlight.utils.SecureLog
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
@@ -474,7 +474,7 @@ class SettingsViewModel(
                     }
                 }
             } catch (e: Exception) {
-                Log.e("SettingsViewModel", "Error during retro SMS scan", e)
+                SecureLog.e("SettingsViewModel", "Error during retro SMS scan", e)
             } finally {
                 _isScanning.value = false
                 onComplete(newTransactionsFound)
@@ -596,7 +596,7 @@ class SettingsViewModel(
                 _uiEvent.send(message)
                 onComplete(autoImportedCount)
             } catch (e: Exception) {
-                Log.e("SettingsViewModel", "Error during SMS scan", e)
+                SecureLog.e("SettingsViewModel", "Error during SMS scan", e)
                 _uiEvent.send("An error occurred during scan.")
                 onComplete(0) // Return 0 imported on error
             } finally {
@@ -764,7 +764,7 @@ class SettingsViewModel(
                     val report = generateValidationReport(uri)
                     _csvValidationReport.value = report
                 } catch (e: Exception) {
-                    Log.e("SettingsViewModel", "CSV validation failed for URI: $uri", e)
+                    SecureLog.e("SettingsViewModel", "CSV validation failed.", e)
                 }
             }
         }
@@ -895,7 +895,7 @@ class SettingsViewModel(
         viewModelScope.launch(dispatchers.io) {
             val header =
                 _csvValidationReport.value?.header ?: run {
-                    Log.e("CsvImport", "Header not found in validation report. Aborting.")
+                    SecureLog.e("CsvImport", "Header not found in validation report. Aborting.")
                     return@launch
                 }
             val rows = rowsToImport.map { it.rowData }
@@ -919,11 +919,11 @@ class SettingsViewModel(
                                 MerchantCategoryMapping(parsedName = merchant, categoryId = categoryId)
                             }
                         merchantCategoryMappingRepository.insertAll(newMappings)
-                        Log.d("CsvImport", "Learned and saved ${newMappings.size} new merchant-category mappings.")
+                        SecureLog.d("CsvImport", "Learned and saved ${newMappings.size} new merchant-category mappings.")
                     }
                 }
             } catch (e: Exception) {
-                Log.e("CsvImport", "Failed to import CSV", e)
+                SecureLog.e("CsvImport", "Failed to import CSV", e)
                 _uiEvent.send("CSV import failed: ${e.localizedMessage ?: "Unknown error"}")
             }
         }
@@ -953,7 +953,7 @@ class SettingsViewModel(
             val parentIdCsv = row[header.indexOf("ParentId")]
             val newParentId = idMap[parentIdCsv]?.toInt()
             if (newParentId == null) {
-                Log.w("CsvImport", "Could not find parent for split row: $row")
+                SecureLog.w("CsvImport", "Could not find parent for split row.")
                 continue
             }
             val split = createSplitFromRow(row, header, newParentId, usedColorKeys)

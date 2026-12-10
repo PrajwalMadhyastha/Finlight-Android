@@ -43,6 +43,7 @@ import io.pm.finlight.data.db.dao.TripWithStats
 import io.pm.finlight.ui.components.GlassPanel
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
+import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.ui.viewmodel.CurrencyViewModel
 import io.pm.finlight.utils.CurrencyHelper
 import kotlinx.coroutines.launch
@@ -211,7 +212,7 @@ fun CurrencyTravelScreen(
                     }
                 }
 
-                android.util.Log.d("TravelModeTests", "isSaveEnabled=$isSaveEnabled, startDate=$startDate, endDate=$endDate, tripType=$tripType, selectedCurrency=${selectedCurrency?.currencyCode}, conversionRate=${conversionRate.text}, tripName=${tripName.text}")
+                SecureLog.d("TravelModeTests", "isSaveEnabled=$isSaveEnabled, hasDates=${startDate != null && endDate != null}, tripType=$tripType")
                 Button(
                     onClick = {
                         val settings =

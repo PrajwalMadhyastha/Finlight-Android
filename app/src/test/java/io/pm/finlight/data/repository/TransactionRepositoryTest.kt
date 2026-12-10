@@ -17,7 +17,10 @@ import io.pm.finlight.data.model.MerchantPrediction
 import io.pm.finlight.data.model.SearchFilter
 import io.pm.finlight.domain.usecase.ManageReimbursementUseCase
 import io.pm.finlight.utils.DefaultDispatcherProvider
+import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.utils.TestDispatcherProvider
+import android.util.Log
+import org.robolectric.shadows.ShadowLog
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -943,5 +946,50 @@ class TransactionRepositoryTest : BaseViewModelTest() {
 
             assertEquals(listOf(sampleTxn), repository.getTransactionsBySignature("sig123"))
             verify(transactionDao).getTransactionsBySignature("sig123")
+        }
+
+    @Test
+    fun `allTransactions flow omits transaction description and suppresses debug logs in release mode`() =
+        runTest {
+            setupDefaultPropertyMocks()
+            val secretMerchant = "SecretMerchantEspresso42"
+            val sampleDetails =
+                TransactionDetails(
+                    transaction =
+                        Transaction(
+                            id = 99,
+                            description = secretMerchant,
+                            amount = 250.0,
+                            date = 1000L,
+                            accountId = 1,
+                            categoryId = 1,
+                            notes = null,
+                        ),
+                    images = emptyList(),
+                    accountName = "Main",
+                    categoryName = "Food",
+                    categoryIconKey = null,
+                    categoryColorKey = null,
+                    tagNames = null,
+                )
+            `when`(transactionDao.getAllTransactions()).thenReturn(flowOf(listOf(sampleDetails)))
+            repository = TransactionRepository(transactionDao, db, testDispatcherProvider)
+
+            try {
+                SecureLog.isDebugProvider = { true }
+                ShadowLog.clear()
+                assertEquals(1, repository.allTransactions.first().size)
+                val debugLogs = ShadowLog.getLogsForTag("TransactionFlowDebug")
+                assertTrue(debugLogs.any { it.type == Log.DEBUG && it.msg.contains("Count: 1") })
+                assertFalse(debugLogs.any { it.msg.contains(secretMerchant) })
+
+                SecureLog.isDebugProvider = { false }
+                ShadowLog.clear()
+                assertEquals(1, repository.allTransactions.first().size)
+                assertTrue(ShadowLog.getLogsForTag("TransactionFlowDebug").isEmpty())
+            } finally {
+                SecureLog.isDebugProvider = { BuildConfig.DEBUG }
+                ShadowLog.clear()
+            }
         }
 }

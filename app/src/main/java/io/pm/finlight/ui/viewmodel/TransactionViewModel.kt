@@ -3,7 +3,6 @@ package io.pm.finlight
 import android.app.Application
 import android.content.Context
 import android.net.Uri
-import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -29,6 +28,7 @@ import io.pm.finlight.utils.DefaultDispatcherProvider
 import io.pm.finlight.utils.DispatcherProvider
 import io.pm.finlight.utils.HeuristicCategorizer
 import io.pm.finlight.utils.ImageAttachmentHelper
+import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.utils.SmsProviderHelper
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -247,7 +247,7 @@ class TransactionViewModel(
                     filters.keyword.takeIf { it.isNotBlank() },
                     filters.account?.id, filters.category?.id,
                 ).catch { e ->
-                    Log.e(TAG, "Failed to load transactions for month", e)
+                    SecureLog.e(TAG, "Failed to load transactions for month", e)
                     _uiEvent.send("Failed to load transactions.")
                     emit(emptyList())
                 }
@@ -598,7 +598,7 @@ class TransactionViewModel(
             val finalTags = resolveTravelModeTagUseCase.getFinalTags(transactionToSave.date, data.tags, travelModeSettings.value)
             transactionRepository.insertTransactionWithTagsAndImages(transactionToSave, finalTags, savedImagePaths)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to save transaction", e)
+            SecureLog.e(TAG, "Failed to save transaction", e)
             _validationError.value = "An error occurred while saving."
             null
         }
@@ -646,23 +646,23 @@ class TransactionViewModel(
     // -------------------------------------------------------------------------
     fun reparseTransactionFromSms(transactionId: Int) {
         val logTag = "ReparseSms"
-        Log.d(logTag, "--- Starting reparse for transactionId: $transactionId ---")
+        SecureLog.d(logTag, "--- Starting reparse for transactionId: $transactionId ---")
         viewModelScope.launch {
             val transaction =
                 transactionRepository.getTransactionById(transactionId).first() ?: run {
-                    Log.w(logTag, "FAILURE: Transaction with ID $transactionId not found.")
+                    SecureLog.w(logTag, "FAILURE: Transaction with ID $transactionId not found.")
                     return@launch
                 }
 
             val sourceSmsId =
                 transaction.sourceSmsId ?: run {
-                    Log.w(logTag, "FAILURE: Transaction $transactionId has no sourceSmsId.")
+                    SecureLog.w(logTag, "FAILURE: Transaction $transactionId has no sourceSmsId.")
                     return@launch
                 }
 
             val smsMessage =
                 smsRepository.getSmsDetailsById(sourceSmsId) ?: run {
-                    Log.w(logTag, "FAILURE: Could not find original SMS for sourceSmsId: $sourceSmsId")
+                    SecureLog.w(logTag, "FAILURE: Could not find original SMS for sourceSmsId: $sourceSmsId")
                     return@launch
                 }
 
@@ -709,7 +709,7 @@ class TransactionViewModel(
                     }
                 }
             }
-            Log.d(logTag, "--- Reparse finished for transactionId: $transactionId ---")
+            SecureLog.d(logTag, "--- Reparse finished for transactionId: $transactionId ---")
         }
     }
 
@@ -812,9 +812,9 @@ class TransactionViewModel(
             transactionRepository.deleteImage(image)
             withContext(dispatcherProvider.io) {
                 try {
-                    if (!File(image.imageUri).delete()) Log.w(TAG, "Failed to delete image file: ${image.imageUri}")
+                    if (!File(image.imageUri).delete()) SecureLog.w(TAG, "Failed to delete image file (id=${image.id})")
                 } catch (e: Exception) {
-                    Log.e(TAG, "Failed to delete image file: ${image.imageUri}", e)
+                    SecureLog.e(TAG, "Failed to delete image file (id=${image.id})", e)
                 }
             }
         }
@@ -845,7 +845,7 @@ class TransactionViewModel(
                     transactionRepository.updateDescription(id, newDescription)
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to update transaction description", e)
+                SecureLog.e(TAG, "Failed to update transaction description", e)
                 _uiEvent.send("Failed to update description. Please try again.")
             }
         }
@@ -909,7 +909,7 @@ class TransactionViewModel(
             try {
                 transactionRepository.updateTransactionType(id, transactionType)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to update transaction type", e)
+                SecureLog.e(TAG, "Failed to update transaction type", e)
                 _uiEvent.send("Failed to update transaction type.")
             }
         }
@@ -931,7 +931,7 @@ class TransactionViewModel(
             try {
                 transactionRepository.clearReviewFlag(transactionId)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to clear review flag", e)
+                SecureLog.e(TAG, "Failed to clear review flag", e)
                 _uiEvent.send("Failed to mark as reviewed.")
             }
         }
@@ -941,7 +941,7 @@ class TransactionViewModel(
             try {
                 transactionRepository.updateTagsForTransaction(transactionId, _selectedTags.value)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to update tags", e)
+                SecureLog.e(TAG, "Failed to update tags", e)
                 _uiEvent.send("Failed to update tags. Please try again.")
             }
         }
@@ -962,7 +962,7 @@ class TransactionViewModel(
                 val newId = tagRepository.insert(newTag)
                 if (newId != -1L) _selectedTags.update { it + newTag.copy(id = newId.toInt()) }
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to add new tag", e)
+                SecureLog.e(TAG, "Failed to add new tag", e)
                 _uiEvent.send("Failed to add new tag. Please try again.")
             }
         }
@@ -994,7 +994,7 @@ class TransactionViewModel(
         withContext(dispatcherProvider.io) {
             try {
                 if (potentialTxn.amount <= 0.0 || potentialTxn.amount.isNaN() || potentialTxn.amount.isInfinite()) {
-                    Log.e(TAG, "Invalid transaction amount: ${potentialTxn.amount}. Approve dropped.")
+                    SecureLog.e(TAG, "Invalid transaction amount. Approve dropped.")
                     return@withContext false
                 }
 
@@ -1006,7 +1006,7 @@ class TransactionViewModel(
 
                 val currentTravel = travelModeSettings.value
                 if (isForeign && currentTravel == null) {
-                    Log.e(TAG, "Attempted to save foreign SMS transaction, but Travel Mode is not configured.")
+                    SecureLog.e(TAG, "Attempted to save foreign SMS transaction, but Travel Mode is not configured.")
                     return@withContext false
                 }
                 val rawRate = currentTravel?.conversionRate?.toDouble()
@@ -1042,7 +1042,7 @@ class TransactionViewModel(
                 }
                 true
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to approve SMS transaction", e)
+                SecureLog.e(TAG, "Failed to approve SMS transaction", e)
                 false
             }
         }
@@ -1059,7 +1059,7 @@ class TransactionViewModel(
                 transaction.sourceSmsHash?.let { hash -> transactionRepository.insertDeletedSmsHash(hash) }
                 transactionRepository.delete(transaction)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to delete transaction", e)
+                SecureLog.e(TAG, "Failed to delete transaction", e)
                 _uiEvent.send("Failed to delete transaction. Please try again.")
             }
         }
