@@ -177,6 +177,7 @@ class SettingsViewModelTest : BaseViewModelTest() {
         `when`(settingsRepository.getAppLockEnabled()).thenReturn(flowOf(false))
         `when`(settingsRepository.getUnknownTransactionPopupEnabled()).thenReturn(flowOf(true))
         `when`(settingsRepository.getAutoCaptureNotificationEnabled()).thenReturn(flowOf(true))
+        `when`(settingsRepository.getSmsIngestionEnabled()).thenReturn(flowOf(true))
         `when`(settingsRepository.getDailyReportTime()).thenReturn(flowOf(Pair(9, 0)))
         `when`(settingsRepository.getWeeklyReportTime()).thenReturn(flowOf(Triple(1, 9, 0)))
         `when`(settingsRepository.getMonthlyReportTime()).thenReturn(flowOf(Triple(1, 9, 0)))
@@ -2011,6 +2012,40 @@ class SettingsViewModelTest : BaseViewModelTest() {
 
             // Assert 2
             verify(settingsRepository).saveUnknownTransactionPopupEnabled(false)
+        }
+
+    @Test
+    fun `setSmsIngestionEnabled calls repository`() =
+        runTest {
+            initializeViewModel()
+
+            viewModel.setSmsIngestionEnabled(false)
+            advanceUntilIdle()
+            verify(settingsRepository).saveSmsIngestionEnabled(false)
+
+            viewModel.setSmsIngestionEnabled(true)
+            advanceUntilIdle()
+            verify(settingsRepository).saveSmsIngestionEnabled(true)
+        }
+
+    @Test
+    fun `isSmsIngestionEnabled emits null initially then reflects repository flow`() =
+        runTest {
+            val ingestionFlow = MutableStateFlow(false)
+            `when`(settingsRepository.getSmsIngestionEnabled()).thenReturn(ingestionFlow)
+            initializeViewModel()
+
+            val values = mutableListOf<Boolean?>()
+            val job =
+                launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) {
+                    viewModel.isSmsIngestionEnabled.collect { values.add(it) }
+                }
+
+            assertTrue("isSmsIngestionEnabled should emit repository value", values.contains(false))
+            ingestionFlow.value = true
+            advanceUntilIdle()
+            assertTrue("isSmsIngestionEnabled should emit updated repository value", values.contains(true))
+            job.cancel()
         }
 
     @Test

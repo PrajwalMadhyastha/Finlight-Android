@@ -163,6 +163,13 @@ class SettingsViewModel(
             initialValue = null,
         )
 
+    val isSmsIngestionEnabled: StateFlow<Boolean?> =
+        settingsRepository.getSmsIngestionEnabled().stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = null,
+        )
+
     val unknownTransactionPopupEnabled: StateFlow<Boolean> =
         settingsRepository.getUnknownTransactionPopupEnabled().stateIn(
             scope = viewModelScope,
@@ -747,6 +754,12 @@ class SettingsViewModel(
     fun setAppLockEnabled(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.saveAppLockEnabled(enabled)
+        }
+    }
+
+    fun setSmsIngestionEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.saveSmsIngestionEnabled(enabled)
         }
     }
 

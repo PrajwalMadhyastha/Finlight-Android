@@ -7,9 +7,8 @@
 // killing the receiver mid-work (Doze mode, memory pressure) before the
 // transaction is saved.
 //
-// The receiver's only job is now to extract the raw SMS data from the Intent
-// and immediately enqueue a SmsProcessorWorker for each message. goAsync()
-// is no longer needed.
+// The receiver extracts raw SMS data from the Intent, checks whether SMS ingestion
+// is enabled asynchronously via goAsync(), and enqueues a SmsProcessorWorker per sender.
 // =================================================================================
 package io.pm.finlight
 
@@ -22,53 +21,77 @@ import androidx.annotation.VisibleForTesting
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.workers.SmsProcessorWorker
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
-class SmsReceiver : BroadcastReceiver() {
-    private val tag = "SmsReceiver"
+class SmsReceiver
+    @JvmOverloads
+    constructor(
+        @VisibleForTesting internal var featureSettingsRepository: IFeatureSettingsRepository? = null,
+        @VisibleForTesting internal var ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ) : BroadcastReceiver() {
+        private val tag = "SmsReceiver"
 
-    override fun onReceive(
-        context: Context,
-        intent: Intent,
-    ) {
-        if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
+        override fun onReceive(
+            context: Context,
+            intent: Intent,
+        ) {
+            if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
 
-        val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent)
-        if (messages.isNullOrEmpty()) return
+            val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent)
+            if (messages.isNullOrEmpty()) return
 
-        val nonNullMessages = messages.filterNotNull()
-        if (nonNullMessages.isEmpty()) return
+            val nonNullMessages = messages.filterNotNull()
+            if (nonNullMessages.isEmpty()) return
 
-        val messagesBySender = nonNullMessages.groupBy { it.originatingAddress }
-        dispatchMessages(context, messagesBySender)
-    }
+            val messagesBySender = nonNullMessages.groupBy { it.originatingAddress }
+            val repo = featureSettingsRepository ?: ServiceLocator.provideFeatureSettingsRepository(context)
+            val pendingResult = goAsync()
 
-    @VisibleForTesting
-    internal fun dispatchMessages(
-        context: Context,
-        messagesBySender: Map<String?, List<SmsMessage>>,
-    ) {
-        for ((sender, parts) in messagesBySender) {
-            if (sender.isNullOrBlank() || parts.isEmpty()) continue
-            val body = parts.joinToString("") { it.messageBody.orEmpty() }
-            if (body.isBlank()) continue
-            val date = parts.firstOrNull()?.timestampMillis?.takeIf { it > 0L } ?: System.currentTimeMillis()
+            CoroutineScope(ioDispatcher).launch {
+                try {
+                    if (repo.getSmsIngestionEnabled().first()) {
+                        dispatchMessages(context, messagesBySender)
+                    }
+                } catch (t: Throwable) {
+                    SecureLog.e(tag, "Failed to check SMS ingestion setting", t)
+                } finally {
+                    pendingResult?.finish()
+                }
+            }
+        }
 
-            SecureLog.d(tag, "SMS received (senderHash=${sender.hashCode()}). Enqueuing SmsProcessorWorker.")
+        @VisibleForTesting
+        internal fun dispatchMessages(
+            context: Context,
+            messagesBySender: Map<String?, List<SmsMessage>>,
+        ) {
+            for ((sender, parts) in messagesBySender) {
+                if (sender.isNullOrBlank() || parts.isEmpty()) continue
+                val body = parts.joinToString("") { it.messageBody.orEmpty() }
+                if (body.isBlank()) continue
+                val date = parts.firstOrNull()?.timestampMillis?.takeIf { it > 0L } ?: System.currentTimeMillis()
 
-            val workRequest =
-                OneTimeWorkRequestBuilder<SmsProcessorWorker>()
-                    .setInputData(
-                        workDataOf(
-                            SmsProcessorWorker.KEY_SENDER to sender,
-                            SmsProcessorWorker.KEY_BODY to body,
-                            SmsProcessorWorker.KEY_DATE to date,
-                        ),
-                    )
-                    .build()
+                SecureLog.d(tag, "SMS received (senderHash=${sender.hashCode()}). Enqueuing SmsProcessorWorker.")
 
-            WorkManager.getInstance(context).enqueue(workRequest)
+                val workRequest =
+                    OneTimeWorkRequestBuilder<SmsProcessorWorker>()
+                        .setInputData(
+                            workDataOf(
+                                SmsProcessorWorker.KEY_SENDER to sender,
+                                SmsProcessorWorker.KEY_BODY to body,
+                                SmsProcessorWorker.KEY_DATE to date,
+                            ),
+                        )
+                        .build()
+
+                WorkManager.getInstance(context).enqueue(workRequest)
+            }
         }
     }
-}

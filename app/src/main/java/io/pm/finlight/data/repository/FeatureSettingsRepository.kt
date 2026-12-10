@@ -30,6 +30,7 @@ class FeatureSettingsRepository(
         private val KEY_LAST_SURPLUS_PROMPT_YEAR = intPreferencesKey("last_surplus_prompt_year")
         private val KEY_LAST_SURPLUS_PROMPT_MONTH = intPreferencesKey("last_surplus_prompt_month")
         private val KEY_NOTIFIED_PATTERN_SIGNATURES = stringSetPreferencesKey("notified_pattern_signatures")
+        private val KEY_SMS_INGESTION_ENABLED = booleanPreferencesKey("sms_ingestion_enabled")
     }
 
     override suspend fun saveRecurringTransactionsEnabled(isEnabled: Boolean) {
@@ -38,20 +39,8 @@ class FeatureSettingsRepository(
         }
     }
 
-    override fun getRecurringTransactionsEnabled(): Flow<Boolean> {
-        return dataStore.data
-            .map { preferences ->
-                try {
-                    preferences[KEY_RECURRING_TRANSACTIONS_ENABLED] ?: false
-                } catch (_: ClassCastException) {
-                    false
-                }
-            }
-            .catch {
-                emit(false)
-            }
-            .distinctUntilChanged()
-    }
+    override fun getRecurringTransactionsEnabled(): Flow<Boolean> =
+        getBooleanFlow(KEY_RECURRING_TRANSACTIONS_ENABLED, defaultValue = false)
 
     override suspend fun saveGoalIncomeThreshold(amount: Int) {
         dataStore.edit { preferences ->
@@ -80,20 +69,17 @@ class FeatureSettingsRepository(
         }
     }
 
-    override fun getGoalNudgesEnabled(): Flow<Boolean> {
-        return dataStore.data
-            .map { preferences ->
-                try {
-                    preferences[KEY_GOAL_NUDGES_ENABLED] ?: true
-                } catch (_: ClassCastException) {
-                    true
-                }
-            }
-            .catch {
-                emit(true)
-            }
-            .distinctUntilChanged()
+    override fun getGoalNudgesEnabled(): Flow<Boolean> =
+        getBooleanFlow(KEY_GOAL_NUDGES_ENABLED, defaultValue = true)
+
+    override suspend fun saveSmsIngestionEnabled(isEnabled: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[KEY_SMS_INGESTION_ENABLED] = isEnabled
+        }
     }
+
+    override fun getSmsIngestionEnabled(): Flow<Boolean> =
+        getBooleanFlow(KEY_SMS_INGESTION_ENABLED, defaultValue = true)
 
     override suspend fun saveLastSurplusPrompt(
         year: Int,
@@ -158,6 +144,24 @@ class FeatureSettingsRepository(
         dataStore.edit { preferences ->
             preferences.remove(KEY_NOTIFIED_PATTERN_SIGNATURES)
         }
+    }
+
+    private fun getBooleanFlow(
+        key: Preferences.Key<Boolean>,
+        defaultValue: Boolean,
+    ): Flow<Boolean> {
+        return dataStore.data
+            .map { preferences ->
+                try {
+                    preferences[key] ?: defaultValue
+                } catch (_: ClassCastException) {
+                    defaultValue
+                }
+            }
+            .catch {
+                emit(defaultValue)
+            }
+            .distinctUntilChanged()
     }
 
     private fun getSetFlow(key: Preferences.Key<Set<String>>): Flow<Set<String>> {

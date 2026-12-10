@@ -70,6 +70,10 @@ class SmsCatchupWorker(
 
         return try {
             val settingsRepository = ServiceLocator.provideSettingsRepository(context)
+            if (!settingsRepository.getSmsIngestionEnabled().first()) {
+                SecureLog.d(tag, "SMS ingestion is disabled by user preference. Skipping catch-up scan.")
+                return Result.success()
+            }
             val tagRepository = ServiceLocator.provideTagRepository(context)
             val resolveTravelModeTagUseCase = ResolveTravelModeTagUseCase(tagRepository)
             val transactionRepository = ServiceLocator.provideTransactionRepository(context)
