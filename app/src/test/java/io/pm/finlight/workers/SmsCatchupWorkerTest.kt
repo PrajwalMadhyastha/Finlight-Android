@@ -138,6 +138,7 @@ class SmsCatchupWorkerTest : BaseViewModelTest() {
         every { anyConstructed<SettingsRepository>().getTravelModeSettings() } returns flowOf(null)
         coEvery { anyConstructed<SettingsRepository>().getCurrentTravelModeSettings() } returns null
         every { anyConstructed<SettingsRepository>().getHomeCurrency() } returns flowOf("INR")
+        every { anyConstructed<SettingsRepository>().getSmsIngestionEnabled() } returns flowOf(true)
 
         mockClassifier = mockk(relaxed = true)
         mockNerExtractor = mockk(relaxed = true)
@@ -902,5 +903,17 @@ class SmsCatchupWorkerTest : BaseViewModelTest() {
             SecureLog.isDebugProvider = { false }
             TestListenableWorkerBuilder<SmsCatchupWorker>(context).build().doWork()
             assertTrue(ShadowLog.getLogsForTag("SmsCatchupWorker").none { it.type == Log.DEBUG || it.type == Log.INFO })
+        }
+
+    @Test
+    fun `exits early with success and skips fetchAllSms when SMS ingestion is disabled`() =
+        runTest {
+            every { anyConstructed<SettingsRepository>().getSmsIngestionEnabled() } returns flowOf(false)
+
+            val worker = TestListenableWorkerBuilder<SmsCatchupWorker>(context).build()
+            val result = worker.doWork()
+
+            assertEquals(ListenableWorker.Result.success(), result)
+            coVerify(exactly = 0) { smsRepository.fetchAllSms(any(), any()) }
         }
 }

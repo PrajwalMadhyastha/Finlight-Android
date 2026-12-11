@@ -31,6 +31,7 @@ import io.pm.finlight.utils.IWorkScheduler
 import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.utils.TestDispatcherProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
@@ -177,6 +178,7 @@ class SettingsViewModelTest : BaseViewModelTest() {
         `when`(settingsRepository.getAppLockEnabled()).thenReturn(flowOf(false))
         `when`(settingsRepository.getUnknownTransactionPopupEnabled()).thenReturn(flowOf(true))
         `when`(settingsRepository.getAutoCaptureNotificationEnabled()).thenReturn(flowOf(true))
+        `when`(settingsRepository.getSmsIngestionEnabled()).thenReturn(flowOf(true))
         `when`(settingsRepository.getDailyReportTime()).thenReturn(flowOf(Pair(9, 0)))
         `when`(settingsRepository.getWeeklyReportTime()).thenReturn(flowOf(Triple(1, 9, 0)))
         `when`(settingsRepository.getMonthlyReportTime()).thenReturn(flowOf(Triple(1, 9, 0)))
@@ -2011,6 +2013,42 @@ class SettingsViewModelTest : BaseViewModelTest() {
 
             // Assert 2
             verify(settingsRepository).saveUnknownTransactionPopupEnabled(false)
+        }
+
+    @Test
+    fun `setSmsIngestionEnabled calls repository`() =
+        runTest {
+            initializeViewModel()
+
+            viewModel.setSmsIngestionEnabled(false)
+            advanceUntilIdle()
+            verify(settingsRepository).saveSmsIngestionEnabled(false)
+
+            viewModel.setSmsIngestionEnabled(true)
+            advanceUntilIdle()
+            verify(settingsRepository).saveSmsIngestionEnabled(true)
+        }
+
+    @Test
+    fun `isSmsIngestionEnabled emits null initially then reflects repository flow`() =
+        runTest {
+            val ingestionFlow = MutableSharedFlow<Boolean>(replay = 0)
+            `when`(settingsRepository.getSmsIngestionEnabled()).thenReturn(ingestionFlow)
+            initializeViewModel()
+
+            assertNull(viewModel.isSmsIngestionEnabled.value)
+
+            viewModel.isSmsIngestionEnabled.test {
+                assertNull(awaitItem())
+
+                ingestionFlow.emit(false)
+                assertEquals(false, awaitItem())
+
+                ingestionFlow.emit(true)
+                assertEquals(true, awaitItem())
+
+                cancelAndIgnoreRemainingEvents()
+            }
         }
 
     @Test

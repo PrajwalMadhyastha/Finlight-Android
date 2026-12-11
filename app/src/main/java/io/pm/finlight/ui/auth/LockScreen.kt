@@ -55,20 +55,9 @@ fun FinanceAppWithLockScreen(
     val context = LocalContext.current
     val vm: SettingsViewModel = settingsViewModel ?: resolveActivityViewModel()
     val appLockEnabled by vm.appLockEnabled.collectAsState()
+    val ingestionEnabled by vm.isSmsIngestionEnabled.collectAsState()
     var isUnlocked by remember { mutableStateOf(false) }
 
-    val permissionsToRequest =
-        remember {
-            val list =
-                mutableListOf(
-                    Manifest.permission.READ_SMS,
-                    Manifest.permission.RECEIVE_SMS,
-                )
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                list.add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-            list.toTypedArray()
-        }
     val permissionLauncher =
         rememberLauncherForActivityResult(
             contract = ActivityResultContracts.RequestMultiplePermissions(),
@@ -79,13 +68,22 @@ fun FinanceAppWithLockScreen(
             }
         }
 
-    LaunchedEffect(Unit) {
-        val areAllPermissionsGranted =
-            permissionsToRequest.all {
-                ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+    LaunchedEffect(ingestionEnabled) {
+        val enabled = ingestionEnabled ?: return@LaunchedEffect
+        val list = mutableListOf<String>()
+        if (enabled) {
+            list.add(Manifest.permission.READ_SMS)
+            list.add(Manifest.permission.RECEIVE_SMS)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            list.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val toRequest =
+            list.filter {
+                ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
             }
-        if (!areAllPermissionsGranted) {
-            permissionLauncher.launch(permissionsToRequest)
+        if (toRequest.isNotEmpty()) {
+            permissionLauncher.launch(toRequest.toTypedArray())
         }
     }
 

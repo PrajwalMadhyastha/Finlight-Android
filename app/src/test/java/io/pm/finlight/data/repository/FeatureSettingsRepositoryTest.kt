@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.Build
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.cash.turbine.test
@@ -115,6 +116,7 @@ class FeatureSettingsRepositoryTest : BaseViewModelTest() {
             assertFalse(repo.getRecurringTransactionsEnabled().first())
             assertEquals(5000, repo.getGoalIncomeThreshold().first())
             assertTrue(repo.getGoalNudgesEnabled().first())
+            assertTrue(repo.getSmsIngestionEnabled().first())
             assertEquals(emptySet<String>(), repo.getExcludedIncomeMonths().first())
             assertEquals(emptySet<String>(), repo.getExcludedExpenseMonths().first())
             assertEquals(emptySet<String>(), repo.getNotifiedPatternSignatures())
@@ -131,6 +133,7 @@ class FeatureSettingsRepositoryTest : BaseViewModelTest() {
             assertFalse(repo.getRecurringTransactionsEnabled().first())
             assertEquals(5000, repo.getGoalIncomeThreshold().first())
             assertTrue(repo.getGoalNudgesEnabled().first())
+            assertTrue(repo.getSmsIngestionEnabled().first())
             assertEquals(emptySet<String>(), repo.getExcludedIncomeMonths().first())
             assertEquals(emptySet<String>(), repo.getExcludedExpenseMonths().first())
             assertEquals(emptySet<String>(), repo.getNotifiedPatternSignatures())
@@ -175,5 +178,28 @@ class FeatureSettingsRepositoryTest : BaseViewModelTest() {
                 preferences[intPreferencesKey("last_surplus_prompt_month")] = 11
             }
             assertEquals(null, repository.getLastSurplusPrompt().first())
+        }
+
+    @Test
+    fun `save and get sms ingestion enabled`() =
+        runTest {
+            repository.getSmsIngestionEnabled().test {
+                assertTrue(awaitItem()) // Default is true
+                repository.saveSmsIngestionEnabled(false)
+                assertFalse(awaitItem())
+                repository.saveSmsIngestionEnabled(true)
+                assertTrue(awaitItem())
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
+
+    @Test
+    fun `getSmsIngestionEnabled handles ClassCastException by emitting default true`() =
+        runTest {
+            val dataStore = context.financeSettingsDataStore
+            dataStore.edit { preferences ->
+                preferences[stringPreferencesKey("sms_ingestion_enabled")] = "corrupted"
+            }
+            assertTrue(repository.getSmsIngestionEnabled().first())
         }
 }

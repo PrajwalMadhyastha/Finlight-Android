@@ -1,11 +1,20 @@
 package io.pm.finlight.ui.auth
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Build
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.biometric.BiometricManager
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.core.app.ActivityOptionsCompat
+import androidx.core.content.ContextCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.mockk.every
 import io.mockk.mockk
@@ -14,6 +23,9 @@ import io.mockk.unmockkStatic
 import io.pm.finlight.TestApplication
 import io.pm.finlight.ui.viewmodel.SettingsViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,17 +39,61 @@ class LockScreenTest {
 
     private fun setFinanceAppContent(
         appLockEnabled: Boolean?,
+        smsIngestionFlow: MutableStateFlow<Boolean?> = MutableStateFlow(true),
+        capturedPermissions: MutableList<List<String>>? = null,
         content: @Composable () -> Unit = { Text("Inside Main App Content") },
     ) {
         val settingsViewModel = mockk<SettingsViewModel>(relaxed = true)
         every { settingsViewModel.appLockEnabled } returns MutableStateFlow(appLockEnabled)
+        every { settingsViewModel.isSmsIngestionEnabled } returns smsIngestionFlow
+
+        val registryOwner =
+            object : ActivityResultRegistryOwner {
+                override val activityResultRegistry =
+                    object : ActivityResultRegistry() {
+                        override fun <I, O> onLaunch(
+                            requestCode: Int,
+                            contract: ActivityResultContract<I, O>,
+                            input: I,
+                            options: ActivityOptionsCompat?,
+                        ) {
+                            val permissions = (input as? Array<*>)?.filterIsInstance<String>().orEmpty()
+                            capturedPermissions?.add(permissions)
+                        }
+                    }
+            }
 
         composeTestRule.setContent {
-            FinanceAppWithLockScreen(
-                settingsViewModel = settingsViewModel,
-                content = content,
-            )
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner) {
+                FinanceAppWithLockScreen(
+                    settingsViewModel = settingsViewModel,
+                    content = content,
+                )
+            }
         }
+    }
+
+    private fun runPermissionRequestCase(
+        smsIngestionEnabled: Boolean?,
+        permissionResult: Int = PackageManager.PERMISSION_DENIED,
+        onComposed: ((MutableStateFlow<Boolean?>, List<List<String>>) -> Unit)? = null,
+    ): List<List<String>> {
+        val captured = mutableListOf<List<String>>()
+        val smsIngestionFlow = MutableStateFlow(smsIngestionEnabled)
+        mockkStatic(ContextCompat::class)
+        every { ContextCompat.checkSelfPermission(any(), any()) } returns permissionResult
+        try {
+            setFinanceAppContent(
+                appLockEnabled = false,
+                smsIngestionFlow = smsIngestionFlow,
+                capturedPermissions = captured,
+            )
+            composeTestRule.waitForIdle()
+            onComposed?.invoke(smsIngestionFlow, captured)
+        } finally {
+            unmockkStatic(ContextCompat::class)
+        }
+        return captured
     }
 
     @Test
@@ -117,6 +173,58 @@ class LockScreenTest {
             composeTestRule.onNodeWithText("Unlock App").assertDoesNotExist()
         } finally {
             unmockkStatic(BiometricManager::class)
+        }
+    }
+
+    @Test
+    fun financeAppWithLockScreen_doesNotRequestPermissionsWhileSmsIngestionIsNull() {
+        val captured = runPermissionRequestCase(smsIngestionEnabled = null)
+        assertTrue(captured.isEmpty())
+    }
+
+    @Test
+    fun financeAppWithLockScreen_requestsSmsAndNotificationPermissionsWhenSmsIngestionEnabled() {
+        val captured = runPermissionRequestCase(smsIngestionEnabled = true)
+        assertEquals(1, captured.size)
+        val requested = captured.single()
+        assertTrue(requested.contains(Manifest.permission.READ_SMS))
+        assertTrue(requested.contains(Manifest.permission.RECEIVE_SMS))
+        assertTrue(requested.contains(Manifest.permission.POST_NOTIFICATIONS))
+    }
+
+    @Test
+    fun financeAppWithLockScreen_omitsSmsPermissionsWhenSmsIngestionDisabled() {
+        val captured = runPermissionRequestCase(smsIngestionEnabled = false)
+        assertEquals(1, captured.size)
+        val requested = captured.single()
+        assertFalse(requested.contains(Manifest.permission.READ_SMS))
+        assertFalse(requested.contains(Manifest.permission.RECEIVE_SMS))
+        assertTrue(requested.contains(Manifest.permission.POST_NOTIFICATIONS))
+    }
+
+    @Test
+    fun financeAppWithLockScreen_skipsLauncherWhenAllPermissionsAlreadyGranted() {
+        val captured =
+            runPermissionRequestCase(
+                smsIngestionEnabled = true,
+                permissionResult = PackageManager.PERMISSION_GRANTED,
+            )
+        assertTrue(captured.isEmpty())
+    }
+
+    @Test
+    fun financeAppWithLockScreen_transitionsFromNullToFalseWithoutRequestingSmsPermissions() {
+        runPermissionRequestCase(smsIngestionEnabled = null) { smsIngestionFlow, captured ->
+            assertTrue(captured.isEmpty())
+
+            smsIngestionFlow.value = false
+            composeTestRule.waitForIdle()
+
+            assertEquals(1, captured.size)
+            val requested = captured.single()
+            assertFalse(requested.contains(Manifest.permission.READ_SMS))
+            assertFalse(requested.contains(Manifest.permission.RECEIVE_SMS))
+            assertTrue(requested.contains(Manifest.permission.POST_NOTIFICATIONS))
         }
     }
 }
