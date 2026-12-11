@@ -3,7 +3,6 @@ package io.pm.finlight.utils
 import android.content.Context
 import android.os.Build
 import android.util.Log
-import androidx.concurrent.futures.CallbackToFutureAdapter
 import androidx.datastore.preferences.core.edit
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -17,6 +16,7 @@ import androidx.work.WorkerParameters
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import io.mockk.coEvery
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
@@ -60,9 +60,12 @@ class DefaultWorkSchedulerTest : BaseViewModelTest() {
     }
 
     /**
-     * Prevents zero-delay workers (such as TransactionNotificationWorker) from executing real
-     * background database queries and transitioning to FAILED/SUCCEEDED before scheduling
-     * assertions inspect WorkInfo.State.
+     * Prevents zero-delay workers (such as BackupWorker and TransactionNotificationWorker) from
+     * executing real background database/export work and transitioning to FAILED/SUCCEEDED before
+     * scheduling assertions inspect WorkInfo.State.
+     *
+     * Uses [SettableFuture.create] instead of CallbackToFutureAdapter so GC finalization cannot
+     * fail an unreferenced completer with FutureGarbageCollectedException mid-test.
      */
     private class PendingStubWorkerFactory : WorkerFactory() {
         override fun createWorker(
@@ -71,11 +74,7 @@ class DefaultWorkSchedulerTest : BaseViewModelTest() {
             workerParameters: WorkerParameters,
         ): ListenableWorker =
             object : ListenableWorker(appContext, workerParameters) {
-                override fun startWork(): ListenableFuture<Result> =
-                    CallbackToFutureAdapter.getFuture { completer ->
-                        completer.addCancellationListener({}, Runnable::run)
-                        "PendingStubWorker($workerClassName)"
-                    }
+                override fun startWork(): ListenableFuture<Result> = SettableFuture.create()
             }
     }
 
@@ -406,6 +405,22 @@ class DefaultWorkSchedulerTest : BaseViewModelTest() {
     @Test
     fun `scheduleAutoBackup enqueues periodic BackupWorker`() {
         scheduler.scheduleAutoBackup(ExistingPeriodicWorkPolicy.UPDATE)
+
+        WorkSchedulerTestUtils.assertWorkEnqueued(
+            workManager,
+            DefaultWorkScheduler.AUTO_BACKUP_WORK_TAG,
+            BackupWorker::class.java,
+        )
+    }
+
+    @Test
+    fun `scheduleAutoBackup remains active after garbage collection and finalization`() {
+        scheduler.scheduleAutoBackup(ExistingPeriodicWorkPolicy.UPDATE)
+
+        @Suppress("ExplicitGarbageCollectionCall")
+        System.gc()
+        @Suppress("Deprecation")
+        System.runFinalization()
 
         WorkSchedulerTestUtils.assertWorkEnqueued(
             workManager,
