@@ -89,3 +89,23 @@
 
 # --- SQLCipher ---
 -keep class net.zetetic.database.sqlcipher.** { *; }
+
+# --- Google AI Edge LiteRT / TensorFlow Lite ---
+-keep class com.google.ai.edge.litert.** { *; }
+-keep class org.tensorflow.lite.** { *; }
+
+# --- Release Log Stripping ---
+-assumenosideeffects class android.util.Log {
+    public static boolean isLoggable(java.lang.String, int);
+    public static int v(...);
+    public static int d(...);
+}
+
+-assumenosideeffects class io.pm.finlight.utils.SecureLog {
+    public static void v(...);
+    public static void v$default(...);
+    public static void d(...);
+    public static void d$default(...);
+    public *** v*(...);
+    public *** d*(...);
+}

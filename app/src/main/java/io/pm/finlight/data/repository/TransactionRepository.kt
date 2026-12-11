@@ -7,7 +7,6 @@
 // =================================================================================
 package io.pm.finlight
 
-import android.util.Log
 import androidx.room.withTransaction
 import io.pm.finlight.data.db.AppDatabase
 import io.pm.finlight.data.db.dao.DeletedSmsHashDao
@@ -21,6 +20,7 @@ import io.pm.finlight.data.model.SearchFilter
 import io.pm.finlight.domain.usecase.ManageReimbursementUseCase
 import io.pm.finlight.utils.DefaultDispatcherProvider
 import io.pm.finlight.utils.DispatcherProvider
+import io.pm.finlight.utils.SecureLog
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -91,9 +91,9 @@ class TransactionRepository(
     override val allTransactions: Flow<List<TransactionDetails>> =
         transactionQueryDao.getAllTransactions()
             .onEach { transactions ->
-                Log.d(
+                SecureLog.d(
                     "TransactionFlowDebug",
-                    "Repository Flow Emitted. Count: ${transactions.size}. Newest: ${transactions.firstOrNull()?.transaction?.description}",
+                    "Repository Flow Emitted. Count: ${transactions.size}",
                 )
             }
 

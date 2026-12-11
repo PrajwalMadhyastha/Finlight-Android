@@ -2,7 +2,10 @@ package io.pm.finlight.di
 
 import android.app.Application
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.VisibleForTesting
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
 import androidx.work.WorkManager
@@ -87,6 +90,7 @@ import io.pm.finlight.data.model.TimePeriod
 import io.pm.finlight.ml.MlModelFactory
 import io.pm.finlight.ml.SmsClassifier
 import io.pm.finlight.ml.SmsEntityExtractor
+import io.pm.finlight.ui.auth.AppLockManager
 import io.pm.finlight.ui.viewmodel.AccountViewModel
 import io.pm.finlight.ui.viewmodel.AnalysisDetailViewModel
 import io.pm.finlight.ui.viewmodel.AnalysisDimension
@@ -357,6 +361,52 @@ object ServiceLocator {
 
     @Volatile
     private var nerExtractorProvider: (() -> SmsEntityExtractor)? = null
+
+    @Volatile
+    private var appLockManager: AppLockManager? = null
+
+    fun provideAppLockManager(
+        @Suppress("UNUSED_PARAMETER") context: Context,
+    ): AppLockManager {
+        return appLockManager ?: synchronized(this) {
+            appLockManager ?: AppLockManager().also { manager ->
+                appLockManager = manager
+                attachAppLockObserver(manager)
+            }
+        }
+    }
+
+    private fun attachAppLockObserver(manager: AppLockManager) {
+        runOnMainThreadSafely {
+            if (appLockManager === manager) {
+                ProcessLifecycleOwner.get().lifecycle.addObserver(manager)
+            }
+        }
+    }
+
+    private fun detachAppLockObserver(manager: AppLockManager) {
+        runOnMainThreadSafely {
+            ProcessLifecycleOwner.get().lifecycle.removeObserver(manager)
+        }
+    }
+
+    private fun runOnMainThreadSafely(block: () -> Unit) {
+        try {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                block()
+            } else {
+                Handler(Looper.getMainLooper()).post {
+                    try {
+                        block()
+                    } catch (_: Throwable) {
+                        // Safe guard against uninitialized ProcessLifecycleOwner in headless tests
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            // Safe guard against uninitialized ProcessLifecycleOwner or Looper in headless tests
+        }
+    }
 
     fun provideSmsClassifier(context: Context): SmsClassifier {
         return smsClassifier ?: synchronized(this) {
@@ -2520,11 +2570,25 @@ object ServiceLocator {
     }
 
     @VisibleForTesting
+    fun setAppLockManager(manager: AppLockManager?) {
+        val previous = appLockManager
+        appLockManager = manager
+        if (previous != null && previous !== manager) {
+            detachAppLockObserver(previous)
+        }
+    }
+
+    @VisibleForTesting
     fun reset() {
         try {
             applicationScope?.cancel()
         } catch (_: Throwable) {
             // Safe guard against mock scopes in unit tests
+        }
+        val existingAppLockManager = appLockManager
+        appLockManager = null
+        if (existingAppLockManager != null) {
+            detachAppLockObserver(existingAppLockManager)
         }
         applicationScope = null
         dispatcherProvider = null

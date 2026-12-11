@@ -1156,7 +1156,6 @@ abstract class AppDatabase : RoomDatabase() {
                             MIGRATION_58_59,
                             MIGRATION_59_60,
                         )
-                        .fallbackToDestructiveMigration()
                         .addCallback(DatabaseCallback(context))
                         .build()
                 INSTANCE = instance

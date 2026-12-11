@@ -1,11 +1,14 @@
 package io.pm.finlight.ui.viewmodel
 
+import android.util.Log
 import app.cash.turbine.test
 import io.mockk.*
 import io.pm.finlight.*
 import io.pm.finlight.core.*
 import io.pm.finlight.data.db.dao.*
 import io.pm.finlight.data.db.entity.*
+import io.pm.finlight.utils.SecureLog
+import org.robolectric.shadows.ShadowLog
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -1389,5 +1392,92 @@ class TransactionViewModelSaveAndEditTest : TransactionViewModelBaseSetup() {
             viewModel.onAddTransactionAccountChanged(Account(id = 34, name = "Wallet", type = "Cash"))
             advanceUntilIdle()
             assertTrue(viewModel.hasRestoredManualTransactionState())
+        }
+
+    @Test
+    fun `approveSmsTransaction and deleteTransactionImage omit amounts and image paths and gate debug logs`() =
+        runTest {
+            try {
+                SecureLog.isDebugProvider = { true }
+                ShadowLog.clear()
+
+                val invalidTxn =
+                    PotentialTransaction(
+                        sourceSmsId = 10L,
+                        smsSender = "BANK",
+                        amount = -123.45,
+                        transactionType = "expense",
+                        merchantName = "Test",
+                        originalMessage = "msg",
+                    )
+                assertFalse(
+                    viewModel.approveSmsTransaction(
+                        potentialTxn = invalidTxn,
+                        description = "Test",
+                        categoryId = null,
+                        notes = null,
+                        tags = emptySet(),
+                        isForeign = false,
+                    ),
+                )
+
+                val validTxn = invalidTxn.copy(amount = 250.0)
+                assertFalse(
+                    viewModel.approveSmsTransaction(
+                        potentialTxn = validTxn,
+                        description = "Test",
+                        categoryId = null,
+                        notes = null,
+                        tags = emptySet(),
+                        isForeign = true,
+                    ),
+                )
+
+                whenever(accountRepository.findOrCreateByName(anyString(), anyString())).thenThrow(RuntimeException("Acct fail"))
+                assertFalse(
+                    viewModel.approveSmsTransaction(
+                        potentialTxn = validTxn,
+                        description = "Test",
+                        categoryId = null,
+                        notes = null,
+                        tags = emptySet(),
+                        isForeign = false,
+                    ),
+                )
+
+                whenever(transactionRepository.clearReviewFlag(77)).thenThrow(RuntimeException("Review fail"))
+                viewModel.markAsReviewed(77)
+
+                val noSmsTxn = Transaction(id = 405, description = "NoSms", amount = 10.0, date = 1L, accountId = 1, categoryId = null, notes = null, sourceSmsId = null)
+                val missingSmsTxn = noSmsTxn.copy(id = 406, sourceSmsId = 999L)
+                whenever(transactionRepository.getTransactionById(405)).thenReturn(flowOf(noSmsTxn))
+                whenever(transactionRepository.getTransactionById(406)).thenReturn(flowOf(missingSmsTxn))
+                whenever(smsRepository.getSmsDetailsById(999L)).thenReturn(null)
+                viewModel.reparseTransactionFromSms(405)
+                viewModel.reparseTransactionFromSms(406)
+
+                viewModel.deleteTransactionImage(
+                    TransactionImage(
+                        id = 7,
+                        transactionId = 1,
+                        imageUri = "/data/user/0/io.pm.finlight/files/secret_receipt.jpg",
+                    ),
+                )
+                advanceUntilIdle()
+
+                val vmLogs = ShadowLog.getLogsForTag("TransactionViewModel")
+                assertTrue(vmLogs.isNotEmpty())
+                assertFalse(vmLogs.any { it.msg.contains("-123.45") || it.msg.contains("250.0") || it.msg.contains("secret_receipt.jpg") })
+
+                ShadowLog.clear()
+                SecureLog.isDebugProvider = { false }
+                whenever(transactionRepository.getTransactionById(404)).thenReturn(flowOf(null))
+                viewModel.reparseTransactionFromSms(404)
+                advanceUntilIdle()
+                assertTrue(ShadowLog.getLogsForTag("ReparseSms").none { it.type == Log.DEBUG })
+            } finally {
+                SecureLog.isDebugProvider = { BuildConfig.DEBUG }
+                ShadowLog.clear()
+            }
         }
 }

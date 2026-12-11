@@ -9,11 +9,13 @@
 // =================================================================================
 package io.pm.finlight.receiver
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.provider.Telephony
 import android.telephony.SmsMessage as AndroidSmsMessage
+import android.util.Log
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.work.OneTimeWorkRequest
@@ -22,11 +24,22 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.slot
+import io.mockk.spyk
 import io.mockk.unmockkAll
 import io.mockk.verify
+import io.pm.finlight.BuildConfig
+import io.pm.finlight.IFeatureSettingsRepository
 import io.pm.finlight.SmsReceiver
 import io.pm.finlight.TestApplication
+import io.pm.finlight.di.ServiceLocator
+import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.workers.SmsProcessorWorker
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -34,7 +47,9 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowLog
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 @Config(
     sdk = [Build.VERSION_CODES.UPSIDE_DOWN_CAKE],
@@ -45,6 +60,7 @@ class SmsReceiverTest {
     private lateinit var context: Context
     private lateinit var receiver: SmsReceiver
     private lateinit var mockWorkManager: WorkManager
+    private lateinit var mockFeatureSettingsRepo: IFeatureSettingsRepository
 
     @Implements(Telephony.Sms.Intents::class)
     object ShadowTelephonyIntents {
@@ -58,7 +74,16 @@ class SmsReceiverTest {
     @Before
     fun setup() {
         context = ApplicationProvider.getApplicationContext()
-        receiver = SmsReceiver()
+        mockFeatureSettingsRepo = mockk(relaxed = true)
+        every { mockFeatureSettingsRepo.getSmsIngestionEnabled() } returns flowOf(true)
+        ServiceLocator.setFeatureSettingsRepository(mockFeatureSettingsRepo)
+        receiver =
+            SmsReceiver(
+                featureSettingsRepository = mockFeatureSettingsRepo,
+                ioDispatcher = UnconfinedTestDispatcher(),
+            )
+        SecureLog.isDebugProvider = { true }
+        ShadowLog.clear()
 
         mockkObject(WorkManager)
         mockWorkManager = mockk(relaxed = true)
@@ -67,7 +92,10 @@ class SmsReceiverTest {
 
     @After
     fun tearDown() {
+        SecureLog.isDebugProvider = { BuildConfig.DEBUG }
+        ShadowLog.clear()
         ShadowTelephonyIntents.mockSmsMessages = emptyArray()
+        ServiceLocator.reset()
         unmockkAll()
     }
 
@@ -301,5 +329,60 @@ class SmsReceiverTest {
         assert(data.getString(SmsProcessorWorker.KEY_SENDER) == "AM-HDFCBK")
         assert(data.getString(SmsProcessorWorker.KEY_BODY) == "Spent Rs.500 at Zomato")
         assert(data.getLong(SmsProcessorWorker.KEY_DATE, -1L) == ts)
+    }
+
+    @Test
+    fun `sms dispatch does not log raw sender PII and suppresses debug logs in release mode`() {
+        val sensitiveSender = "+919876543210"
+        receiver.onReceive(context, createSmsIntent(sensitiveSender, "Spent Rs.500 at Zomato"))
+
+        val debugLogs = ShadowLog.getLogsForTag("SmsReceiver")
+        assertTrue(debugLogs.any { it.type == Log.DEBUG })
+        assertFalse(debugLogs.any { it.msg.contains("9876543210") || it.msg.contains(sensitiveSender) })
+
+        ShadowLog.clear()
+        SecureLog.isDebugProvider = { false }
+        receiver.onReceive(context, createSmsIntent(sensitiveSender, "Spent Rs.500 at Zomato"))
+        assertTrue(ShadowLog.getLogsForTag("SmsReceiver").isEmpty())
+    }
+
+    @Test
+    fun `SMS is skipped when ingestion is disabled`() {
+        every { mockFeatureSettingsRepo.getSmsIngestionEnabled() } returns flowOf(false)
+        receiver.onReceive(context, createSmsIntent("AM-HDFCBK", "Spent Rs.100 at Starbucks"))
+        verify(exactly = 0) { mockWorkManager.enqueue(any<OneTimeWorkRequest>()) }
+    }
+
+    @Test
+    fun `DataStore exception during ingestion check is caught and finishes pendingResult`() {
+        every { mockFeatureSettingsRepo.getSmsIngestionEnabled() } returns
+            flow { throw IllegalStateException("DataStore read error") }
+        val mockPendingResult = mockk<BroadcastReceiver.PendingResult>(relaxed = true)
+        val spyReceiver = spyk(receiver)
+        every { spyReceiver.goAsync() } returns mockPendingResult
+
+        spyReceiver.onReceive(context, createSmsIntent("AM-HDFCBK", "Spent Rs.100 at Starbucks"))
+
+        verify(exactly = 0) { mockWorkManager.enqueue(any<OneTimeWorkRequest>()) }
+        verify(exactly = 1) { mockPendingResult.finish() }
+        assertTrue(ShadowLog.getLogsForTag("SmsReceiver").any { it.type == Log.ERROR })
+    }
+
+    @Test
+    fun `receiver resolves ServiceLocator fallback when repository is not injected`() {
+        val fallbackReceiver = SmsReceiver(ioDispatcher = UnconfinedTestDispatcher())
+        val mockPendingResult = mockk<BroadcastReceiver.PendingResult>(relaxed = true)
+        val spyReceiver = spyk(fallbackReceiver)
+        every { spyReceiver.goAsync() } returns mockPendingResult
+
+        every { mockFeatureSettingsRepo.getSmsIngestionEnabled() } returns flowOf(true)
+        spyReceiver.onReceive(context, createSmsIntent("AM-HDFCBK", "Spent Rs.100 at Starbucks"))
+        verify(exactly = 1) { mockWorkManager.enqueue(any<OneTimeWorkRequest>()) }
+        verify(exactly = 1) { mockPendingResult.finish() }
+
+        every { mockFeatureSettingsRepo.getSmsIngestionEnabled() } returns flowOf(false)
+        spyReceiver.onReceive(context, createSmsIntent("AM-HDFCBK", "Spent Rs.200 at Swiggy"))
+        verify(exactly = 1) { mockWorkManager.enqueue(any<OneTimeWorkRequest>()) }
+        verify(exactly = 2) { mockPendingResult.finish() }
     }
 }

@@ -283,6 +283,7 @@ dependencies {
 
     implementation("androidx.core:core-ktx:$coreKtxVersion")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:$lifecycleVersion")
+    implementation("androidx.lifecycle:lifecycle-process:$lifecycleVersion")
     implementation("androidx.activity:activity-compose:$activityComposeVersion")
 
     implementation(platform("androidx.compose:compose-bom:2024.06.00"))

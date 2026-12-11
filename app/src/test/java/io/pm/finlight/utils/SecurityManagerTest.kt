@@ -9,9 +9,13 @@ import io.pm.finlight.BaseViewModelTest
 import io.pm.finlight.TestApplication
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.BeforeClass
 import org.junit.Test
@@ -55,8 +59,13 @@ class SecurityManagerTest : BaseViewModelTest() {
         securityManager = createTestSecurityManager()
     }
 
-    private fun createTestSecurityManager(): SecurityManager {
-        return object : SecurityManager(context) {
+    private fun createTestSecurityManager(
+        customContext: Context = context,
+        onGenerateSecretKey: (() -> SecretKey)? = null,
+        onGenerateRandomPassphrase: (() -> ByteArray)? = null,
+        customStorageFile: File? = null,
+    ): SecurityManager {
+        return object : SecurityManager(customContext) {
             override val keyStoreProvider: String = "BC"
 
             override val protectionParameter: KeyStore.ProtectionParameter =
@@ -66,7 +75,13 @@ class SecurityManagerTest : BaseViewModelTest() {
                 return testKeyStore
             }
 
+            override fun getStorageFile(): File = customStorageFile ?: super.getStorageFile()
+
+            override fun generateRandomPassphrase(): ByteArray =
+                onGenerateRandomPassphrase?.invoke() ?: super.generateRandomPassphrase()
+
             override fun generateSecretKey(): SecretKey {
+                onGenerateSecretKey?.let { return it() }
                 val keyGenerator = KeyGenerator.getInstance("AES", "BC")
                 keyGenerator.init(256)
                 val secretKey = keyGenerator.generateKey()
@@ -364,5 +379,97 @@ class SecurityManagerTest : BaseViewModelTest() {
         val passphrase = manager.getPassphrase()
         assertNotNull(passphrase)
         io.mockk.verify { mockContext.deleteDatabase("finance_database") }
+    }
+
+    @Test
+    fun `useTemporaryPassphrase returns block result and zeroizes buffer on normal return`() {
+        var capturedBuffer: ByteArray? = null
+        var expectedCopy: ByteArray? = null
+
+        val result =
+            securityManager.useTemporaryPassphrase { passphrase ->
+                capturedBuffer = passphrase
+                expectedCopy = passphrase.copyOf()
+                assertEquals(32, passphrase.size)
+                assertFalse(
+                    "Passphrase inside block should not be all zeros",
+                    passphrase.all { it == 0.toByte() },
+                )
+                "computed-result"
+            }
+
+        assertEquals("computed-result", result)
+        assertNotNull(capturedBuffer)
+        assertTrue(
+            "Passphrase buffer must be zeroized after useTemporaryPassphrase returns",
+            capturedBuffer!!.all { it == 0.toByte() },
+        )
+        assertArrayEquals(
+            "Persisted encrypted passphrase should remain intact after ephemeral buffer is zeroized",
+            expectedCopy,
+            securityManager.getPassphrase(),
+        )
+    }
+
+    @Test
+    fun `useTemporaryPassphrase zeroizes buffer when block throws exception`() {
+        var capturedBuffer: ByteArray? = null
+
+        try {
+            securityManager.useTemporaryPassphrase { passphrase ->
+                capturedBuffer = passphrase
+                assertFalse(passphrase.all { it == 0.toByte() })
+                throw IllegalStateException("simulated consumer failure")
+            }
+            fail("Expected IllegalStateException to propagate")
+        } catch (expected: IllegalStateException) {
+            assertEquals("simulated consumer failure", expected.message)
+        }
+
+        assertNotNull(capturedBuffer)
+        assertTrue(
+            "Passphrase buffer must be zeroized even when block throws",
+            capturedBuffer!!.all { it == 0.toByte() },
+        )
+    }
+
+    @Test
+    fun `getPassphrase returns generated buffer without redundant copy and zeroizes on failure`() {
+        val generatedBuffer = ByteArray(32) { (it + 1).toByte() }
+        val expectedSnapshot = generatedBuffer.copyOf()
+        val manager =
+            createTestSecurityManager(
+                onGenerateRandomPassphrase = { generatedBuffer },
+            )
+
+        val returned = manager.getPassphrase()
+        assertSame(
+            "getPassphrase should return the newly generated buffer directly without creating a redundant heap copy",
+            generatedBuffer,
+            returned,
+        )
+        assertArrayEquals(expectedSnapshot, manager.getPassphrase())
+
+        // Now verify exception path during initial key generation zeroizes the generated buffer
+        File(context.filesDir, "finlight_secure.dat").delete()
+        testKeyStore.deleteEntry(SecurityManager.KEY_ALIAS)
+        val failingBuffer = ByteArray(32) { (it + 10).toByte() }
+        val failingManager =
+            createTestSecurityManager(
+                onGenerateRandomPassphrase = { failingBuffer },
+                onGenerateSecretKey = { throw IllegalStateException("keystore unavailable") },
+            )
+
+        try {
+            failingManager.getPassphrase()
+            fail("Expected IllegalStateException to propagate")
+        } catch (expected: IllegalStateException) {
+            assertEquals("keystore unavailable", expected.message)
+        }
+
+        assertTrue(
+            "Generated passphrase buffer must be zeroized if encryption or persistence fails",
+            failingBuffer.all { it == 0.toByte() },
+        )
     }
 }

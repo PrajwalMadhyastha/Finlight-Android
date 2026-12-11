@@ -15,7 +15,6 @@
 package io.pm.finlight.workers
 
 import android.content.Context
-import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import io.pm.finlight.MerchantCategoryMapping
@@ -30,6 +29,7 @@ import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.domain.usecase.ResolveTravelModeTagUseCase
 import io.pm.finlight.ml.MlModelFactory
 import io.pm.finlight.utils.NotificationHelper
+import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.utils.SmsProviderHelper
 import io.pm.finlight.utils.SmsTransactionSaver
 import java.util.Date
@@ -51,7 +51,7 @@ class SmsProcessorWorker(
 
     override suspend fun doWork(): Result {
         if (runAttemptCount >= 3) {
-            Log.w(tag, "SmsProcessorWorker exhausted 3 attempts. Failing permanently.")
+            SecureLog.w(tag, "SmsProcessorWorker exhausted 3 attempts. Failing permanently.")
             return Result.failure()
         }
 
@@ -104,7 +104,7 @@ class SmsProcessorWorker(
                     }
 
                 if (confidence < 0.1) {
-                    Log.d(tag, "ML model ignored SMS (confidence=${1 - confidence}). Sender: $sender")
+                    SecureLog.d(tag, "ML model ignored SMS (confidence=${1 - confidence}, senderHash=${sender.hashCode()}).")
                     return Result.success()
                 }
 
@@ -114,7 +114,7 @@ class SmsProcessorWorker(
                         nerExtractor.extract(body)
                     }
 
-                Log.d(tag, "NER extraction complete. Entity types found: ${nerEntities.keys}")
+                SecureLog.d(tag, "NER extraction complete. Entity types found: ${nerEntities.keys}")
 
                 parseResult =
                     SmsParser.parseWithReason(
@@ -131,17 +131,17 @@ class SmsProcessorWorker(
             }
 
             if (parseResult !is ParseResult.Success) {
-                Log.d(tag, "SMS not parsed as a transaction. Result: $parseResult")
+                SecureLog.d(tag, "SMS not parsed as a transaction. Result: ${parseResult::class.simpleName}")
                 return Result.success()
             }
 
             // --- Auto-healing: persist newly discovered rename/category aliases ---
             parseResult.newlyDiscoveredRenameAlias?.let { (oldName, newName) ->
-                Log.d(tag, "Auto-healing rename rule: $oldName → $newName")
+                SecureLog.d(tag, "Auto-healing rename rule applied.")
                 merchantRenameRuleRepository.insert(MerchantRenameRule(oldName, newName))
             }
             parseResult.newlyDiscoveredCategoryAlias?.let { (merchant, catId) ->
-                Log.d(tag, "Auto-healing category rule: $merchant → $catId")
+                SecureLog.d(tag, "Auto-healing category rule applied (categoryId=$catId).")
                 merchantCategoryMappingRepository.insert(MerchantCategoryMapping(merchant, catId))
             }
 
@@ -155,7 +155,7 @@ class SmsProcessorWorker(
                     (legacyHash.isNotBlank() && (transactionRepository.existsBySmsHash(legacyHash) || transactionRepository.existsDeletedSmsHash(legacyHash)))
 
             if (isDuplicate) {
-                Log.d(tag, "SMS already processed or intentionally deleted (hash match). Skipping.")
+                SecureLog.d(tag, "SMS already processed or intentionally deleted (hash match). Skipping.")
                 if (hash != null && legacyHash.isNotBlank()) {
                     if (transactionRepository.existsBySmsHash(legacyHash)) {
                         transactionRepository.updateSmsHashByLegacy(oldHash = legacyHash, newHash = hash)
@@ -252,7 +252,7 @@ class SmsProcessorWorker(
                 if (potentialTxn.needsReview) {
                     val reviewTxn =
                         savedTxn ?: run {
-                            Log.w(
+                            SecureLog.w(
                                 tag,
                                 "Saved transaction $newTransactionId could not be re-queried from repository; falling back to synthetic transaction for review notification",
                             )
@@ -283,15 +283,15 @@ class SmsProcessorWorker(
                 }
             }
 
-            Log.d(tag, "Transaction saved successfully. ID: $newTransactionId, Merchant: ${potentialTxn.merchantName}")
+            SecureLog.d(tag, "Transaction saved successfully. ID: $newTransactionId")
             Result.success()
         } catch (e: CancellationException) {
             throw e
         } catch (oom: OutOfMemoryError) {
-            Log.e(tag, "SmsProcessorWorker encountered OOM on attempt $runAttemptCount. Failing permanently.", oom)
+            SecureLog.e(tag, "SmsProcessorWorker encountered OOM on attempt $runAttemptCount. Failing permanently.", oom)
             Result.failure()
         } catch (e: Exception) {
-            Log.e(tag, "SmsProcessorWorker failed (attempt $runAttemptCount): ${e.javaClass.simpleName}", e)
+            SecureLog.e(tag, "SmsProcessorWorker failed (attempt $runAttemptCount): ${e.javaClass.simpleName}", e)
             if (runAttemptCount >= 2) Result.failure() else Result.retry()
         }
     }

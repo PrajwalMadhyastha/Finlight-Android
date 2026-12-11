@@ -27,9 +27,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -38,6 +36,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.ui.navigation.resolveActivityViewModel
 import io.pm.finlight.ui.viewmodel.SettingsViewModel
 import io.pm.finlight.utils.findFragmentActivity
@@ -49,26 +48,20 @@ private const val TAG = "LockScreen"
 @Composable
 fun FinanceAppWithLockScreen(
     settingsViewModel: SettingsViewModel? = null,
+    appLockManager: AppLockManager? = null,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
     val vm: SettingsViewModel = settingsViewModel ?: resolveActivityViewModel()
     val appLockEnabled by vm.appLockEnabled.collectAsState()
-    var isUnlocked by remember { mutableStateOf(false) }
-
-    val permissionsToRequest =
-        remember {
-            val list =
-                mutableListOf(
-                    Manifest.permission.READ_SMS,
-                    Manifest.permission.RECEIVE_SMS,
-                )
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                list.add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-            list.toTypedArray()
+    val ingestionEnabled by vm.isSmsIngestionEnabled.collectAsState()
+    val lockManager =
+        remember(appLockManager, context) {
+            appLockManager ?: ServiceLocator.provideAppLockManager(context)
         }
+    val isUnlocked by lockManager.isUnlocked.collectAsState()
+
     val permissionLauncher =
         rememberLauncherForActivityResult(
             contract = ActivityResultContracts.RequestMultiplePermissions(),
@@ -79,13 +72,22 @@ fun FinanceAppWithLockScreen(
             }
         }
 
-    LaunchedEffect(Unit) {
-        val areAllPermissionsGranted =
-            permissionsToRequest.all {
-                ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+    LaunchedEffect(ingestionEnabled) {
+        val enabled = ingestionEnabled ?: return@LaunchedEffect
+        val list = mutableListOf<String>()
+        if (enabled) {
+            list.add(Manifest.permission.READ_SMS)
+            list.add(Manifest.permission.RECEIVE_SMS)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            list.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val toRequest =
+            list.filter {
+                ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
             }
-        if (!areAllPermissionsGranted) {
-            permissionLauncher.launch(permissionsToRequest)
+        if (toRequest.isNotEmpty()) {
+            permissionLauncher.launch(toRequest.toTypedArray())
         }
     }
 
@@ -110,7 +112,7 @@ fun FinanceAppWithLockScreen(
                 color = MaterialTheme.colorScheme.background,
             ) {}
         } else if (appLockEnabled == true && canAuthenticate && !isUnlocked) {
-            LockScreen(onUnlock = { isUnlocked = true })
+            LockScreen(onUnlock = { lockManager.onUnlockSuccess() })
         } else {
             content()
         }

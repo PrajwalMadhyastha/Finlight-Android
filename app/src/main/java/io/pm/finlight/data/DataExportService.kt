@@ -247,6 +247,7 @@ object DataExportService {
         val monthlyReportMinute = prefs?.get(intPreferencesKey("monthly_report_minute"))
         val autocaptureNotificationEnabled = prefs?.get(booleanPreferencesKey("autocapture_notification_enabled"))
         val unknownTransactionPopupEnabled = prefs?.get(booleanPreferencesKey("unknown_transaction_popup_enabled"))
+        val smsIngestionEnabled = prefs?.get(booleanPreferencesKey("sms_ingestion_enabled"))
 
         val profilePictureUri = prefs?.get(stringPreferencesKey("profile_picture_uri"))
         val profilePictureBase64 =
@@ -293,6 +294,7 @@ object DataExportService {
             monthlyReportMinute = monthlyReportMinute,
             autocaptureNotificationEnabled = autocaptureNotificationEnabled,
             unknownTransactionPopupEnabled = unknownTransactionPopupEnabled,
+            smsIngestionEnabled = smsIngestionEnabled,
             profilePictureBase64 = profilePictureBase64,
         )
     }
@@ -541,6 +543,7 @@ object DataExportService {
         backupData.monthlyReportMinute?.let { prefs[intPreferencesKey("monthly_report_minute")] = it }
         backupData.autocaptureNotificationEnabled?.let { prefs[booleanPreferencesKey("autocapture_notification_enabled")] = it }
         backupData.unknownTransactionPopupEnabled?.let { prefs[booleanPreferencesKey("unknown_transaction_popup_enabled")] = it }
+        backupData.smsIngestionEnabled?.let { prefs[booleanPreferencesKey("sms_ingestion_enabled")] = it }
     }
 
     private fun restoreProfilePicture(
