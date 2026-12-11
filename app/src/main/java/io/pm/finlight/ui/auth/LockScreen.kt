@@ -27,9 +27,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -38,6 +36,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.ui.navigation.resolveActivityViewModel
 import io.pm.finlight.ui.viewmodel.SettingsViewModel
 import io.pm.finlight.utils.findFragmentActivity
@@ -49,6 +48,7 @@ private const val TAG = "LockScreen"
 @Composable
 fun FinanceAppWithLockScreen(
     settingsViewModel: SettingsViewModel? = null,
+    appLockManager: AppLockManager? = null,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
@@ -56,7 +56,11 @@ fun FinanceAppWithLockScreen(
     val vm: SettingsViewModel = settingsViewModel ?: resolveActivityViewModel()
     val appLockEnabled by vm.appLockEnabled.collectAsState()
     val ingestionEnabled by vm.isSmsIngestionEnabled.collectAsState()
-    var isUnlocked by remember { mutableStateOf(false) }
+    val lockManager =
+        remember(appLockManager, context) {
+            appLockManager ?: ServiceLocator.provideAppLockManager(context)
+        }
+    val isUnlocked by lockManager.isUnlocked.collectAsState()
 
     val permissionLauncher =
         rememberLauncherForActivityResult(
@@ -108,7 +112,7 @@ fun FinanceAppWithLockScreen(
                 color = MaterialTheme.colorScheme.background,
             ) {}
         } else if (appLockEnabled == true && canAuthenticate && !isUnlocked) {
-            LockScreen(onUnlock = { isUnlocked = true })
+            LockScreen(onUnlock = { lockManager.onUnlockSuccess() })
         } else {
             content()
         }
