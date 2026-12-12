@@ -17,6 +17,7 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 
@@ -91,10 +92,13 @@ private val PaperColorScheme =
         onError = Color.White,
     )
 
+val LocalPrivacyMode = compositionLocalOf { false }
+
 @Composable
 fun PersonalFinanceAppTheme(
     selectedTheme: AppTheme = AppTheme.SYSTEM_DEFAULT,
     dynamicColor: Boolean = false,
+    isPrivacyModeEnabled: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val systemIsDark = isSystemInDarkTheme()
@@ -124,7 +128,10 @@ fun PersonalFinanceAppTheme(
             dynamicColor = isDynamic,
         )
 
-    CompositionLocalProvider(LocalFinlightColors provides finlightColors) {
+    CompositionLocalProvider(
+        LocalFinlightColors provides finlightColors,
+        LocalPrivacyMode provides isPrivacyModeEnabled,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = Typography,

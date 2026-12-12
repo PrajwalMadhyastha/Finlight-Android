@@ -6,9 +6,10 @@ import android.view.WindowManager
 object WindowSecurityController {
     fun updateSecureFlag(
         window: Window,
-        isSecure: Boolean
+        isPrivacyModeEnabled: Boolean,
+        isAppLockEnabled: Boolean = false,
     ) {
-        if (isSecure) {
+        if (isPrivacyModeEnabled || isAppLockEnabled) {
             window.setFlags(
                 WindowManager.LayoutParams.FLAG_SECURE,
                 WindowManager.LayoutParams.FLAG_SECURE,
