@@ -46,10 +46,13 @@ class AccountManagementTests {
             .performScrollToNode(hasText("Accounts"))
         composeTestRule.onNodeWithText("Accounts").performClick()
 
-        // Wait for AccountListScreen to open (by checking for "Add" FAB)
-        composeTestRule.waitUntil(timeoutMillis = 8000) {
-            composeTestRule.onAllNodesWithContentDescription("Add").fetchSemanticsNodes().isNotEmpty()
+        // Wait for AccountListScreen to open and Dashboard exit transition to finish
+        composeTestRule.waitUntil(timeoutMillis = 10000) {
+            composeTestRule.onAllNodesWithContentDescription("Add").fetchSemanticsNodes().isNotEmpty() &&
+                composeTestRule.onAllNodesWithText(TestDataSeeder.ACCOUNT_BANK_NAME).fetchSemanticsNodes().size == 1 &&
+                composeTestRule.onAllNodesWithText(TestDataSeeder.ACCOUNT_WALLET_NAME).fetchSemanticsNodes().size == 1
         }
+        composeTestRule.waitForIdle()
     }
 
     /**
@@ -433,8 +436,9 @@ class AccountManagementTests {
         assert(initialBankY < initialWalletY) { "Expected Test Bank above Test Wallet initially" }
 
         // Enter Reorder Mode from AccountListScreen top bar
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithContentDescription("Reorder Accounts").performClick()
-        composeTestRule.waitUntil(timeoutMillis = 5000) {
+        composeTestRule.waitUntil(timeoutMillis = 10000) {
             composeTestRule.onAllNodesWithText("Reorder Accounts").fetchSemanticsNodes().isNotEmpty()
         }
 
@@ -442,7 +446,7 @@ class AccountManagementTests {
         composeTestRule.onNodeWithContentDescription("Move ${TestDataSeeder.ACCOUNT_WALLET_NAME} up").performClick()
         composeTestRule.onNodeWithText("Done").performClick()
 
-        composeTestRule.waitUntil(timeoutMillis = 5000) {
+        composeTestRule.waitUntil(timeoutMillis = 10000) {
             composeTestRule.onAllNodesWithContentDescription("Add").fetchSemanticsNodes().isNotEmpty()
         }
 
@@ -462,12 +466,13 @@ class AccountManagementTests {
         assert(carouselWalletX < carouselBankX) { "Expected Test Wallet before Test Bank in Dashboard carousel" }
 
         // Tapping Reorder Accounts icon on AccountsCarouselCard opens AccountListScreen directly in Reorder Mode
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithContentDescription("Reorder Accounts").performClick()
-        composeTestRule.waitUntil(timeoutMillis = 8000) {
+        composeTestRule.waitUntil(timeoutMillis = 10000) {
             composeTestRule.onAllNodesWithText("Reorder Accounts").fetchSemanticsNodes().isNotEmpty()
         }
         composeTestRule.onNodeWithContentDescription("Cancel Reorder").performClick()
-        composeTestRule.waitUntil(timeoutMillis = 5000) {
+        composeTestRule.waitUntil(timeoutMillis = 10000) {
             composeTestRule.onAllNodesWithContentDescription("Add").fetchSemanticsNodes().isNotEmpty()
         }
     }

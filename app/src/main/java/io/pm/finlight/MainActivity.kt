@@ -67,13 +67,21 @@ class MainActivity : AppCompatActivity() {
             val selectedTheme by settingsViewModel.selectedTheme.collectAsState()
             val hasSeenOnboarding by settingsViewModel.hasSeenOnboarding.collectAsState()
             val isPrivacyModeEnabled by settingsViewModel.privacyModeEnabled.collectAsState()
+            val isAppLockEnabled by settingsViewModel.appLockEnabled.collectAsState()
 
-            LaunchedEffect(isPrivacyModeEnabled) {
-                WindowSecurityController.updateSecureFlag(window, isPrivacyModeEnabled)
+            LaunchedEffect(isPrivacyModeEnabled, isAppLockEnabled) {
+                WindowSecurityController.updateSecureFlag(
+                    window = window,
+                    isPrivacyModeEnabled = isPrivacyModeEnabled,
+                    isAppLockEnabled = isAppLockEnabled == true,
+                )
             }
 
             ForceAppScaling {
-                PersonalFinanceAppTheme(selectedTheme = selectedTheme) {
+                PersonalFinanceAppTheme(
+                    selectedTheme = selectedTheme,
+                    isPrivacyModeEnabled = isPrivacyModeEnabled,
+                ) {
                     if (hasSeenOnboarding == false) {
                         val onboardingViewModel: OnboardingViewModel =
                             viewModel(factory = FinlightViewModelFactory.create(application))
