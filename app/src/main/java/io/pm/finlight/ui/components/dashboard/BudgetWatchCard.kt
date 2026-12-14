@@ -33,9 +33,8 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import io.pm.finlight.BudgetWithSpending
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.utils.CategoryIconHelper
-import java.text.NumberFormat
-import java.util.Locale
 import kotlin.math.min
 
 @Composable
@@ -144,8 +143,9 @@ private fun CategoryBudgetGauge(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = "₹${NumberFormat.getNumberInstance(Locale.forLanguageTag("en-IN")).format(remaining.toInt())} left",
+            PrivacyAwareText(
+                amount = remaining.toInt(),
+                suffix = " left",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -73,6 +73,32 @@ class PickerSheetsTest {
     }
 
     @Test
+    fun accountPickerBottomSheet_privacyModeEnabled_masksCreditLimits() {
+        val accountsWithSelectedCard =
+            listOf(
+                Account(id = 1, name = "HDFC Savings", type = "SAVINGS"),
+                Account(id = 2, name = "SBI Credit", type = "CREDIT_CARD", creditLimit = 75000.0),
+                Account(id = 3, name = "Axis Credit", type = "CREDIT_CARD", creditLimit = 50000.0),
+            )
+
+        composeTestRule.setContent {
+            PersonalFinanceAppTheme(isPrivacyModeEnabled = true) {
+                AccountPickerBottomSheet(
+                    accounts = accountsWithSelectedCard,
+                    selectedAccountId = 2,
+                    onAccountSelected = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("Currently Selected • Limit: ₹ ****").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Limit: ₹ ****").assertIsDisplayed()
+        composeTestRule.onNodeWithText("₹75,000", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("₹50,000", substring = true).assertDoesNotExist()
+        assertEquals(2, composeTestRule.onAllNodesWithContentDescription("Hidden balance").fetchSemanticsNodes().size)
+    }
+
+    @Test
     fun accountPickerBottomSheet_handlesAddNewCallback() {
         var addNewTriggered = false
         composeTestRule.setContent {

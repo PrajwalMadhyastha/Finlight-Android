@@ -8,12 +8,15 @@ import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.height
 import androidx.navigation.NavController
@@ -269,6 +272,66 @@ class DashboardCardsTest {
     }
 
     @Test
+    fun accountsCarouselCard_privacyModeEnabled_masksAllAmountsAndSetsAccessibility() {
+        val accounts =
+            listOf(
+                fakeAccount(id = 1, name = "HDFC Bank", balance = 50000.0),
+                fakeAccount(id = 2, name = "Axis Credit Card", type = "Credit Card", limit = 100000.0, balance = -15000.0),
+                fakeAccount(id = 3, name = "ICICI Amazon Pay", type = "Credit Card", limit = null, balance = -8500.0),
+            )
+        val metrics =
+            mapOf(
+                2 to fakeCreditCardMetrics(100000.0, 12000.0, 15000.0, 85000.0, 15.0f, 10),
+                3 to fakeCreditCardMetrics(null, 5000.0, 8500.0, null, null, 12),
+            )
+
+        renderAccountsCarousel(accounts = accounts, metrics = metrics, isPrivacyModeEnabled = true)
+
+        composeTestRule.onNodeWithText("Limit: ₹ ****").assertIsDisplayed()
+        composeTestRule.onNodeWithText("₹ **** unbilled • 10d left").assertIsDisplayed()
+        composeTestRule.onNodeWithText("₹ ****").assertIsDisplayed()
+        assertEquals(3, composeTestRule.onAllNodesWithContentDescription("Hidden balance", useUnmergedTree = true).fetchSemanticsNodes().size)
+        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("ICICI Amazon Pay"))
+        composeTestRule.onNodeWithText("₹ **** unbilled").assertIsDisplayed()
+        composeTestRule.onNodeWithText("₹50,000").assertDoesNotExist()
+        composeTestRule.onNodeWithText("₹15,000", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun budgetWatchCard_privacyModeEnabled_masksRemainingAmount() {
+        val budgets = listOf(fakeBudget(id = 10, category = "Groceries", amount = 10000.0, spent = 3500.0))
+
+        composeTestRule.setContent {
+            PersonalFinanceAppTheme(isPrivacyModeEnabled = true) {
+                BudgetWatchCard(budgetStatus = budgets, navController = navController)
+            }
+        }
+
+        composeTestRule.onNodeWithText("₹ **** left").assertIsDisplayed()
+        composeTestRule.onNodeWithText("₹6,500 left").assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("Hidden balance").assertIsDisplayed()
+    }
+
+    @Test
+    fun auroraRecentTransactionsCard_privacyModeEnabled_masksTransactionItemAmount() {
+        val txn = fakeTransaction(id = 42, description = "Starbucks Coffee", category = "Dining")
+
+        composeTestRule.setContent {
+            PersonalFinanceAppTheme(isPrivacyModeEnabled = true) {
+                AuroraRecentTransactionsCard(
+                    transactions = listOf(txn),
+                    navController = navController,
+                    onCategoryClick = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("₹ ****").assertIsDisplayed()
+        composeTestRule.onNodeWithText("₹350.00").assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("Hidden balance").assertIsDisplayed()
+    }
+
+    @Test
     fun auroraRecentTransactionsCard_emptyState_dispatchesAddAndViewAll() {
         composeTestRule.setContent {
             PersonalFinanceAppTheme {
@@ -351,9 +414,10 @@ class DashboardCardsTest {
     private fun renderAccountsCarousel(
         accounts: List<AccountWithBalance>,
         metrics: Map<Int, CreditCardMetrics>,
+        isPrivacyModeEnabled: Boolean = false,
     ) {
         composeTestRule.setContent {
-            PersonalFinanceAppTheme {
+            PersonalFinanceAppTheme(isPrivacyModeEnabled = isPrivacyModeEnabled) {
                 AccountsCarouselCard(
                     accounts = accounts,
                     creditCardMetrics = metrics,

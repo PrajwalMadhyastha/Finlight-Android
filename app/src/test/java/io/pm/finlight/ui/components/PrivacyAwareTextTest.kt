@@ -4,8 +4,10 @@ import android.os.Build
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.pm.finlight.TestApplication
+import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
 import java.text.NumberFormat
 import java.util.Locale
 import org.junit.Rule
@@ -75,5 +77,50 @@ class PrivacyAwareTextTest {
         }
 
         composeTestRule.onNodeWithText(prefix + formatted).assertIsDisplayed()
+    }
+
+    @Test
+    fun unmaskedAmountWithSuffixAndDecimals_preservesTrailingZeroes() {
+        composeTestRule.setContent {
+            PrivacyAwareText(
+                amount = 1500.0,
+                isPrivacyMode = false,
+                prefix = "Total: ",
+                suffix = " left",
+                maximumFractionDigits = 2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        composeTestRule.onNodeWithText("Total: ₹1,500.00 left").assertIsDisplayed()
+    }
+
+    @Test
+    fun variableFractionDigits_omitsUnnecessaryTrailingZeroesWhenMinimumZero() {
+        composeTestRule.setContent {
+            PrivacyAwareText(
+                amount = 1500.0,
+                isPrivacyMode = false,
+                maximumFractionDigits = 2,
+                minimumFractionDigits = 0,
+            )
+        }
+
+        composeTestRule.onNodeWithText("₹1,500").assertIsDisplayed()
+    }
+
+    @Test
+    fun privacyAwareText_readsLocalPrivacyModeByDefault() {
+        composeTestRule.setContent {
+            PersonalFinanceAppTheme(isPrivacyModeEnabled = true) {
+                PrivacyAwareText(
+                    amount = 6500,
+                    suffix = " left",
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("₹ **** left").assertIsDisplayed()
     }
 }

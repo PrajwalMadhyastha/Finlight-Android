@@ -54,6 +54,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -66,6 +68,8 @@ import io.pm.finlight.BudgetWithSpending
 import io.pm.finlight.ui.components.ConfirmationDialog
 import io.pm.finlight.ui.components.EmptyStateMessage
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
+import io.pm.finlight.ui.theme.LocalPrivacyMode
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.ui.viewmodel.BudgetViewModel
@@ -269,6 +273,7 @@ private fun MonthlySummaryHeader(
             enter = expandVertically(animationSpec = tween(200)),
             exit = shrinkVertically(animationSpec = tween(200)),
         ) {
+            val isPrivacyMode = LocalPrivacyMode.current
             ScrollableTabRow(
                 selectedTabIndex = selectedTabIndex,
                 edgePadding = 16.dp,
@@ -292,8 +297,12 @@ private fun MonthlySummaryHeader(
                                     style = if (isSelected) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                 )
-                                // --- THIS IS THE FIX ---
-                                val budgetText = totalBudget?.let { formatAmountInLakhs(it.roundToLong()) } ?: "Not Set"
+                                val budgetText =
+                                    when {
+                                        totalBudget == null -> "Not Set"
+                                        isPrivacyMode -> "₹ ****"
+                                        else -> formatAmountInLakhs(totalBudget.roundToLong())
+                                    }
                                 val budgetColor =
                                     if (totalBudget != null) {
                                         MaterialTheme.colorScheme.onSurface
@@ -306,6 +315,12 @@ private fun MonthlySummaryHeader(
                                     text = budgetText,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (isSelected) budgetColor else budgetColor.copy(alpha = 0.7f),
+                                    modifier =
+                                        Modifier.semantics {
+                                            if (isPrivacyMode && totalBudget != null) {
+                                                contentDescription = "Hidden balance"
+                                            }
+                                        },
                                 )
                             }
                         },
@@ -332,7 +347,6 @@ private fun OverallBudgetHub(
         animationSpec = tween(durationMillis = 1500),
         label = "OverallBudgetProgress",
     )
-    val currencyFormat = remember { FormatUtils.currencyFormatter.apply { maximumFractionDigits = 0 } }
 
     GlassPanel(modifier = Modifier.clickable(onClick = onEditClick)) {
         Column(
@@ -366,8 +380,8 @@ private fun OverallBudgetHub(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else {
-                        Text(
-                            currencyFormat.format(remaining),
+                        PrivacyAwareText(
+                            amount = remaining,
                             style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -380,18 +394,27 @@ private fun OverallBudgetHub(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    "Spent: ${currencyFormat.format(totalSpent)}",
+                PrivacyAwareText(
+                    amount = totalSpent,
+                    prefix = "Spent: ",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 // --- REFACTORED: Handle null budget display ---
-                val budgetText = if (totalBudget == null) "Not Set" else currencyFormat.format(budgetValue)
-                Text(
-                    "Budget: $budgetText",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (totalBudget == null) {
+                    Text(
+                        "Budget: Not Set",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    PrivacyAwareText(
+                        amount = budgetValue,
+                        prefix = "Budget: ",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }
@@ -455,7 +478,6 @@ private fun CategoryBudgetItem(
             progress > 0.8f -> MaterialTheme.colorScheme.secondary
             else -> MaterialTheme.colorScheme.primary
         }
-    val currencyFormat = remember { FormatUtils.currencyFormatter.apply { maximumFractionDigits = 0 } }
 
     GlassPanel {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -488,11 +510,20 @@ private fun CategoryBudgetItem(
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    Text(
-                        "${currencyFormat.format(budgetWithSpending.spent)} of ${currencyFormat.format(budgetWithSpending.budget.amount)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Row {
+                        PrivacyAwareText(
+                            amount = budgetWithSpending.spent,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        PrivacyAwareText(
+                            amount = budgetWithSpending.budget.amount,
+                            prefix = "of ",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 Row {
                     IconButton(

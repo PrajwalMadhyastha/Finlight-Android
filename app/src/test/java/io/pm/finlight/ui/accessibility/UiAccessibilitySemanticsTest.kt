@@ -78,6 +78,25 @@ class UiAccessibilitySemanticsTest {
     }
 
     @Test
+    fun lastMonthSummaryCard_privacyModeEnabled_masksAmountsAndSetsHiddenBalanceDescription() {
+        val summary = LastMonthSummary(totalExpenses = 4500.0, totalIncome = 12000.0)
+        composeTestRule.setContent {
+            PersonalFinanceAppTheme(isPrivacyModeEnabled = true) {
+                LastMonthSummaryCard(
+                    summary = summary,
+                    navController = navController,
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("₹ **** spent and ₹ **** earned.").assertIsDisplayed()
+        composeTestRule.onNodeWithText("4,500", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("12,000", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("Hidden balance").assertIsDisplayed()
+    }
+
+    @Test
     fun amountComposer_searchButtonMeets48dpAndHasContentDescription() {
         composeTestRule.setContent {
             PersonalFinanceAppTheme {
