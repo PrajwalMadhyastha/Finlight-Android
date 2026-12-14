@@ -11,11 +11,11 @@
 package io.pm.finlight
 
 import android.content.Context
-import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.utils.NotificationHelper
+import io.pm.finlight.utils.SecureLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
@@ -32,13 +32,13 @@ class TransactionNotificationWorker(
 
     override suspend fun doWork(): Result {
         if (runAttemptCount >= 3) {
-            Log.e("TransactionNotificationWorker", "Max retries exceeded ($runAttemptCount). Failing permanently.")
+            SecureLog.e("TransactionNotificationWorker", "Max retries exceeded ($runAttemptCount). Failing permanently.")
             return Result.failure()
         }
 
         val transactionId = inputData.getInt(KEY_TRANSACTION_ID, -1)
         if (transactionId == -1) {
-            Log.e("TransactionNotificationWorker", "Worker invoked without a valid transaction ID.")
+            SecureLog.e("TransactionNotificationWorker", "Worker invoked without a valid transaction ID.")
             return Result.failure()
         }
 
@@ -46,11 +46,12 @@ class TransactionNotificationWorker(
         return withContext(dispatcherProvider.io) {
             try {
                 val transactionRepository = ServiceLocator.provideTransactionRepository(context)
+                val settingsRepository = ServiceLocator.provideSettingsRepository(context)
 
                 // 1. Fetch details
                 val details = transactionRepository.getTransactionDetailsById(transactionId).firstOrNull()
                 if (details == null) {
-                    Log.e("TransactionNotificationWorker", "Transaction details not found for id: $transactionId")
+                    SecureLog.e("TransactionNotificationWorker", "Transaction details not found for id: $transactionId")
                     return@withContext Result.failure()
                 }
 
@@ -85,6 +86,8 @@ class TransactionNotificationWorker(
                         Pair(0, 0.0)
                     }
 
+                val isPrivacyMode = settingsRepository.getPrivacyModeEnabled().first()
+
                 // 4. Show the rich notification
                 NotificationHelper.showRichTransactionNotification(
                     context = context,
@@ -92,13 +95,14 @@ class TransactionNotificationWorker(
                     monthlyTotal = monthlyTotal ?: 0.0,
                     visitCount = visitCount,
                     merchantTotalSpent = merchantTotalSpent,
+                    isPrivacyMode = isPrivacyMode,
                 )
 
                 Result.success()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("TransactionNotificationWorker", "Worker failed for transaction id: $transactionId", e)
+                SecureLog.e("TransactionNotificationWorker", "Worker failed for transaction id: $transactionId", e)
                 if (runAttemptCount >= 2) Result.failure() else Result.retry()
             }
         }

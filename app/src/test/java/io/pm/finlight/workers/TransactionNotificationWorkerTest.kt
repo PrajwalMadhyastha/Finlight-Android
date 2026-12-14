@@ -33,6 +33,7 @@ import org.robolectric.annotation.Config
 class TransactionNotificationWorkerTest : BaseViewModelTest() {
     private lateinit var context: Context
     private lateinit var transactionRepository: ITransactionRepository
+    private lateinit var settingsRepository: ISettingsRepository
 
     @Before
     override fun setup() {
@@ -41,6 +42,9 @@ class TransactionNotificationWorkerTest : BaseViewModelTest() {
 
         transactionRepository = mockk()
         ServiceLocator.setTransactionRepository(transactionRepository)
+        settingsRepository = mockk()
+        every { settingsRepository.getPrivacyModeEnabled() } returns flowOf(false)
+        ServiceLocator.setSettingsRepository(settingsRepository)
 
         val config =
             Configuration.Builder()
@@ -50,12 +54,13 @@ class TransactionNotificationWorkerTest : BaseViewModelTest() {
         WorkManagerTestInitHelper.initializeTestWorkManager(context, config)
 
         mockkObject(NotificationHelper)
-        every { NotificationHelper.showRichTransactionNotification(any(), any(), any(), any(), any()) } just runs
+        every { NotificationHelper.showRichTransactionNotification(any(), any(), any(), any(), any(), any()) } just runs
     }
 
     @After
     override fun tearDown() {
         ServiceLocator.setTransactionRepository(null)
+        ServiceLocator.setSettingsRepository(null)
         unmockkAll()
         super.tearDown()
     }
@@ -122,6 +127,7 @@ class TransactionNotificationWorkerTest : BaseViewModelTest() {
                     monthlyTotal = capture(totalCaptor),
                     visitCount = capture(visitCaptor),
                     merchantTotalSpent = capture(merchantTotalCaptor),
+                    isPrivacyMode = false,
                 )
             }
             assertEquals(details, detailsCaptor.captured)
@@ -206,6 +212,7 @@ class TransactionNotificationWorkerTest : BaseViewModelTest() {
                     monthlyTotal = capture(totalCaptor),
                     visitCount = capture(visitCaptor),
                     merchantTotalSpent = any(),
+                    isPrivacyMode = false,
                 )
             }
             assertEquals(0.0, totalCaptor.captured, 0.0)
@@ -243,6 +250,7 @@ class TransactionNotificationWorkerTest : BaseViewModelTest() {
                     monthlyTotal = capture(totalCaptor),
                     visitCount = capture(visitCaptor),
                     merchantTotalSpent = capture(merchantTotalCaptor),
+                    isPrivacyMode = false,
                 )
             }
             assertEquals(0.0, totalCaptor.captured, 0.0)
@@ -279,6 +287,7 @@ class TransactionNotificationWorkerTest : BaseViewModelTest() {
                     monthlyTotal = capture(totalCaptor),
                     visitCount = capture(visitCaptor),
                     merchantTotalSpent = any(),
+                    isPrivacyMode = false,
                 )
             }
             assertEquals(50000.0, totalCaptor.captured, 0.0)
@@ -316,6 +325,7 @@ class TransactionNotificationWorkerTest : BaseViewModelTest() {
                     monthlyTotal = capture(totalCaptor),
                     visitCount = capture(visitCaptor),
                     merchantTotalSpent = any(),
+                    isPrivacyMode = false,
                 )
             }
             assertEquals(5000.0, totalCaptor.captured, 0.0)
@@ -353,6 +363,37 @@ class TransactionNotificationWorkerTest : BaseViewModelTest() {
             val result = worker.doWork()
 
             assertEquals(ListenableWorker.Result.failure(), result)
+        }
+
+    @Test
+    fun `doWork propagates isPrivacyMode true when privacy mode is enabled`() =
+        runTest {
+            val transactionId = 6
+            val details = createTestTransactionDetails(transactionId, TransactionType.EXPENSE, 250.0, "Cafe")
+            every { settingsRepository.getPrivacyModeEnabled() } returns flowOf(true)
+            every { transactionRepository.getTransactionDetailsById(transactionId) } returns flowOf(details)
+            coEvery { transactionRepository.getFinancialSummaryForRange(any(), any()) } returns FinancialSummary(0.0, 250.0)
+            every { transactionRepository.getTransactionCountForMerchant("Cafe") } returns flowOf(1)
+            every { transactionRepository.getTotalSpentForMerchant("Cafe") } returns flowOf(250.0)
+
+            val worker =
+                TestListenableWorkerBuilder<TransactionNotificationWorker>(context)
+                    .setInputData(workDataOf(TransactionNotificationWorker.KEY_TRANSACTION_ID to transactionId))
+                    .build()
+
+            val result = worker.doWork()
+
+            assertEquals(ListenableWorker.Result.success(), result)
+            verify {
+                NotificationHelper.showRichTransactionNotification(
+                    context = any(),
+                    details = details,
+                    monthlyTotal = 250.0,
+                    visitCount = 1,
+                    merchantTotalSpent = 250.0,
+                    isPrivacyMode = true,
+                )
+            }
         }
 
     @Test

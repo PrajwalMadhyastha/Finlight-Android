@@ -12,6 +12,7 @@
 package io.pm.finlight.utils
 
 import android.Manifest
+import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -20,7 +21,6 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.os.Build
-import android.util.Log
 import androidx.annotation.DrawableRes
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
@@ -54,7 +54,37 @@ object NotificationHelper {
     private const val DEEP_LINK_URI_CONFIRM_PENDING = "app://finlight.pm.io/confirm_pending_transaction"
     private const val DEEP_LINK_URI_ADD_RECURRING = "app://finlight.pm.io/add_recurring_transaction"
     private const val DEEP_LINK_URI_APPROVE = "app://finlight.pm.io/approve_transaction_screen"
+    private const val MASKED_CURRENCY = "₹ ****"
+    private const val PUBLIC_TITLE = "Finlight"
+    private const val PUBLIC_MESSAGE_DEFAULT = "New financial update"
+    private const val PUBLIC_MESSAGE_TRANSACTION = "New transaction recorded"
     const val BACKUP_NOTIFICATION_ID = 99
+
+    private fun createPublicNotification(
+        context: Context,
+        channelId: String,
+        title: String = PUBLIC_TITLE,
+        message: String = PUBLIC_MESSAGE_DEFAULT,
+    ): Notification =
+        NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.drawable.ic_notification_logo)
+            .setContentTitle(title)
+            .setContentText(message)
+            .build()
+
+    private fun NotificationCompat.Builder.withLockScreenRedaction(
+        context: Context,
+        channelId: String,
+        publicMessage: String = PUBLIC_MESSAGE_DEFAULT,
+    ): NotificationCompat.Builder =
+        setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(
+                createPublicNotification(
+                    context = context,
+                    channelId = channelId,
+                    message = publicMessage,
+                ),
+            )
 
     fun canPostNotifications(context: Context): Boolean = io.pm.finlight.utils.canPostNotifications(context)
 
@@ -81,6 +111,7 @@ object NotificationHelper {
                 .setContentText(contentText)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setAutoCancel(true)
+                .withLockScreenRedaction(context, MainApplication.BACKUP_CHANNEL_ID)
 
         with(NotificationManagerCompat.from(context)) {
             notify(BACKUP_NOTIFICATION_ID, builder.build())
@@ -148,18 +179,25 @@ object NotificationHelper {
                 .setAutoCancel(true)
                 .addAction(0, "It was in $foreignCurrencyCode", foreignPendingIntent)
                 .addAction(0, "It was in $homeCurrencySymbol", homePendingIntent)
+                .withLockScreenRedaction(
+                    context,
+                    MainApplication.TRANSACTION_CHANNEL_ID,
+                    PUBLIC_MESSAGE_TRANSACTION,
+                )
 
         with(NotificationManagerCompat.from(context)) {
             notify(potentialTxn.sourceSmsId.toInt(), builder.build())
         }
     }
 
+    @JvmOverloads
     fun showRichTransactionNotification(
         context: Context,
         details: TransactionDetails,
         monthlyTotal: Double,
         visitCount: Int,
         merchantTotalSpent: Double = 0.0,
+        isPrivacyMode: Boolean = false,
     ) {
         val canShowNotification = canPostNotifications(context)
 
@@ -184,9 +222,31 @@ object NotificationHelper {
             }
 
         val currencyFormat = NumberFormat.getCurrencyInstance(Locale("en", "IN"))
-        val amountStr = currencyFormat.format(details.transaction.amount)
+        val amountStr =
+            if (isPrivacyMode) {
+                MASKED_CURRENCY
+            } else {
+                currencyFormat.format(details.transaction.amount)
+            }
+        val monthlyTotalStr =
+            if (isPrivacyMode) {
+                MASKED_CURRENCY
+            } else {
+                currencyFormat.format(monthlyTotal)
+            }
+        val merchantTotalStr =
+            if (isPrivacyMode) {
+                MASKED_CURRENCY
+            } else {
+                currencyFormat.format(merchantTotalSpent)
+            }
         val title = "Finlight · ${details.accountName}"
-        val contentText = "$amountStr at ${details.transaction.description}"
+        val contentText =
+            if (isPrivacyMode) {
+                "$amountStr · New transaction recorded"
+            } else {
+                "$amountStr at ${details.transaction.description}"
+            }
 
         val categoryBitmap = createCategoryIconBitmap(context, details)
 
@@ -198,7 +258,7 @@ object NotificationHelper {
 
         val totalLabel =
             if (details.transaction.transactionType == TransactionType.INCOME) "income this month" else "spent this month"
-        inboxStyle.addLine("${currencyFormat.format(monthlyTotal)} $totalLabel")
+        inboxStyle.addLine("$monthlyTotalStr $totalLabel")
 
         if (visitCount > 0 && details.transaction.transactionType != TransactionType.INCOME) {
             val visitText =
@@ -210,7 +270,7 @@ object NotificationHelper {
                 }
             inboxStyle.addLine(visitText)
             if (merchantTotalSpent > 0.0) {
-                inboxStyle.addLine("Total spent here: ${currencyFormat.format(merchantTotalSpent)}")
+                inboxStyle.addLine("Total spent here: $merchantTotalStr")
             }
         }
 
@@ -227,6 +287,11 @@ object NotificationHelper {
                 .setShowWhen(true)
                 .setWhen(System.currentTimeMillis())
                 .addAction(0, "View Details", pendingIntent)
+                .withLockScreenRedaction(
+                    context,
+                    MainApplication.RICH_TRANSACTION_CHANNEL_ID,
+                    PUBLIC_MESSAGE_TRANSACTION,
+                )
 
         with(NotificationManagerCompat.from(context)) {
             notify(details.transaction.id, builder.build())
@@ -290,7 +355,7 @@ object NotificationHelper {
             val iconDrawable = ContextCompat.getDrawable(context, drawableResId)
 
             if (iconDrawable == null) {
-                Log.e(
+                SecureLog.e(
                     "NotificationHelper",
                     "Failed to load drawable for key '$iconKey' (Res ID: $drawableResId)",
                 )
@@ -357,6 +422,7 @@ object NotificationHelper {
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
+                .withLockScreenRedaction(context, MainApplication.TRANSACTION_CHANNEL_ID)
 
         NotificationManagerCompat.from(context).notify(pattern.smsSignature.hashCode(), builder.build())
     }
@@ -408,6 +474,7 @@ object NotificationHelper {
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
                 .addAction(0, "Confirm Payment", pendingIntent)
+                .withLockScreenRedaction(context, MainApplication.TRANSACTION_CHANNEL_ID)
 
         with(NotificationManagerCompat.from(context)) {
             notify(draftTransactionId, builder.build())
@@ -436,6 +503,7 @@ object NotificationHelper {
                 .setContentText("${rule.description} charged ₹$actualAmount (usually ₹$averageAmount).")
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true)
+                .withLockScreenRedaction(context, MainApplication.TRANSACTION_CHANNEL_ID)
         NotificationManagerCompat.from(context).notify(rule.id + 5000, builder.build())
     }
 
@@ -457,6 +525,7 @@ object NotificationHelper {
                 .setContentText(contentText)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setAutoCancel(true)
+                .withLockScreenRedaction(context, MainApplication.TRANSACTION_CHANNEL_ID)
 
         with(NotificationManagerCompat.from(context)) {
             notify("auto_${rule.id}".hashCode(), builder.build())
@@ -517,6 +586,7 @@ object NotificationHelper {
                 .setStyle(inboxStyle)
                 .setAutoCancel(true)
                 .addAction(android.R.drawable.ic_menu_view, "Review", pendingIntent)
+                .withLockScreenRedaction(context, channelId)
 
         with(NotificationManagerCompat.from(context)) {
             notify(notificationId, builder.build())
@@ -594,6 +664,11 @@ object NotificationHelper {
                 .setContentIntent(contentPendingIntent)
                 .addAction(0, "Merge", mergePendingIntent)
                 .addAction(0, "Dismiss", dismissPendingIntent)
+                .withLockScreenRedaction(
+                    context,
+                    MainApplication.TRANSACTION_CHANNEL_ID,
+                    PUBLIC_MESSAGE_TRANSACTION,
+                )
 
         with(NotificationManagerCompat.from(context)) {
             notify(newTxn.id + 10000, builder.build())
@@ -713,6 +788,11 @@ object NotificationHelper {
                 .setAutoCancel(true)
                 .setGroup(groupKey)
                 .addAction(android.R.drawable.ic_menu_edit, "Edit", pendingIntent)
+                .withLockScreenRedaction(
+                    context,
+                    MainApplication.TRANSACTION_CHANNEL_ID,
+                    PUBLIC_MESSAGE_TRANSACTION,
+                )
 
         with(NotificationManagerCompat.from(context)) {
             notify(transaction.id, builder.build())
@@ -759,6 +839,11 @@ object NotificationHelper {
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
                 .addAction(R.drawable.ic_notification_logo, "Review & Categorize", pendingIntent)
+                .withLockScreenRedaction(
+                    context,
+                    MainApplication.TRANSACTION_CHANNEL_ID,
+                    PUBLIC_MESSAGE_TRANSACTION,
+                )
 
         with(NotificationManagerCompat.from(context)) {
             notify(transaction.id, builder.build())
@@ -815,6 +900,11 @@ object NotificationHelper {
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
                 .addAction(android.R.drawable.ic_menu_edit, "Review Now", pendingIntent)
+                .withLockScreenRedaction(
+                    context,
+                    MainApplication.TRANSACTION_CHANNEL_ID,
+                    PUBLIC_MESSAGE_TRANSACTION,
+                )
 
         with(NotificationManagerCompat.from(context)) {
             notify(transaction.id, builder.build())
@@ -860,6 +950,7 @@ object NotificationHelper {
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
+                .withLockScreenRedaction(context, MainApplication.GOALS_CHANNEL_ID)
 
         with(NotificationManagerCompat.from(context)) {
             notify("surplus_nudge".hashCode(), builder.build())
@@ -901,6 +992,7 @@ object NotificationHelper {
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
+                .withLockScreenRedaction(context, MainApplication.GOALS_CHANNEL_ID)
 
         with(NotificationManagerCompat.from(context)) {
             notify("milestone_$goalName".hashCode(), builder.build())
