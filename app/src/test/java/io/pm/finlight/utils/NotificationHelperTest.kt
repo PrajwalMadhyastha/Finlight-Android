@@ -33,6 +33,7 @@ import io.pm.finlight.TripType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -1083,26 +1084,79 @@ class NotificationHelperTest : BaseViewModelTest() {
     }
 
     // --- NEW: Smart Transaction Merge Notification Tests ---
-    @Test
-    fun `showMergeTransactionNotification_buildsCorrectly`() {
-        val childTxn = Transaction(id = 10, description = "Amazon", amount = 50.0, transactionType = TransactionType.EXPENSE, date = 0L, accountId = 1, categoryId = 1, notes = null)
-        val parentTxn = Transaction(id = 9, description = "Amazon", amount = 100.0, transactionType = TransactionType.EXPENSE, date = 0L, accountId = 1, categoryId = 1, notes = null)
+    private fun postMergeNotification(
+        childId: Int = 10,
+        parentId: Int = 9,
+    ): Notification {
+        val childTxn =
+            Transaction(
+                id = childId,
+                description = "Amazon",
+                amount = 50.0,
+                transactionType = TransactionType.EXPENSE,
+                date = 0L,
+                accountId = 1,
+                categoryId = 1,
+                notes = null,
+            )
+        val parentTxn =
+            Transaction(
+                id = parentId,
+                description = "Amazon",
+                amount = 100.0,
+                transactionType = TransactionType.EXPENSE,
+                date = 0L,
+                accountId = 1,
+                categoryId = 1,
+                notes = null,
+            )
 
         NotificationHelper.showMergeTransactionNotification(context, childTxn, parentTxn)
 
-        val notificationId = 10010
-        val notification = shadowNotificationManager.getNotification(notificationId)
-        assertNotNull(notification)
+        val notification = shadowNotificationManager.getNotification(childId + 10000)
+        assertNotNull("Expected merge notification for childId=$childId", notification)
+        return notification!!
+    }
+
+    @Test
+    fun `showMergeTransactionNotification_bodyTapTriggersMergeBroadcast`() {
+        val n = postMergeNotification()
+        assertNotNull("Content intent should be set", n.contentIntent)
+        val pi = shadowOf(n.contentIntent)
+        assertTrue(pi.isBroadcastIntent)
+        assertEquals("ACTION_MERGE", pi.savedIntent.action)
+        assertEquals("io.pm.finlight.receiver.MergeActionReceiver", pi.savedIntent.component?.className)
+        assertEquals(9, pi.savedIntent.getIntExtra("parentTxnId", -1))
+        assertEquals(10, pi.savedIntent.getIntExtra("childTxnId", -1))
+        assertNull(pi.savedIntent.data)
+        assertEquals(n.actions[0].actionIntent, n.contentIntent)
+    }
+
+    @Test
+    fun `showMergeTransactionNotification_isHiddenFromLockScreen`() {
+        val n = postMergeNotification()
+        assertEquals(Notification.VISIBILITY_SECRET, n.visibility)
+        assertNull(n.publicVersion)
+    }
+
+    @Test
+    fun `showMergeTransactionNotification_buildsCorrectly`() {
+        val notification = postMergeNotification()
         assertEquals("Merge Transactions?", notification.extras.getString(Notification.EXTRA_TITLE))
 
         assertEquals(2, notification.actions.size)
         assertEquals("Merge", notification.actions[0].title)
         assertEquals("Dismiss", notification.actions[1].title)
 
-        val contentPI = notification.contentIntent
-        assertNotNull("Content intent should be set", contentPI)
-        val contentIntent = shadowOf(contentPI).savedIntent
-        assertEquals("app://finlight.pm.io/transaction_detail/10", contentIntent.data.toString())
+        val mergeShadow = shadowOf(notification.actions[0].actionIntent)
+        assertTrue(mergeShadow.isBroadcastIntent)
+        assertEquals("ACTION_MERGE", mergeShadow.savedIntent.action)
+        assertEquals(100, mergeShadow.requestCode)
+
+        val dismissShadow = shadowOf(notification.actions[1].actionIntent)
+        assertTrue(dismissShadow.isBroadcastIntent)
+        assertEquals("ACTION_DISMISS", dismissShadow.savedIntent.action)
+        assertEquals(101, dismissShadow.requestCode)
     }
 
     @Test
@@ -1281,10 +1335,6 @@ class NotificationHelperTest : BaseViewModelTest() {
 
         NotificationHelper.showMonthlySummaryNotification(context, calendar, 888.0, -5, emptyList())
         assertLockScreenRedacted(4, listOf("888"))
-
-        val parentTxn = txn.copy(id = 700)
-        NotificationHelper.showMergeTransactionNotification(context, txn, parentTxn)
-        assertLockScreenRedacted(701 + 10000, listOf("SecretMerchant", "4,321"))
 
         NotificationHelper.showAutoSaveConfirmationNotification(context, txn)
         assertLockScreenRedacted(701, listOf("SecretMerchant", "4321"))
