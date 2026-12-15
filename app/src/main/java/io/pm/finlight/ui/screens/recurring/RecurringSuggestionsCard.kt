@@ -23,6 +23,8 @@ import androidx.navigation.NavController
 import io.pm.finlight.RecurringTransactionViewModel
 import io.pm.finlight.di.FinlightViewModelFactory
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.formatPrivacyAwareCurrency
+import io.pm.finlight.ui.theme.LocalPrivacyMode
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -36,6 +38,7 @@ fun RecurringSuggestionsCard(
 ) {
     val patterns by recurringViewModel.patternSuggestions.collectAsState()
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN")) }
+    val isPrivacyMode = LocalPrivacyMode.current
 
     if (patterns.isEmpty()) return
 
@@ -67,7 +70,7 @@ fun RecurringSuggestionsCard(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "${pattern.occurrences} occurrences \u00b7 ${currencyFormat.format(pattern.amount)}",
+                            text = "${pattern.occurrences} occurrences \u00b7 ${formatPrivacyAwareCurrency(pattern.amount, isPrivacyMode, currencyFormat)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

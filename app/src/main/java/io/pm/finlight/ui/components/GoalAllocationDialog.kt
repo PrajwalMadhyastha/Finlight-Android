@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.pm.finlight.Goal
+import io.pm.finlight.ui.theme.LocalPrivacyMode
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.utils.FormatUtils
@@ -35,6 +36,7 @@ fun GoalAllocationDialog(
     val isThemeDark = isSystemInDarkTheme()
     val popupContainerColor = if (isThemeDark) PopupSurfaceDark else PopupSurfaceLight
     val currencyFormat = remember { FormatUtils.currencyFormatter }
+    val isPrivacyMode = LocalPrivacyMode.current
 
     BasicAlertDialog(
         onDismissRequest = onDismiss,
@@ -57,7 +59,7 @@ fun GoalAllocationDialog(
                 )
 
                 Text(
-                    text = "You just received ${currencyFormat.format(transactionAmount)}. Would you like to link this transaction to help reach your savings goals?",
+                    text = "You just received ${formatPrivacyAwareCurrency(transactionAmount, isPrivacyMode, currencyFormat)}. Would you like to link this transaction to help reach your savings goals?",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -111,6 +113,7 @@ private fun GoalSelectionItem(
     onClick: () -> Unit,
 ) {
     val currencyFormat = remember { FormatUtils.currencyFormatter }
+    val isPrivacyMode = LocalPrivacyMode.current
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -138,7 +141,7 @@ private fun GoalSelectionItem(
                         color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "Target: ${currencyFormat.format(goal.targetAmount)}",
+                        text = "Target: ${formatPrivacyAwareCurrency(goal.targetAmount, isPrivacyMode, currencyFormat)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f) else MaterialTheme.colorScheme.onSurfaceVariant,
                     )

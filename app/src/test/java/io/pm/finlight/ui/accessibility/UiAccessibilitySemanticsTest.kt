@@ -197,8 +197,7 @@ class UiAccessibilitySemanticsTest {
         composeTestRule.onNodeWithContentDescription("Add").assertDoesNotExist()
     }
 
-    @Test
-    fun decorativeChipIcon_inTransactionSpotlightHeader_preservesNullContentDescription() {
+    private fun renderSpotlightHeader(isPrivacyModeEnabled: Boolean = false) {
         val details =
             TransactionDetails(
                 transaction =
@@ -221,7 +220,7 @@ class UiAccessibilitySemanticsTest {
             )
 
         composeTestRule.setContent {
-            PersonalFinanceAppTheme {
+            PersonalFinanceAppTheme(isPrivacyModeEnabled = isPrivacyModeEnabled) {
                 TransactionSpotlightHeader(
                     details = details,
                     displayDate = Date(1000L),
@@ -236,10 +235,24 @@ class UiAccessibilitySemanticsTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun decorativeChipIcon_inTransactionSpotlightHeader_preservesNullContentDescription() {
+        renderSpotlightHeader()
 
         composeTestRule.onNodeWithText("3 visits").assertIsDisplayed()
         // Chip decorative leading icon must retain contentDescription = null to avoid TalkBack repetition
         composeTestRule.onNodeWithContentDescription("History").assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("Hidden balance").assertDoesNotExist()
+    }
+
+    @Test
+    fun transactionSpotlightHeader_privacyModeEnabled_announcesHiddenBalanceInsteadOfAmount() {
+        renderSpotlightHeader(isPrivacyModeEnabled = true)
+
+        composeTestRule.onNodeWithContentDescription("Hidden balance").assertIsDisplayed()
+        composeTestRule.onNodeWithText("120.00", substring = true).assertDoesNotExist()
     }
 
     @Test

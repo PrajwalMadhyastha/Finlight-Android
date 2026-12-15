@@ -34,6 +34,8 @@ import io.pm.finlight.*
 import io.pm.finlight.ui.components.ConfirmationDialog
 import io.pm.finlight.ui.components.EmptyStateMessage
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.formatPrivacyAwareCurrency
+import io.pm.finlight.ui.theme.LocalPrivacyMode
 import io.pm.finlight.ui.viewmodel.GoalProgressState
 import io.pm.finlight.ui.viewmodel.GoalViewModel
 import io.pm.finlight.utils.FormatUtils
@@ -133,6 +135,8 @@ private fun GoalItem(
 
     val currencyFormat = remember { FormatUtils.currencyFormatter }
     val dateFormat = remember { FormatUtils.displayDateFormatter }
+    val isPrivacyMode = LocalPrivacyMode.current
+    val formatAmount: (Double) -> String = { formatPrivacyAwareCurrency(it, isPrivacyMode, currencyFormat) }
 
     // Calculate days remaining
     val daysRemaining =
@@ -247,7 +251,7 @@ private fun GoalItem(
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = "${currencyFormat.format(totalSaved)} / ${currencyFormat.format(goal.targetAmount)}",
+                        text = "${formatAmount(totalSaved)} / ${formatAmount(goal.targetAmount)}",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -255,7 +259,7 @@ private fun GoalItem(
 
                     if (goalProgress.totalOfflineSavings > 0.0) {
                         Text(
-                            text = "(${currencyFormat.format(goalProgress.linkedTotal)} linked + ${currencyFormat.format(goalProgress.totalOfflineSavings)} offline)",
+                            text = "(${formatAmount(goalProgress.linkedTotal)} linked + ${formatAmount(goalProgress.totalOfflineSavings)} offline)",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

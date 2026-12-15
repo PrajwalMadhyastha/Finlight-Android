@@ -16,6 +16,24 @@ import io.pm.finlight.ui.theme.LocalPrivacyMode
 import java.text.NumberFormat
 import java.util.Locale
 
+/** Placeholder shown in place of a currency amount while Privacy Mode is enabled. */
+const val MASKED_CURRENCY_TEXT = "₹ ****"
+
+/** Placeholder shown in place of a plain number while Privacy Mode is enabled. */
+const val MASKED_NUMBER_TEXT = "****"
+
+/**
+ * Formats [amount] with [format], or returns [MASKED_CURRENCY_TEXT] when [isPrivacyMode] is on.
+ *
+ * Use this for amounts embedded inside compound strings (e.g. "Target: ₹5,000.00") where a
+ * standalone [PrivacyAwareText] cannot be used without breaking the sentence apart.
+ */
+fun formatPrivacyAwareCurrency(
+    amount: Number,
+    isPrivacyMode: Boolean,
+    format: NumberFormat,
+): String = if (isPrivacyMode) MASKED_CURRENCY_TEXT else format.format(amount)
+
 /**
  * A composable that displays a currency amount, automatically obscuring it
  * with placeholders when Privacy Mode is enabled.
@@ -69,7 +87,7 @@ fun PrivacyAwareText(
 
     val textToShow =
         if (isPrivacyMode) {
-            prefix + (if (isCurrency) "₹ ****" else "****") + suffix
+            prefix + (if (isCurrency) MASKED_CURRENCY_TEXT else MASKED_NUMBER_TEXT) + suffix
         } else {
             prefix +
                 (

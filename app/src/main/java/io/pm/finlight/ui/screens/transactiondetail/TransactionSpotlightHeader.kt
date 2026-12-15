@@ -60,6 +60,7 @@ import io.pm.finlight.TransactionDetails
 import io.pm.finlight.TransactionType
 import io.pm.finlight.ui.components.CategoryIconDisplay
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.components.rememberSafeDrawablePainter
 import io.pm.finlight.utils.CategoryIconHelper
 import io.pm.finlight.utils.FormatUtils
@@ -180,8 +181,9 @@ fun TransactionSpotlightHeader(
                         )
                     }
                 }
-                Text(
-                    text = "₹${"%,.2f".format(animatedAmount)}",
+                PrivacyAwareText(
+                    amount = animatedAmount,
+                    maximumFractionDigits = 2,
                     style = MaterialTheme.typography.displayMedium,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,

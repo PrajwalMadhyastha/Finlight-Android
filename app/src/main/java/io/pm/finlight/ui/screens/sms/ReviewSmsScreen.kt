@@ -39,6 +39,7 @@ import androidx.navigation.NavController
 import com.google.gson.Gson
 import io.pm.finlight.PotentialTransaction
 import io.pm.finlight.TransactionType
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.viewmodel.SettingsViewModel
 import java.net.URLEncoder
 
@@ -147,8 +148,9 @@ fun PotentialTransactionItem(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
-                Text(
-                    text = "₹${"%.2f".format(transaction.amount)}",
+                PrivacyAwareText(
+                    amount = transaction.amount,
+                    maximumFractionDigits = 2,
                     style = MaterialTheme.typography.titleLarge,
                     color = amountColor,
                     fontWeight = FontWeight.Bold,

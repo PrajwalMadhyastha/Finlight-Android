@@ -32,6 +32,7 @@ import io.pm.finlight.PotentialTransaction
 import io.pm.finlight.Transaction
 import io.pm.finlight.di.FinlightViewModelFactory
 import io.pm.finlight.ui.components.ConfirmationDialog
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.viewmodel.LinkTransactionViewModel
 import io.pm.finlight.utils.FormatUtils
 import java.net.URLDecoder
@@ -135,7 +136,7 @@ fun LinkTransactionScreen(
 }
 
 @Composable
-private fun SmsDetailsCard(pt: PotentialTransaction) {
+internal fun SmsDetailsCard(pt: PotentialTransaction) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         elevation = CardDefaults.cardElevation(2.dp),
@@ -143,7 +144,7 @@ private fun SmsDetailsCard(pt: PotentialTransaction) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("SMS Details", style = MaterialTheme.typography.titleLarge)
             HorizontalDivider()
-            Text("Amount: ₹${"%,.2f".format(pt.amount)}", fontWeight = FontWeight.Bold)
+            PrivacyAwareText(amount = pt.amount, prefix = "Amount: ", maximumFractionDigits = 2, fontWeight = FontWeight.Bold)
             Text("Type: ${pt.transactionType.replaceFirstChar { it.uppercase() }}")
             Text("Original Message: ${pt.originalMessage}", style = MaterialTheme.typography.bodySmall)
         }
@@ -151,7 +152,7 @@ private fun SmsDetailsCard(pt: PotentialTransaction) {
 }
 
 @Composable
-private fun LinkCandidateItem(
+internal fun LinkCandidateItem(
     transaction: Transaction,
     onClick: () -> Unit,
 ) {
@@ -170,7 +171,12 @@ private fun LinkCandidateItem(
                 Text(transaction.description, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
                 Text(dateFormatter.format(Date(transaction.date)), style = MaterialTheme.typography.bodySmall)
             }
-            Text("₹${"%,.2f".format(transaction.amount)}", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
+            PrivacyAwareText(
+                amount = transaction.amount,
+                maximumFractionDigits = 2,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Bold,
+            )
         }
     }
 }

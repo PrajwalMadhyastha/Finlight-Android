@@ -49,7 +49,10 @@ import io.pm.finlight.TravelModeSettings
 import io.pm.finlight.TripType
 import io.pm.finlight.data.model.MerchantPrediction
 import io.pm.finlight.ui.components.MerchantPredictionSheet
+import io.pm.finlight.ui.MASKED_CURRENCY
+import io.pm.finlight.ui.assertTextsAbsent
 import io.pm.finlight.ui.screens.addtransaction.AddTransactionBottomSheet
+import io.pm.finlight.ui.setThemedContent
 import io.pm.finlight.ui.screens.addtransaction.AddTransactionDialogs
 import io.pm.finlight.ui.screens.addtransaction.AmountComposer
 import io.pm.finlight.ui.screens.addtransaction.ComposerSheet
@@ -244,23 +247,39 @@ class AddTransactionScreenTest {
         assertTrue(attachClicked)
     }
 
+    private fun renderQuickFill(
+        isPrivacyModeEnabled: Boolean = false,
+        onQuickFillSelected: (TransactionDetails) -> Unit = {},
+        onViewAllClick: () -> Unit = {},
+    ) {
+        val details = sampleDetails(id = 201, description = "Weekly Grocery", amount = 1450.0)
+        composeTestRule.setThemedContent(isPrivacyModeEnabled) {
+            QuickFillCarousel(
+                recentTransactions = listOf(details),
+                onQuickFillSelected = onQuickFillSelected,
+                onViewAllClick = onViewAllClick,
+            )
+        }
+    }
+
+    @Test
+    fun quickFillCarousel_privacyModeEnabled_masksRecentAmounts() {
+        renderQuickFill(isPrivacyModeEnabled = true)
+
+        composeTestRule.onNodeWithText("Weekly Grocery").assertIsDisplayed()
+        composeTestRule.assertTextsAbsent("1,450.00")
+        composeTestRule.onNodeWithText(MASKED_CURRENCY).assertIsDisplayed()
+    }
+
     @Test
     fun quickFillCarousel_rendersItemsAndHandlesSelection() {
-        val details = sampleDetails(id = 201, description = "Weekly Grocery", amount = 1450.0)
         var selectedItem: TransactionDetails? = null
         var viewAllClicked = false
 
-        composeTestRule.setContent {
-            PersonalFinanceAppTheme {
-                QuickFillCarousel(
-                    recentTransactions = listOf(details),
-                    onQuickFillSelected = { selectedItem = it },
-                    onViewAllClick = { viewAllClicked = true },
-                )
-            }
-        }
+        renderQuickFill(onQuickFillSelected = { selectedItem = it }, onViewAllClick = { viewAllClicked = true })
 
         composeTestRule.onNodeWithText("Quick Fill from Recent").assertIsDisplayed()
+        composeTestRule.onNodeWithText("₹1,450.00").assertIsDisplayed()
         composeTestRule.onNodeWithText("Weekly Grocery").assertIsDisplayed().performClick()
         assertNotNull(selectedItem)
         assertEquals(201, selectedItem?.transaction?.id)
