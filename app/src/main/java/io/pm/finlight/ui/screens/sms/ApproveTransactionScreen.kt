@@ -70,6 +70,7 @@ import io.pm.finlight.TransactionViewModel
 import io.pm.finlight.ui.components.CategoryIconDisplay
 import io.pm.finlight.ui.components.GlassPanel
 import io.pm.finlight.ui.components.InlineTextToolbarActionBar
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.components.TransactionTypeToggle
 import io.pm.finlight.ui.components.pickers.CategoryPickerBottomSheet
 import io.pm.finlight.ui.components.pickers.TagPickerBottomSheet
@@ -79,7 +80,6 @@ import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.ui.viewmodel.SettingsViewModel
 import io.pm.finlight.utils.CurrencyHelper
 import kotlinx.coroutines.launch
-import java.text.NumberFormat
 
 private sealed class ApproveSheetContent {
     object Category : ApproveSheetContent()
@@ -180,8 +180,11 @@ fun ApproveTransactionScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.clickable { activeSheetContent = ApproveSheetContent.Description },
                         )
-                        Text(
-                            "$currencySymbol${"%,.2f".format(potentialTxn.amount)}",
+                        PrivacyAwareText(
+                            amount = potentialTxn.amount,
+                            prefix = currencySymbol,
+                            isCurrency = false,
+                            maximumFractionDigits = 2,
                             style = MaterialTheme.typography.displaySmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -189,8 +192,12 @@ fun ApproveTransactionScreen(
                         val currentTravelSettings = travelModeSettings
                         if (isForeign && currentTravelSettings != null) {
                             val convertedAmount = potentialTxn.amount * (currentTravelSettings.conversionRate?.toDouble() ?: 1.0)
-                            Text(
-                                "≈ $homeCurrencySymbol${NumberFormat.getInstance().format(convertedAmount)}",
+                            PrivacyAwareText(
+                                amount = convertedAmount,
+                                prefix = "≈ $homeCurrencySymbol",
+                                isCurrency = false,
+                                minimumFractionDigits = 0,
+                                maximumFractionDigits = 2,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

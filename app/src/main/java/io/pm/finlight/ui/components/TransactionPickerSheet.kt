@@ -27,7 +27,6 @@ fun TransactionPickerSheet(
     onTransactionSelected: (Transaction) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val currencyFormat = remember { FormatUtils.currencyFormatter }
     val dateFormat = remember { FormatUtils.displayDateFormatter }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -98,8 +97,9 @@ fun TransactionPickerSheet(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                Text(
-                                    text = currencyFormat.format(transaction.amount),
+                                PrivacyAwareText(
+                                    amount = transaction.amount,
+                                    maximumFractionDigits = 2,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = if (transaction.transactionType == TransactionType.INCOME) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface

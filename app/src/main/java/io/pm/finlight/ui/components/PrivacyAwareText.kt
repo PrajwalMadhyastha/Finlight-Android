@@ -16,6 +16,54 @@ import io.pm.finlight.ui.theme.LocalPrivacyMode
 import java.text.NumberFormat
 import java.util.Locale
 
+/** Placeholder shown in place of a currency amount while Privacy Mode is enabled. */
+const val MASKED_CURRENCY_TEXT = "₹ ****"
+
+/** Placeholder shown in place of a plain number while Privacy Mode is enabled. */
+const val MASKED_NUMBER_TEXT = "****"
+
+/**
+ * Formats [amount] with [format], or returns [MASKED_CURRENCY_TEXT] when [isPrivacyMode] is on.
+ *
+ * Use this for amounts embedded inside compound strings (e.g. "Target: ₹5,000.00") where a
+ * standalone [PrivacyAwareText] cannot be used without breaking the sentence apart.
+ */
+fun formatPrivacyAwareCurrency(
+    amount: Number,
+    isPrivacyMode: Boolean,
+    format: NumberFormat,
+): String = if (isPrivacyMode) MASKED_CURRENCY_TEXT else format.format(amount)
+
+/** Accessibility label announced instead of a masked amount while Privacy Mode is enabled. */
+const val HIDDEN_BALANCE_DESCRIPTION = "Hidden balance"
+
+private val SMS_NUMBER_REGEX = Regex("""\d[\d,]*(?:\.\d+)?""")
+
+/**
+ * Applies the Privacy Mode accessibility label to a text node when [isPrivacyMode] is on.
+ *
+ * With no [text], the whole node is announced as [HIDDEN_BALANCE_DESCRIPTION]. For a compound
+ * sentence, pass the rendered [text]: every [MASKED_CURRENCY_TEXT] token in it is announced as
+ * "hidden balance" so the surrounding words stay intelligible to TalkBack.
+ */
+fun Modifier.privacyAmountSemantics(
+    isPrivacyMode: Boolean,
+    text: String? = null,
+): Modifier {
+    if (!isPrivacyMode) return this
+    val description = text?.replace(MASKED_CURRENCY_TEXT, HIDDEN_BALANCE_DESCRIPTION.lowercase()) ?: HIDDEN_BALANCE_DESCRIPTION
+    return semantics { contentDescription = description }
+}
+
+/**
+ * Returns [smsBody] with every numeric run (amounts, balances, account digits) replaced by
+ * [MASKED_NUMBER_TEXT] when [isPrivacyMode] is on, so raw bank SMS text cannot leak figures.
+ */
+fun maskSmsBodyForPrivacy(
+    smsBody: String,
+    isPrivacyMode: Boolean,
+): String = if (isPrivacyMode) SMS_NUMBER_REGEX.replace(smsBody, MASKED_NUMBER_TEXT) else smsBody
+
 /**
  * A composable that displays a currency amount, automatically obscuring it
  * with placeholders when Privacy Mode is enabled.
@@ -69,7 +117,7 @@ fun PrivacyAwareText(
 
     val textToShow =
         if (isPrivacyMode) {
-            prefix + (if (isCurrency) "₹ ****" else "****") + suffix
+            prefix + (if (isCurrency) MASKED_CURRENCY_TEXT else MASKED_NUMBER_TEXT) + suffix
         } else {
             prefix +
                 (
@@ -81,18 +129,9 @@ fun PrivacyAwareText(
                 ) + suffix
         }
 
-    val semanticsModifier =
-        if (isPrivacyMode) {
-            modifier.semantics {
-                this.contentDescription = "Hidden balance"
-            }
-        } else {
-            modifier
-        }
-
     Text(
         text = textToShow,
-        modifier = semanticsModifier,
+        modifier = modifier.privacyAmountSemantics(isPrivacyMode),
         color = color,
         fontWeight = fontWeight,
         textAlign = textAlign,

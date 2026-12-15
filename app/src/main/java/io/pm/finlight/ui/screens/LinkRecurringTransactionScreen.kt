@@ -35,12 +35,12 @@ import io.pm.finlight.PotentialTransaction
 import io.pm.finlight.Transaction
 import io.pm.finlight.di.FinlightViewModelFactory
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.ui.viewmodel.LinkRecurringTransactionViewModel
 import io.pm.finlight.utils.FormatUtils
 import java.net.URLDecoder
-import java.text.NumberFormat
 import java.util.*
 
 // Helper function to determine if a color is 'dark' based on luminance.
@@ -149,7 +149,7 @@ fun LinkRecurringTransactionScreen(
                 }
             } else {
                 items(candidates, key = { it.id }) { transaction ->
-                    LinkCandidateItem(
+                    RecurringLinkCandidateItem(
                         transaction = transaction,
                         onClick = { showConfirmationDialog = transaction },
                     )
@@ -197,8 +197,7 @@ fun LinkRecurringTransactionScreen(
 }
 
 @Composable
-private fun DuePaymentDetailsCard(pt: PotentialTransaction) {
-    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale("en", "IN")) }
+internal fun DuePaymentDetailsCard(pt: PotentialTransaction) {
     val amountColor =
         if (TransactionType.fromStringOrNull(pt.transactionType) == TransactionType.EXPENSE) {
             MaterialTheme.colorScheme.error
@@ -228,8 +227,9 @@ private fun DuePaymentDetailsCard(pt: PotentialTransaction) {
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                Text(
-                    currencyFormat.format(pt.amount),
+                PrivacyAwareText(
+                    amount = pt.amount,
+                    maximumFractionDigits = 2,
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     color = amountColor,
@@ -240,12 +240,11 @@ private fun DuePaymentDetailsCard(pt: PotentialTransaction) {
 }
 
 @Composable
-private fun LinkCandidateItem(
+internal fun RecurringLinkCandidateItem(
     transaction: Transaction,
     onClick: () -> Unit,
 ) {
     val dateFormatter = remember { FormatUtils.getFormatter("dd MMM, HH:mm", Locale.getDefault()) }
-    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale("en", "IN")) }
 
     GlassPanel(modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Row(
@@ -266,8 +265,9 @@ private fun LinkCandidateItem(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Text(
-                currencyFormat.format(transaction.amount),
+            PrivacyAwareText(
+                amount = transaction.amount,
+                maximumFractionDigits = 2,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
