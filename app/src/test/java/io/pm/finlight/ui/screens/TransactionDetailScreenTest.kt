@@ -37,11 +37,11 @@ import io.pm.finlight.ui.screens.transactiondetail.ReviewBannerCard
 import io.pm.finlight.ui.screens.transactiondetail.SplitSummaryCard
 import io.pm.finlight.ui.screens.transactiondetail.TransactionActionsCard
 import io.pm.finlight.ui.screens.transactiondetail.TransactionPropertiesCard
-import io.pm.finlight.ui.screens.transactiondetail.TransactionSpotlightHeader
 import io.pm.finlight.ui.screens.transactiondetail.navigateToRuleCreation
 import io.pm.finlight.ui.MASKED_CURRENCY
 import io.pm.finlight.ui.assertTextCount
 import io.pm.finlight.ui.assertTextsAbsent
+import io.pm.finlight.ui.renderSpotlightHeader
 import io.pm.finlight.ui.setThemedContent
 import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -59,7 +59,8 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowToast
-import java.util.Date
+import java.text.NumberFormat
+import java.util.Locale
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [Build.VERSION_CODES.UPSIDE_DOWN_CAKE], application = TestApplication::class)
@@ -101,33 +102,6 @@ class TransactionDetailScreenTest {
         categoryColorKey = "orange_light",
         tagNames = "food, coffee",
     )
-
-    private fun renderSpotlightHeader(
-        details: TransactionDetails,
-        isPrivacyModeEnabled: Boolean = false,
-        visitCount: Int = 1,
-        isSplit: Boolean = false,
-        onDescriptionClick: () -> Unit = {},
-        onAmountClick: () -> Unit = {},
-        onCategoryClick: () -> Unit = {},
-        onSplitClick: () -> Unit = {},
-        onVisitCountClick: () -> Unit = {},
-    ) {
-        composeTestRule.setThemedContent(isPrivacyModeEnabled) {
-            TransactionSpotlightHeader(
-                details = details,
-                displayDate = Date(details.transaction.date),
-                visitCount = visitCount,
-                isSplit = isSplit,
-                onDescriptionClick = onDescriptionClick,
-                onAmountClick = onAmountClick,
-                onCategoryClick = onCategoryClick,
-                onDateTimeClick = {},
-                onSplitClick = onSplitClick,
-                onVisitCountClick = onVisitCountClick,
-            )
-        }
-    }
 
     private fun mergedEntry(
         accountId: Int,
@@ -227,7 +201,7 @@ class TransactionDetailScreenTest {
     @Test
     fun spotlightHeader_privacyModeEnabled_masksAmountAndKeepsClickTarget() {
         var amountClicked = false
-        renderSpotlightHeader(
+        composeTestRule.renderSpotlightHeader(
             details = createSampleDetails(),
             isPrivacyModeEnabled = true,
             onAmountClick = { amountClicked = true },
@@ -236,6 +210,26 @@ class TransactionDetailScreenTest {
         composeTestRule.assertTextsAbsent("1,450.50")
         composeTestRule.onNodeWithText(MASKED_CURRENCY).assertIsDisplayed().performClick()
         assertTrue(amountClicked)
+    }
+
+    @Test
+    fun spotlightHeader_lakhAmount_usesEnInCurrencyFormat() {
+        // Formatted with the same en-IN formatter the app uses, so this holds for both the JVM
+        // (Western grouping) and Android ICU (lakh grouping, e.g. "₹1,25,000.50").
+        val expected = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN")).format(125000.5)
+        composeTestRule.renderSpotlightHeader(details = createSampleDetails(txn = createSampleTransaction(amount = 125000.5)))
+
+        composeTestRule.onNodeWithText(expected).assertExists()
+    }
+
+    @Test
+    fun originalSmsCard_privacyModeEnabled_masksDigitsInSmsBody() {
+        composeTestRule.setThemedContent(isPrivacyModeEnabled = true) {
+            OriginalSmsCard(originalSms = "Rs 1,500.75 debited from A/C XX1234 at POS")
+        }
+
+        composeTestRule.assertTextsAbsent("1,500.75", "1234")
+        composeTestRule.onNodeWithText("Rs **** debited from A/C XX**** at POS").assertIsDisplayed()
     }
 
     @Test
@@ -315,7 +309,7 @@ class TransactionDetailScreenTest {
         var categoryClicked = false
         var visitClicked = false
 
-        renderSpotlightHeader(
+        composeTestRule.renderSpotlightHeader(
             details = details,
             visitCount = 3,
             onDescriptionClick = { descClicked = true },
@@ -343,7 +337,7 @@ class TransactionDetailScreenTest {
         val details = createSampleDetails(txn = splitTxn)
         var splitClicked = false
 
-        renderSpotlightHeader(details = details, isSplit = true, onSplitClick = { splitClicked = true })
+        composeTestRule.renderSpotlightHeader(details = details, isSplit = true, onSplitClick = { splitClicked = true })
 
         composeTestRule.onNodeWithText("Split Transaction").assertIsDisplayed()
         composeTestRule.onNodeWithText("Edit Splits").assertIsDisplayed().performClick()

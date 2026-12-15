@@ -12,7 +12,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -23,10 +22,7 @@ import androidx.navigation.NavController
 import io.pm.finlight.RecurringTransactionViewModel
 import io.pm.finlight.di.FinlightViewModelFactory
 import io.pm.finlight.ui.components.GlassPanel
-import io.pm.finlight.ui.components.formatPrivacyAwareCurrency
-import io.pm.finlight.ui.theme.LocalPrivacyMode
-import java.text.NumberFormat
-import java.util.Locale
+import io.pm.finlight.ui.components.PrivacyAwareText
 
 @Composable
 fun RecurringSuggestionsCard(
@@ -37,8 +33,6 @@ fun RecurringSuggestionsCard(
         ),
 ) {
     val patterns by recurringViewModel.patternSuggestions.collectAsState()
-    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN")) }
-    val isPrivacyMode = LocalPrivacyMode.current
 
     if (patterns.isEmpty()) return
 
@@ -69,11 +63,19 @@ fun RecurringSuggestionsCard(
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
-                        Text(
-                            text = "${pattern.occurrences} occurrences \u00b7 ${formatPrivacyAwareCurrency(pattern.amount, isPrivacyMode, currencyFormat)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "${pattern.occurrences} occurrences \u00b7 ",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            PrivacyAwareText(
+                                amount = pattern.amount,
+                                maximumFractionDigits = 2,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     TextButton(
                         onClick = {

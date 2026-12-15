@@ -29,6 +29,7 @@ import io.pm.finlight.data.db.entity.GoalContribution
 import io.pm.finlight.ui.components.GlassPanel
 import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.components.formatPrivacyAwareCurrency
+import io.pm.finlight.ui.components.privacyAmountSemantics
 import io.pm.finlight.ui.theme.LocalPrivacyMode
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
@@ -235,17 +236,21 @@ fun GoalDetailScreen(
 
                         Spacer(modifier = Modifier.height(24.dp))
 
+                        val savedText = "${formatAmount(totalSaved)} saved of ${formatAmount(currentGoal.targetAmount)}"
                         Text(
-                            text = "${formatAmount(totalSaved)} saved of ${formatAmount(currentGoal.targetAmount)}",
+                            text = savedText,
+                            modifier = Modifier.privacyAmountSemantics(isPrivacyMode, savedText),
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         if (goalProgress.totalOfflineSavings > 0.0) {
+                            val breakdownText =
+                                "(${formatAmount(goalProgress.linkedTotal)} linked + ${formatAmount(goalProgress.totalOfflineSavings)} offline)"
                             Text(
-                                text = "(${formatAmount(goalProgress.linkedTotal)} linked + ${formatAmount(goalProgress.totalOfflineSavings)} offline)",
+                                text = breakdownText,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 4.dp),
+                                modifier = Modifier.padding(top = 4.dp).privacyAmountSemantics(isPrivacyMode, breakdownText),
                             )
                         }
 

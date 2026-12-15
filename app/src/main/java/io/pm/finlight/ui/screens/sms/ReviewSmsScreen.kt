@@ -40,6 +40,8 @@ import com.google.gson.Gson
 import io.pm.finlight.PotentialTransaction
 import io.pm.finlight.TransactionType
 import io.pm.finlight.ui.components.PrivacyAwareText
+import io.pm.finlight.ui.components.maskSmsBodyForPrivacy
+import io.pm.finlight.ui.theme.LocalPrivacyMode
 import io.pm.finlight.ui.viewmodel.SettingsViewModel
 import java.net.URLEncoder
 
@@ -171,7 +173,7 @@ fun PotentialTransactionItem(
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Original Message: ${transaction.originalMessage}",
+                text = "Original Message: ${maskSmsBodyForPrivacy(transaction.originalMessage, LocalPrivacyMode.current)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,

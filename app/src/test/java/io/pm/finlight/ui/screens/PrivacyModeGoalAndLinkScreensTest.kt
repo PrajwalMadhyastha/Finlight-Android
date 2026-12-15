@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
@@ -17,10 +18,10 @@ import io.pm.finlight.data.db.entity.GoalContribution
 import io.pm.finlight.GoalWithAccountName
 import io.pm.finlight.PotentialTransaction
 import io.pm.finlight.TestApplication
-import io.pm.finlight.Transaction
 import io.pm.finlight.ui.MASKED_CURRENCY
 import io.pm.finlight.ui.assertTextCount
 import io.pm.finlight.ui.assertTextsAbsent
+import io.pm.finlight.ui.privacyTestTransaction
 import io.pm.finlight.ui.setThemedContent
 import io.pm.finlight.ui.viewmodel.GoalProgressState
 import io.pm.finlight.ui.viewmodel.GoalViewModel
@@ -53,16 +54,7 @@ class PrivacyModeGoalAndLinkScreensTest {
             priority = 0,
         )
 
-    private val linkedTxn =
-        Transaction(
-            id = 9,
-            description = "Bonus",
-            amount = 7000.0,
-            date = System.currentTimeMillis(),
-            accountId = 1,
-            categoryId = 1,
-            notes = null,
-        )
+    private val linkedTxn = privacyTestTransaction(id = 9, description = "Bonus", amount = 7000.0, date = System.currentTimeMillis())
 
     private val contribution = GoalContribution(id = 3, goalId = 1, amount = 1500.0, date = System.currentTimeMillis(), description = "Cash")
 
@@ -134,6 +126,8 @@ class PrivacyModeGoalAndLinkScreensTest {
         composeTestRule.assertTextsAbsent("10,500.00", "50,000.00", "7,000.00", "3,500.00")
         composeTestRule.onNodeWithText("$MASKED_CURRENCY / $MASKED_CURRENCY").assertExists()
         composeTestRule.onNodeWithText("($MASKED_CURRENCY linked + $MASKED_CURRENCY offline)").assertExists()
+        composeTestRule.onNodeWithContentDescription("hidden balance / hidden balance").assertExists()
+        composeTestRule.onNodeWithContentDescription("(hidden balance linked + hidden balance offline)").assertExists()
     }
 
     @Test
@@ -154,6 +148,7 @@ class PrivacyModeGoalAndLinkScreensTest {
         composeTestRule.onNodeWithText("$MASKED_CURRENCY saved of $MASKED_CURRENCY").assertExists()
         composeTestRule.onNodeWithText("($MASKED_CURRENCY linked + $MASKED_CURRENCY offline)").assertExists()
         composeTestRule.assertTextCount(MASKED_CURRENCY, 2)
+        composeTestRule.onNodeWithContentDescription("hidden balance saved of hidden balance").assertExists()
     }
 
     @Test
@@ -161,6 +156,7 @@ class PrivacyModeGoalAndLinkScreensTest {
         renderLinkCards(isPrivacyModeEnabled = false)
 
         composeTestRule.onNodeWithText("Amount: ₹2,345.50").assertExists()
+        composeTestRule.onNodeWithText("Original Message: Paid Rs.2345.50").assertExists()
         composeTestRule.assertTextCount("₹2,345.50", 1)
         composeTestRule.assertTextCount("₹7,000.00", 2)
     }
@@ -169,7 +165,8 @@ class PrivacyModeGoalAndLinkScreensTest {
     fun linkScreenCards_privacyModeEnabled_maskAmounts() {
         renderLinkCards(isPrivacyModeEnabled = true)
 
-        composeTestRule.assertTextsAbsent("2,345.50", "7,000.00")
+        composeTestRule.assertTextsAbsent("2,345.50", "7,000.00", "2345", "7000")
+        composeTestRule.onNodeWithText("Original Message: Paid Rs.****").assertExists()
         composeTestRule.onNodeWithText("Amount: $MASKED_CURRENCY").assertExists()
         composeTestRule.assertTextCount(MASKED_CURRENCY, 3)
     }

@@ -33,6 +33,8 @@ import io.pm.finlight.Transaction
 import io.pm.finlight.di.FinlightViewModelFactory
 import io.pm.finlight.ui.components.ConfirmationDialog
 import io.pm.finlight.ui.components.PrivacyAwareText
+import io.pm.finlight.ui.components.maskSmsBodyForPrivacy
+import io.pm.finlight.ui.theme.LocalPrivacyMode
 import io.pm.finlight.ui.viewmodel.LinkTransactionViewModel
 import io.pm.finlight.utils.FormatUtils
 import java.net.URLDecoder
@@ -146,7 +148,10 @@ internal fun SmsDetailsCard(pt: PotentialTransaction) {
             HorizontalDivider()
             PrivacyAwareText(amount = pt.amount, prefix = "Amount: ", maximumFractionDigits = 2, fontWeight = FontWeight.Bold)
             Text("Type: ${pt.transactionType.replaceFirstChar { it.uppercase() }}")
-            Text("Original Message: ${pt.originalMessage}", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "Original Message: ${maskSmsBodyForPrivacy(pt.originalMessage, LocalPrivacyMode.current)}",
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
     }
 }

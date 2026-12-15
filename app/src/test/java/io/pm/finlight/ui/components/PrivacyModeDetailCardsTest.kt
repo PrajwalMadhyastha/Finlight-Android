@@ -6,16 +6,17 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.pm.finlight.Goal
 import io.pm.finlight.TestApplication
-import io.pm.finlight.Transaction
-import io.pm.finlight.TransactionDetails
 import io.pm.finlight.TransactionType
 import io.pm.finlight.ui.MASKED_CURRENCY
 import io.pm.finlight.ui.assertTextCount
 import io.pm.finlight.ui.assertTextsAbsent
+import io.pm.finlight.ui.privacyTestDetails
+import io.pm.finlight.ui.privacyTestTransaction
 import io.pm.finlight.ui.setThemedContent
 import org.junit.Rule
 import org.junit.Test
@@ -27,22 +28,6 @@ import org.robolectric.annotation.Config
 class PrivacyModeDetailCardsTest {
     @get:Rule
     val composeTestRule = createComposeRule()
-
-    private fun sampleTransaction(
-        id: Int = 1,
-        description: String = "Dinner",
-        amount: Double = 1500.0,
-        type: TransactionType = TransactionType.EXPENSE,
-    ) = Transaction(
-        id = id,
-        description = description,
-        amount = amount,
-        date = 1700000000000L,
-        accountId = 1,
-        categoryId = 1,
-        notes = null,
-        transactionType = type,
-    )
 
     private fun renderRelatedCard(
         isPrivacyModeEnabled: Boolean,
@@ -83,14 +68,9 @@ class PrivacyModeDetailCardsTest {
 
     private fun renderReimbursementBadge(isPrivacyModeEnabled: Boolean) {
         val linkedExpense =
-            TransactionDetails(
-                transaction = sampleTransaction(description = "Team Dinner", amount = 2400.0),
-                images = emptyList(),
+            privacyTestDetails(
+                transaction = privacyTestTransaction(description = "Team Dinner", amount = 2400.0),
                 accountName = "ICICI",
-                categoryName = "Dining",
-                categoryIconKey = "restaurant",
-                categoryColorKey = "orange_light",
-                tagNames = null,
             )
         composeTestRule.setThemedContent(isPrivacyModeEnabled) {
             LinkedAsReimbursementBadge(linkedExpense = linkedExpense, onNavigateToExpense = {}, onUnlinkClick = {})
@@ -107,8 +87,8 @@ class PrivacyModeDetailCardsTest {
     private fun renderTransactionPicker(isPrivacyModeEnabled: Boolean) {
         val transactions =
             listOf(
-                sampleTransaction(id = 1, description = "Salary", amount = 75000.0, type = TransactionType.INCOME),
-                sampleTransaction(id = 2, description = "Groceries", amount = 1234.5),
+                privacyTestTransaction(id = 1, description = "Salary", amount = 75000.0, type = TransactionType.INCOME),
+                privacyTestTransaction(id = 2, description = "Groceries", amount = 1234.5),
             )
         composeTestRule.setThemedContent(isPrivacyModeEnabled) {
             TransactionPickerSheet(transactions = transactions, onTransactionSelected = {}, onDismiss = {})
@@ -157,6 +137,8 @@ class PrivacyModeDetailCardsTest {
         composeTestRule.assertTextsAbsent("3,200.00", "50,000.00")
         composeTestRule.onNodeWithText("You just received $MASKED_CURRENCY.", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("Target: $MASKED_CURRENCY").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Target: hidden balance").assertExists()
+        composeTestRule.onNodeWithContentDescription("You just received hidden balance.", substring = true).assertExists()
     }
 
     @Test
@@ -165,6 +147,7 @@ class PrivacyModeDetailCardsTest {
 
         composeTestRule.onNodeWithText("You just received ₹3,200.00.", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("Target: ₹50,000.00").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("hidden balance", substring = true).assertDoesNotExist()
     }
 
     @Test

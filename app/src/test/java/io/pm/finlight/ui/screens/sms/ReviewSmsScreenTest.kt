@@ -58,6 +58,7 @@ class ReviewSmsScreenTest {
         composeTestRule.onNodeWithText("1 potential transactions found.").assertIsDisplayed()
         composeTestRule.onNodeWithText("Amazon India").assertIsDisplayed()
         composeTestRule.onNodeWithText("₹1,299.00").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Original Message: Spent Rs.1299 on Amazon").assertIsDisplayed()
         composeTestRule.onNodeWithText("Dismiss").assertIsDisplayed().performClick()
 
         verify { settingsViewModel.dismissPotentialTransaction(pt) }
@@ -68,7 +69,8 @@ class ReviewSmsScreenTest {
         renderScreen(isPrivacyModeEnabled = true)
 
         composeTestRule.onNodeWithText("Amazon India").assertIsDisplayed()
-        composeTestRule.assertTextsAbsent("1,299.00", "1299.00")
+        composeTestRule.assertTextsAbsent("1,299.00", "1299")
+        composeTestRule.onNodeWithText("Original Message: Spent Rs.**** on Amazon").assertIsDisplayed()
         composeTestRule.onNodeWithText(MASKED_CURRENCY).assertIsDisplayed()
     }
 }

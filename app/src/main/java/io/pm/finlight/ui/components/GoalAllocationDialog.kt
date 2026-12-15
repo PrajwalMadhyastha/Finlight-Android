@@ -58,8 +58,12 @@ fun GoalAllocationDialog(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
 
+                val receivedText =
+                    "You just received ${formatPrivacyAwareCurrency(transactionAmount, isPrivacyMode, currencyFormat)}. " +
+                        "Would you like to link this transaction to help reach your savings goals?"
                 Text(
-                    text = "You just received ${formatPrivacyAwareCurrency(transactionAmount, isPrivacyMode, currencyFormat)}. Would you like to link this transaction to help reach your savings goals?",
+                    text = receivedText,
+                    modifier = Modifier.privacyAmountSemantics(isPrivacyMode, receivedText),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -140,8 +144,10 @@ private fun GoalSelectionItem(
                         fontWeight = FontWeight.SemiBold,
                         color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                     )
+                    val targetText = "Target: ${formatPrivacyAwareCurrency(goal.targetAmount, isPrivacyMode, currencyFormat)}"
                     Text(
-                        text = "Target: ${formatPrivacyAwareCurrency(goal.targetAmount, isPrivacyMode, currencyFormat)}",
+                        text = targetText,
+                        modifier = Modifier.privacyAmountSemantics(isPrivacyMode, targetText),
                         style = MaterialTheme.typography.bodySmall,
                         color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f) else MaterialTheme.colorScheme.onSurfaceVariant,
                     )

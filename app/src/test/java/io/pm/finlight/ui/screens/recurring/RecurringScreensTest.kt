@@ -151,7 +151,8 @@ class RecurringScreensTest {
         composeTestRule.onNodeWithText("Recurring Suggestions").assertExists()
         composeTestRule.onNodeWithText("Gym Membership").assertExists()
         composeTestRule.onNodeWithText("Set Up Rule").assertExists()
-        composeTestRule.onNodeWithText("4 occurrences \u00b7 ₹2,500.00").assertExists()
+        composeTestRule.onNodeWithText("4 occurrences \u00b7 ").assertExists()
+        composeTestRule.onNodeWithText("₹2,500.00").assertExists()
     }
 
     @Test
@@ -159,6 +160,8 @@ class RecurringScreensTest {
         renderSuggestions(isPrivacyModeEnabled = true)
 
         composeTestRule.assertTextsAbsent("2,500.00")
-        composeTestRule.onNodeWithText("4 occurrences \u00b7 $MASKED_CURRENCY").assertExists()
+        composeTestRule.onNodeWithText("4 occurrences \u00b7 ").assertExists()
+        composeTestRule.onNodeWithText(MASKED_CURRENCY).assertExists()
+        composeTestRule.onNodeWithContentDescription("Hidden balance").assertExists()
     }
 }

@@ -10,6 +10,7 @@ import io.pm.finlight.TestApplication
 import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
 import java.text.NumberFormat
 import java.util.Locale
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -122,5 +123,27 @@ class PrivacyAwareTextTest {
         }
 
         composeTestRule.onNodeWithText("₹ **** left").assertIsDisplayed()
+    }
+
+    @Test
+    fun maskSmsBodyForPrivacy_privacyModeOn_replacesEveryNumericRun() {
+        val masked = maskSmsBodyForPrivacy("Rs.2,345.50 spent on card XX9876. Avl bal 10000", isPrivacyMode = true)
+
+        assertEquals("Rs.**** spent on card XX****. Avl bal ****", masked)
+    }
+
+    @Test
+    fun maskSmsBodyForPrivacy_privacyModeOff_returnsBodyUnchanged() {
+        val body = "Rs.2,345.50 spent on card XX9876"
+
+        assertEquals(body, maskSmsBodyForPrivacy(body, isPrivacyMode = false))
+    }
+
+    @Test
+    fun formatPrivacyAwareCurrency_switchesBetweenMaskAndFormattedAmount() {
+        val format = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN"))
+
+        assertEquals(MASKED_CURRENCY_TEXT, formatPrivacyAwareCurrency(1200.0, isPrivacyMode = true, format = format))
+        assertEquals(format.format(1200.0), formatPrivacyAwareCurrency(1200.0, isPrivacyMode = false, format = format))
     }
 }
