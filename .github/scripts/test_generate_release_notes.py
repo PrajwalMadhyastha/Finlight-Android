@@ -151,7 +151,7 @@ def test_main_generates_notes_happy_path(tmp_path):
     runner = FakeRunner([pr("feat: merge transactions"), pr("chore: bump")])
     model = FakeModel("- Ability to merge transactions manually\n")
     assert notes_module.main(generate_args(tmp_path), model, runner) == 0
-    assert read_out(tmp_path) == "Ability to merge transactions manually\n"
+    assert read_out(tmp_path) == "Ability to merge transactions manually"
     assert "chore: bump" not in model.prompts[0]
 
 
@@ -178,7 +178,7 @@ def test_validate_only_converts_literal_newlines(tmp_path, typed, expected):
     path = tmp_path / "notes"
     path.write_text(typed, encoding="utf-8")
     assert notes_module.main(["--validate-only", str(path)]) == 0
-    assert path.read_text(encoding="utf-8") == expected + "\n"
+    assert path.read_text(encoding="utf-8") == expected
 
 
 def test_validate_only_measures_length_after_conversion(tmp_path):
@@ -188,6 +188,13 @@ def test_validate_only_measures_length_after_conversion(tmp_path):
     assert notes_module.main(["--validate-only", str(path)]) == 0
     path.write_text("\\n".join([line] * 5) + "\\nabc", encoding="utf-8")
     assert notes_module.main(["--validate-only", str(path)]) == 1
+
+
+def test_written_file_at_the_limit_is_exactly_500_characters(tmp_path):
+    path = tmp_path / "notes"
+    path.write_text("\\n".join(["x" * 99] * 5) + "z", encoding="utf-8")  # 5 * 99 + 4 newlines + 1 = 500
+    assert notes_module.main(["--validate-only", str(path)]) == 0
+    assert len(path.read_text(encoding="utf-8")) == notes_module.MAX_NOTES_LENGTH
 
 
 def test_validate_only_fails_on_missing_file(tmp_path):

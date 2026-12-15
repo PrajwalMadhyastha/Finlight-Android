@@ -139,6 +139,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PYTHONPATH: ${{ github.workspace }}
           APP_VERSION: ${{ steps.version.outputs.version_name }}
+          QA_GOAL: ${{ github.event.inputs.goal || 'random' }}
         with:
           api-level: 34
           target: aosp_atd
@@ -152,17 +153,18 @@ jobs:
             ./gradlew installDebug --no-daemon
             
             echo "Running AI Agent..."
-            python -m agent.main --goal "${{ github.event.inputs.goal || 'random' }}" --max-steps 100 --api-level 34 --app-version "$APP_VERSION"
+            python -m agent.main --goal "$QA_GOAL" --max-steps 100 --api-level 34 --app-version "$APP_VERSION"
 
       - name: Create GitHub Issue on Bug Found
         if: always()
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          QA_GOAL: ${{ github.event.inputs.goal || 'random' }}
         run: |
           if [ -f "new_bugs_found.txt" ]; then
             REPORT_FILE=$(find . -maxdepth 1 -name "qa-report-*.md" | head -n 1)
             if [ -f "$REPORT_FILE" ]; then
-              ISSUE_TITLE="AI QA Agent Bug: ${{ github.event.inputs.goal || 'random' }}"
+              ISSUE_TITLE="AI QA Agent Bug: $QA_GOAL"
               # Check if an issue with this exact title already exists and is open
               EXISTING_ISSUE=$(gh issue list --state open --search "in:title \"$ISSUE_TITLE\"" --json number -q '.[0].number')
               

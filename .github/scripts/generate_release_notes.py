@@ -171,7 +171,8 @@ def write_notes(path: str, notes: str) -> None:
     if directory:
         os.makedirs(directory, exist_ok=True)
     with open(path, "w", encoding="utf-8") as handle:
-        handle.write(notes + "\n")
+        # No trailing newline: the upload action sends the file to Play as-is, and Play counts every character.
+        handle.write(notes)
 
 
 def generate(args: argparse.Namespace, ask_model: Callable[[str], str], runner: Callable[[Sequence[str]], str]) -> str:
