@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
@@ -38,7 +40,9 @@ import io.pm.finlight.TransactionType
 import io.pm.finlight.TransactionViewModel
 import io.pm.finlight.data.model.MergedTransactionItem
 import io.pm.finlight.ui.screens.transactiondetail.AccountCard
+import io.pm.finlight.ui.screens.transactiondetail.CANONICAL_NUDGE_TOP_GAP
 import io.pm.finlight.ui.screens.transactiondetail.CanonicalNudgeSheetContent
+import io.pm.finlight.ui.screens.transactiondetail.canonicalNudgeMaxContentHeight
 import io.pm.finlight.ui.screens.transactiondetail.CurrencyConversionInfoCard
 import io.pm.finlight.ui.screens.transactiondetail.EditTextFieldSheet
 import io.pm.finlight.ui.screens.transactiondetail.MultiAccountBreakdownCard
@@ -586,21 +590,44 @@ class TransactionDetailScreenTest {
     @Test
     @Config(qualifiers = "w360dp-h800dp")
     fun canonicalNudgeSheet_topReservedHeight_capsContent() {
-        renderBoundedCanonicalNudge(variantCount = 15, maxHeight = 780.dp, topReservedHeight = 72.dp)
+        val reserved = 24.dp + CANONICAL_NUDGE_TOP_GAP
+        val expectedMax = canonicalNudgeMaxContentHeight(780.dp, reserved)
+        renderBoundedCanonicalNudge(variantCount = 15, maxHeight = 780.dp, topReservedHeight = reserved)
 
         val contentHeight = composeTestRule.onNodeWithTag("canonical_nudge_content").getUnclippedBoundsInRoot().height
-        assertTrue("Expected content height <= 708.dp, got $contentHeight", contentHeight <= 708.dp)
+        assertTrue("Expected content height <= $expectedMax, got $contentHeight", contentHeight <= expectedMax)
     }
 
     @Test
     @Config(qualifiers = "w800dp-h360dp")
     fun canonicalNudgeSheet_landscape_keepsActionsAndHeaderReachable() {
-        renderBoundedCanonicalNudge(variantCount = 9, maxHeight = 312.dp, topReservedHeight = 72.dp)
+        val reserved = 24.dp + CANONICAL_NUDGE_TOP_GAP
+        renderBoundedCanonicalNudge(variantCount = 9, maxHeight = 312.dp, topReservedHeight = reserved)
 
         composeTestRule.onNodeWithText("Apply to 9 variants").assertIsDisplayed()
         composeTestRule.onNodeWithText("Similar merchants found").assertIsDisplayed()
         composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("SWIGGY VARIANT 1"))
         composeTestRule.onNodeWithText("SWIGGY VARIANT 1").assertIsDisplayed()
+    }
+
+    @Test(expected = IllegalStateException::class)
+    @Config(qualifiers = "w360dp-h800dp")
+    fun canonicalNudgeSheet_unboundedParent_throwsIllegalState() {
+        val state =
+            CanonicalNudgeSheetState(
+                canonicalName = "SWIGGY",
+                variants = listOf(CanonicalVariant("SWIGGY VARIANT 1", 1, listOf(1))),
+            )
+        composeTestRule.setThemedContent {
+            Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                CanonicalNudgeSheetContent(
+                    state = state,
+                    onToggleVariant = {},
+                    onConfirm = {},
+                    onDismiss = {},
+                )
+            }
+        }
     }
 
     @Test

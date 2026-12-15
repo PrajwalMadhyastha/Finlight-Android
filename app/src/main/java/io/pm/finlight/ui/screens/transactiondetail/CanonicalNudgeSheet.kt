@@ -33,21 +33,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.pm.finlight.CanonicalNudgeSheetState
 
 internal val CANONICAL_NUDGE_TOP_GAP: Dp = 48.dp
-internal val CANONICAL_NUDGE_ADAPTIVE_GAP_MIN_HEIGHT: Dp = 480.dp
 
 internal fun canonicalNudgeContainerColor(base: Color): Color = base.copy(alpha = 1f)
-
-internal fun canonicalNudgeTopReservedHeight(
-    topInset: Dp,
-    windowHeight: Dp,
-): Dp = topInset + if (windowHeight >= CANONICAL_NUDGE_ADAPTIVE_GAP_MIN_HEIGHT) CANONICAL_NUDGE_TOP_GAP else 0.dp
 
 internal fun canonicalNudgeMaxContentHeight(
     availableHeight: Dp,
@@ -66,8 +59,6 @@ fun CanonicalNudgeSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val topInset = WindowInsets.safeDrawing.only(WindowInsetsSides.Top).asPaddingValues().calculateTopPadding()
-    val windowHeight = LocalConfiguration.current.screenHeightDp.dp
-    val topReservedHeight = canonicalNudgeTopReservedHeight(topInset = topInset, windowHeight = windowHeight)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -81,7 +72,7 @@ fun CanonicalNudgeSheet(
             onToggleVariant = onToggleVariant,
             onConfirm = onConfirm,
             onDismiss = onDismiss,
-            topReservedHeight = topReservedHeight,
+            topReservedHeight = topInset + CANONICAL_NUDGE_TOP_GAP,
         )
     }
 }
@@ -91,8 +82,9 @@ fun CanonicalNudgeSheet(
  * from other accounts whose raw merchant name is canonically equivalent to the newly
  * saved canonical name. The user can tick each variant and apply the rename in bulk.
  *
- * Precondition: requires a height-bounded parent; in an unbounded parent (`Constraints.Infinity`),
- * the `weight(1f, fill = false)` list receives zero height.
+ * Precondition: requires a height-bounded parent (`constraints.hasBoundedHeight`); unbounded
+ * parents are rejected via `check(constraints.hasBoundedHeight)` instead of silently
+ * collapsing the weighted `LazyColumn` to zero height.
  */
 @Composable
 fun CanonicalNudgeSheetContent(
@@ -106,6 +98,9 @@ fun CanonicalNudgeSheetContent(
     val selectedCount = state.selectedRawNames.size
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        check(constraints.hasBoundedHeight) {
+            "CanonicalNudgeSheetContent requires a height-bounded parent."
+        }
         Column(
             modifier =
                 Modifier

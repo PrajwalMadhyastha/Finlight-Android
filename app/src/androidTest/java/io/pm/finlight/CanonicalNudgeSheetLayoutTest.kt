@@ -1,6 +1,9 @@
 package io.pm.finlight
 
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -13,32 +16,50 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.pm.finlight.ui.screens.transactiondetail.CANONICAL_NUDGE_TOP_GAP
 import io.pm.finlight.ui.screens.transactiondetail.CanonicalNudgeSheet
 import io.pm.finlight.ui.screens.transactiondetail.CanonicalNudgeSheetContent
+import io.pm.finlight.ui.screens.transactiondetail.canonicalNudgeContainerColor
 import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlin.math.abs
 
 @RunWith(AndroidJUnit4::class)
 class CanonicalNudgeSheetLayoutTest {
     @get:Rule
-    val composeTestRule = createComposeRule()
+    val composeTestRule = createAndroidComposeRule<ComponentActivity>()
+
+    @Before
+    fun enableEdgeToEdgeForRealInsets() {
+        composeTestRule.runOnUiThread {
+            composeTestRule.activity.enableEdgeToEdge()
+        }
+    }
 
     private fun variants(n: Int): CanonicalNudgeSheetState =
         CanonicalNudgeSheetState(
@@ -74,14 +95,11 @@ class CanonicalNudgeSheetLayoutTest {
     fun realSheet_manyVariants_actionsVisibleAndTopBelowInset() {
         var topInsetDp = 0.dp
         var navBottomDp = 0.dp
-        var rootHeightDp = 0.dp
 
         composeTestRule.setContent {
-            // The inset is read in the test composition and included in the top/bottom assertions.
             topInsetDp = WindowInsets.safeDrawing.only(WindowInsetsSides.Top).asPaddingValues().calculateTopPadding()
             navBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                rootHeightDp = maxHeight
+            Box(modifier = Modifier.fillMaxSize().background(Color.Magenta)) {
                 PersonalFinanceAppTheme {
                     CanonicalNudgeSheet(
                         state = variants(12),
@@ -89,6 +107,7 @@ class CanonicalNudgeSheetLayoutTest {
                         onConfirm = {},
                         onDismiss = {},
                         containerColor = PopupSurfaceDark,
+                        modifier = Modifier.testTag("canonical_nudge_sheet"),
                     )
                 }
             }
@@ -96,6 +115,9 @@ class CanonicalNudgeSheetLayoutTest {
 
         composeTestRule.onNodeWithText("Apply to 12 variants").assertIsDisplayed()
         composeTestRule.onNodeWithText("Skip").assertIsDisplayed()
+
+        assertTrue("Expected non-zero status bar inset under edge-to-edge, got $topInsetDp", topInsetDp > 0.dp)
+        assertTrue("Expected non-zero navigation bar inset under edge-to-edge, got $navBottomDp", navBottomDp > 0.dp)
 
         val titleBounds = composeTestRule.onNodeWithText("Similar merchants found").getUnclippedBoundsInRoot()
         val expectedMinTop = topInsetDp + CANONICAL_NUDGE_TOP_GAP + 48.dp
@@ -108,10 +130,26 @@ class CanonicalNudgeSheetLayoutTest {
             titleBounds.top < expectedMinTop + 24.dp,
         )
 
+        val popupRootBounds =
+            composeTestRule
+                .onNode(isRoot() and hasAnyDescendant(hasText("Apply to 12 variants")))
+                .getUnclippedBoundsInRoot()
         val applyBounds = composeTestRule.onNodeWithText("Apply to 12 variants").getUnclippedBoundsInRoot()
         assertTrue(
-            "Expected Apply bottom (${applyBounds.bottom}) <= rootHeight ($rootHeightDp) - navBottom ($navBottomDp)",
-            applyBounds.bottom <= rootHeightDp - navBottomDp,
+            "Expected Apply bottom (${applyBounds.bottom}) <= popupHeight (${popupRootBounds.height}) - navBottom ($navBottomDp)",
+            applyBounds.bottom <= popupRootBounds.height - navBottomDp,
+        )
+
+        // Verify the rendered sheet surface blocks the bright magenta background completely (alpha == 1f).
+        val sheetBitmap = composeTestRule.onNodeWithTag("canonical_nudge_sheet").captureToImage()
+        val pixel = sheetBitmap.toPixelMap()[sheetBitmap.width / 2, sheetBitmap.height - 4]
+        val expectedColor = canonicalNudgeContainerColor(PopupSurfaceDark)
+        assertTrue(
+            "Expected opaque surface pixel $expectedColor without magenta bleed, got $pixel",
+            pixel.alpha >= 0.99f &&
+                abs(pixel.red - expectedColor.red) < 0.02f &&
+                abs(pixel.green - expectedColor.green) < 0.02f &&
+                abs(pixel.blue - expectedColor.blue) < 0.02f,
         )
 
         composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("SWIGGY VARIANT 12"))
@@ -132,7 +170,12 @@ class CanonicalNudgeSheetLayoutTest {
 
     @Test
     fun content_portraitEnvelope_fontScale2_showsFirstVariant() {
-        renderContent(n = 6, fontScale = 2.0f, maxHeight = 552.dp, topReservedHeight = 72.dp)
+        renderContent(
+            n = 6,
+            fontScale = 2.0f,
+            maxHeight = 552.dp,
+            topReservedHeight = 24.dp + CANONICAL_NUDGE_TOP_GAP,
+        )
         composeTestRule.onNodeWithText("Apply to 6 variants").assertIsDisplayed()
         composeTestRule.onNodeWithText("SWIGGY VARIANT 1").assertIsDisplayed()
     }
