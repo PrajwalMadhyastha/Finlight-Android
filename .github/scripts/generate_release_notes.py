@@ -29,8 +29,11 @@ MAX_NOTES_LENGTH = 500
 PR_LIMIT = 500
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 VERSION_TITLE = re.compile(r"^v\d+\.\d+\.\d+$")
-SKIPPED_PREFIXES = ("chore:", "test:", "ci:", "build:")
-LEADING_MARKUP = re.compile(r"^\s*(?:[-*•+]|\d+[.)]|#+)\s*")
+# Internal-only PR types, with or without a scope or breaking marker: "chore:", "chore(deps):", "ci!:".
+SKIPPED_TITLE = re.compile(r"^(?:chore|test|ci|build)(?:\([^)]*\))?!?:", re.IGNORECASE)
+# A list marker or heading only counts when whitespace follows it, so "3.5x faster" and "**Bold**" survive.
+LEADING_MARKUP = re.compile(r"^\s*(?:[-*•+]|\d+[.)]|#+)\s+")
+INLINE_MARKUP = re.compile(r"\*\*|__|`")
 
 STYLE_EXAMPLE = """Account renaming preserves SMS mapping
 Ability to un merge the merged transactions
@@ -90,7 +93,7 @@ def filter_prs(prs: Sequence[dict]) -> List[dict]:
     kept = []
     for pr in prs:
         title = (pr.get("title") or "").strip()
-        if VERSION_TITLE.match(title) or title.lower().startswith(SKIPPED_PREFIXES):
+        if VERSION_TITLE.match(title) or SKIPPED_TITLE.match(title):
             continue
         kept.append(pr)
     return kept
@@ -98,7 +101,7 @@ def filter_prs(prs: Sequence[dict]) -> List[dict]:
 
 def build_prompt(prs: Sequence[dict], version: str) -> str:
     """Prompt asking for user-facing notes in the owner's style."""
-    changes = "\n\n".join(f"Title: {pr.get('title', '')}\nDescription:\n{pr.get('body') or ''}" for pr in prs)
+    changes = "\n\n".join(f"Title: {pr.get('title') or ''}\nDescription:\n{pr.get('body') or ''}" for pr in prs)
     return (
         f"Write the Google Play release notes for version {version} of Finlight, "
         "a privacy-first personal finance app.\n"
@@ -120,8 +123,8 @@ def convert_input(text: str) -> str:
 
 
 def sanitize(text: str) -> str:
-    """Strip bullets/markdown and blank lines, trimming every line."""
-    lines = (LEADING_MARKUP.sub("", line).strip() for line in text.splitlines())
+    """Strip list markers, headings, bold/code markup and blank lines, trimming every line."""
+    lines = (INLINE_MARKUP.sub("", LEADING_MARKUP.sub("", line)).strip() for line in text.splitlines())
     return "\n".join(line for line in lines if line)
 
 

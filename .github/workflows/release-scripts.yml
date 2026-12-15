@@ -1,0 +1,32 @@
+name: Release Scripts Tests
+
+# Runs the release-notes generator's tests whenever the release tooling changes.
+on:
+  pull_request:
+    paths:
+      - '.github/scripts/**'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/release-scripts.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    name: Release scripts (pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install test dependencies
+        run: pip install -r .github/scripts/requirements-release-dev.txt
+
+      - name: Run tests
+        run: python -m pytest -q .github/scripts/

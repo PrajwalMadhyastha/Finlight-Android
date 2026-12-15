@@ -61,12 +61,37 @@ def test_filter_drops_version_and_internal_prefixes():
     assert [p["title"] for p in notes_module.filter_prs(prs)] == ["feat: merge transactions", "fix: totals"]
 
 
+def test_filter_drops_scoped_and_breaking_internal_prefixes():
+    prs = [pr("chore(deps): bump agp"), pr("ci(release): cache"), pr("CI!: drop node 18"), pr("build(gradle): lock"), pr("fix(r8): keep rules"), pr("chores are now tracked")]
+    assert [p["title"] for p in notes_module.filter_prs(prs)] == ["fix(r8): keep rules", "chores are now tracked"]
+
+
+def test_filter_and_prompt_tolerate_missing_title_and_body():
+    kept = notes_module.filter_prs([{"number": 7, "title": None, "body": None}])
+    assert len(kept) == 1
+    prompt = notes_module.build_prompt(kept, "1.1.30")
+    assert "Title: \nDescription:\n" in prompt
+    assert "None" not in prompt
+
+
 def test_search_uses_both_full_utc_bounds():
     runner = FakeRunner([])
     notes_module.fetch_prs(LOWER, UPPER, runner)
     command = runner.commands[0]
     assert command[command.index("--search") + 1] == f"merged:{LOWER}..{UPPER}"
     assert command[command.index("--limit") + 1] == "500"
+    assert command[command.index("--base") + 1] == "develop"
+    assert command[command.index("--state") + 1] == "merged"
+
+
+def test_run_returns_stdout_on_success():
+    assert notes_module.run([sys.executable, "-c", "print('  ok  ')"]) == "ok"
+
+
+def test_run_raises_with_stderr_on_failure():
+    failing = [sys.executable, "-c", "import sys; sys.stderr.write('bad ref'); sys.exit(3)"]
+    with pytest.raises(NotesError, match="bad ref"):
+        notes_module.run(failing)
 
 
 def test_commit_time_normalises_offsets_to_utc():
@@ -79,8 +104,22 @@ def test_fetch_fails_when_result_hits_the_limit():
 
 
 def test_sanitize_strips_bullets_markdown_and_blank_lines():
-    raw = "- Faster import\n\n* Fixed totals\n1. Better rules\n## Heading line\n   plain   \n"
-    assert notes_module.sanitize(raw) == "Faster import\nFixed totals\nBetter rules\nHeading line\nplain"
+    raw = "- Faster import\n\n* Fixed totals\n1. Better rules\n2) Smarter tags\n## Heading line\n   plain   \n"
+    assert notes_module.sanitize(raw) == "Faster import\nFixed totals\nBetter rules\nSmarter tags\nHeading line\nplain"
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("3.5x faster SMS import", "3.5x faster SMS import"),
+        ("-5% fewer duplicate alerts", "-5% fewer duplicate alerts"),
+        ("**Bold** budgets", "Bold budgets"),
+        ("- **Merge** transactions", "Merge transactions"),
+        ("Use `__Tags__` anywhere", "Use Tags anywhere"),
+    ],
+)
+def test_sanitize_keeps_numbers_and_strips_inline_markup(raw, expected):
+    assert notes_module.sanitize(raw) == expected
 
 
 def test_validate_rejects_empty_and_too_long():
