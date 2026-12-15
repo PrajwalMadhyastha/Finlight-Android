@@ -2,8 +2,6 @@ package io.pm.finlight.ui.screens.transactiondetail
 
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import io.pm.finlight.ui.theme.PopupSurfaceDark
-import io.pm.finlight.ui.theme.PopupSurfaceLight
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -26,16 +24,5 @@ class CanonicalNudgeSheetHelpersTest {
     @Test
     fun canonicalNudgeMaxContentHeight_infiniteAvailableArithmeticRemainsInfinity() {
         assertEquals(Dp.Infinity, canonicalNudgeMaxContentHeight(Dp.Infinity, 24.dp + CANONICAL_NUDGE_TOP_GAP))
-    }
-
-    @Test
-    fun canonicalNudgeContainerColor_isFullyOpaque() {
-        listOf(PopupSurfaceDark, PopupSurfaceLight).forEach { base ->
-            val opaque = canonicalNudgeContainerColor(base)
-            assertEquals(1f, opaque.alpha, 0.0001f)
-            assertEquals(base.red, opaque.red, 0.0001f)
-            assertEquals(base.green, opaque.green, 0.0001f)
-            assertEquals(base.blue, opaque.blue, 0.0001f)
-        }
     }
 }

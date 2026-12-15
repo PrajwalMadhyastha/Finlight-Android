@@ -40,8 +40,6 @@ import io.pm.finlight.CanonicalNudgeSheetState
 
 internal val CANONICAL_NUDGE_TOP_GAP: Dp = 48.dp
 
-internal fun canonicalNudgeContainerColor(base: Color): Color = base.copy(alpha = 1f)
-
 internal fun canonicalNudgeMaxContentHeight(
     availableHeight: Dp,
     topReservedHeight: Dp,
@@ -63,7 +61,7 @@ fun CanonicalNudgeSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         windowInsets = WindowInsets(0),
-        containerColor = canonicalNudgeContainerColor(containerColor),
+        containerColor = containerColor,
         dragHandle = { BottomSheetDefaults.DragHandle(color = MaterialTheme.colorScheme.onSurfaceVariant) },
         modifier = modifier,
     ) {
