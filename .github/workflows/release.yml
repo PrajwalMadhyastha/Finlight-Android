@@ -1,0 +1,314 @@
+name: Release
+
+# Builds, signs and publishes a Finlight release to the Play internal track.
+#
+#   push to main            → real release: prepare → build → (owner approval) → publish
+#   workflow_dispatch        → same, on main only; dry_run=true stops after build,
+#                              release_notes overrides the drafted notes (a literal \n is a line break)
+#
+# Version: MAJOR.MINOR from version.properties + next patch after the highest vMAJOR.MINOR.N tag
+# (computed by `./gradlew :app:printVersionName`). A commit that already carries a v* tag is a no-op.
+#
+# Jobs:
+#   prepare  (no environment)      version, previous tag, release notes (Gemini or the override)
+#   build    (env release-build)   signed AAB with the upload key; main-only environment
+#   publish  (env play-release)    waits for the owner's approval, uploads to Play, then tags
+#
+# Retrying:
+#   * A run that failed before the Play upload succeeded: "Re-run failed jobs" is the right fix
+#     (e.g. a 403 while the service account's Play permission propagates).
+#   * The upload succeeded but tagging failed: "Re-run failed jobs" can never succeed, because Play
+#     rejects the reused versionCode. Finish by hand with the command this run prints to its summary.
+#   * A new run rebuilds with a new versionCode (yyMMddHH UTC); within the same UTC hour Play
+#     rejects the duplicate versionCode, so wait for the next hour.
+#   * Rejecting the approval publishes nothing; re-run via workflow_dispatch, optionally with release_notes.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and draft notes only: no approval, upload, tag or release"
+        type: boolean
+        default: false
+      release_notes:
+        description: "Use these notes instead of drafting them (write \\n for a new line, max 500 characters)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# Real releases share one queue so two can't compute the same tag; dry and non-main runs get their own
+# group so they can never cancel a queued real release.
+concurrency:
+  group: ${{ (github.ref == 'refs/heads/main' && !inputs.dry_run) && 'release' || format('release-dry-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare version and release notes
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      should_publish: ${{ steps.check.outputs.should_publish }}
+      version_name: ${{ steps.check.outputs.version_name }}
+      tag: ${{ steps.check.outputs.tag }}
+      release_name: ${{ steps.check.outputs.release_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Check release state and compute version
+        id: check
+        run: |
+          set -euo pipefail
+          released_tag="$(git tag --points-at "$GITHUB_SHA" --list 'v*' | head -n 1)"
+          if [ -n "$released_tag" ]; then
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            echo "Already released as $released_tag; nothing to do."
+            echo "Already released as \`$released_tag\`; nothing to do." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          chmod +x gradlew
+          version_name="$(./gradlew -q :app:printVersionName --no-daemon | tail -n 1)"
+          if ! [[ "$version_name" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::printVersionName returned '$version_name', expected X.Y.Z"
+            exit 1
+          fi
+          prev_tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*' "$GITHUB_SHA" 2>/dev/null || true)"
+          if [ -z "$prev_tag" ]; then
+            echo "::error::no previous release tag found to draft release notes from"
+            exit 1
+          fi
+          {
+            echo "should_publish=true"
+            echo "version_name=$version_name"
+            echo "tag=v$version_name"
+            echo "release_name=$version_name-initial-test"
+            echo "prev_tag=$prev_tag"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python
+        if: steps.check.outputs.should_publish == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install release-notes dependencies
+        if: steps.check.outputs.should_publish == 'true'
+        run: pip install -r .github/scripts/requirements-release.txt
+
+      - name: Use the supplied release notes
+        if: steps.check.outputs.should_publish == 'true' && inputs.release_notes != ''
+        env:
+          RELEASE_NOTES_INPUT: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          mkdir -p whatsnew
+          printf '%s' "$RELEASE_NOTES_INPUT" > whatsnew/whatsnew-en-US
+          python .github/scripts/generate_release_notes.py --validate-only whatsnew/whatsnew-en-US
+
+      - name: Draft release notes
+        if: steps.check.outputs.should_publish == 'true' && inputs.release_notes == ''
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          PREV_TAG: ${{ steps.check.outputs.prev_tag }}
+          VERSION_NAME: ${{ steps.check.outputs.version_name }}
+        run: |
+          python .github/scripts/generate_release_notes.py \
+            --since-tag "$PREV_TAG" --until-sha "$GITHUB_SHA" \
+            --version "$VERSION_NAME" --out whatsnew/whatsnew-en-US
+
+      - name: Upload release notes
+        if: steps.check.outputs.should_publish == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: whatsnew/whatsnew-en-US
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Show release for review
+        if: steps.check.outputs.should_publish == 'true'
+        env:
+          VERSION_NAME: ${{ steps.check.outputs.version_name }}
+          RELEASE_NAME: ${{ steps.check.outputs.release_name }}
+          PREV_TAG: ${{ steps.check.outputs.prev_tag }}
+        run: |
+          {
+            echo "## Release $VERSION_NAME"
+            echo ""
+            echo "- Play release name: \`$RELEASE_NAME\`"
+            echo "- Changes since: \`$PREV_TAG\`"
+            echo ""
+            echo "### Release notes (en-US)"
+            echo ""
+            echo '```'
+            cat whatsnew/whatsnew-en-US
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build signed bundle
+    needs: prepare
+    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    environment: release-build
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Check signing secrets
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          missing=0
+          for name in RELEASE_KEYSTORE_BASE64 RELEASE_KEYSTORE_PASSWORD RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Secret $name is missing from the release-build environment"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Decode upload keystore
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload.jks"
+
+      - name: Build release bundle
+        env:
+          FINLIGHT_KEYSTORE_PATH: ${{ runner.temp }}/upload.jks
+          FINLIGHT_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          FINLIGHT_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          FINLIGHT_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          EXPECTED_VERSION: ${{ needs.prepare.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          actual_version="$(./gradlew -q :app:printVersionName --no-daemon | tail -n 1)"
+          if [ "$actual_version" != "$EXPECTED_VERSION" ]; then
+            echo "::error::Version changed between jobs: prepare computed $EXPECTED_VERSION, build computes $actual_version"
+            exit 1
+          fi
+          ./gradlew :app:bundleRelease --no-daemon
+          test -f app/build/outputs/bundle/release/app-release.aab
+
+      - name: Download release notes
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: notes
+
+      - name: Stage release bundle
+        run: |
+          set -euo pipefail
+          mkdir -p release-bundle/whatsnew
+          cp app/build/outputs/bundle/release/app-release.aab release-bundle/app-release.aab
+          cp notes/whatsnew-en-US release-bundle/whatsnew/whatsnew-en-US
+
+      - name: Upload release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: release-bundle/
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Remove upload keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/upload.jks"
+
+  publish:
+    name: Publish to Play internal track
+    needs: [prepare, build]
+    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.should_publish == 'true' && !inputs.dry_run
+    runs-on: ubuntu-latest
+    environment: play-release
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_NAME: ${{ needs.prepare.outputs.release_name }}
+      VERSION_NAME: ${{ needs.prepare.outputs.version_name }}
+    steps:
+      - name: Download release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: release-bundle
+          path: release-bundle
+
+      - name: Check Play credentials
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if [ -z "$PLAY_SERVICE_ACCOUNT_JSON" ]; then
+            echo "::error::Secret PLAY_SERVICE_ACCOUNT_JSON is missing from the play-release environment"
+            exit 1
+          fi
+
+      - name: Upload to Play internal track
+        id: upload
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: io.pm.finlight
+          releaseFiles: release-bundle/app-release.aab
+          releaseName: ${{ env.RELEASE_NAME }}
+          track: internal
+          status: completed
+          whatsNewDirectory: release-bundle/whatsnew
+
+      - name: Tag and create GitHub Release
+        run: |
+          gh release create "$TAG" release-bundle/app-release.aab \
+            --target "$GITHUB_SHA" --title "$TAG" \
+            --notes-file release-bundle/whatsnew/whatsnew-en-US
+
+      - name: Print manual recovery
+        if: failure() && steps.upload.outcome == 'success'
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          {
+            echo "## Uploaded to Play, but tagging failed"
+            echo ""
+            echo "Don't use \"Re-run failed jobs\": Play rejects the reused versionCode. Finish the release by hand:"
+            echo ""
+            echo '```bash'
+            echo "gh run download $RUN_ID -n release-bundle -D release-bundle"
+            echo "gh release create \"$TAG\" release-bundle/app-release.aab --target $GITHUB_SHA --title \"$TAG\" --notes-file release-bundle/whatsnew/whatsnew-en-US"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
