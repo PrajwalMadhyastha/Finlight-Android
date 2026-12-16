@@ -92,7 +92,13 @@
 
 # --- Google AI Edge LiteRT / TensorFlow Lite ---
 -keep class com.google.ai.edge.litert.** { *; }
--keep class org.tensorflow.lite.** { *; }
+# Keep the LiteRT interpreter runtime (JNI-bound and reflectively loaded classes
+# such as NativeInterpreterWrapper, TensorImpl, InterpreterFactoryImpl) but not the
+# Java-only TFLite Support library (org.tensorflow.lite.support.**). The app never
+# uses it, and it references compile-only AutoValue annotations that are absent at
+# runtime, so force-keeping it makes R8 fail with "Missing class
+# com.google.auto.value.AutoValue" (#487).
+-keep class !org.tensorflow.lite.support.**, org.tensorflow.lite.** { *; }
 
 # --- Release Log Stripping ---
 -assumenosideeffects class android.util.Log {
