@@ -44,12 +44,12 @@ import androidx.navigation.NavController
 import io.pm.finlight.*
 import io.pm.finlight.FinancialSummary
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.components.TransactionItem
 import io.pm.finlight.ui.viewmodel.SearchViewModel
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.utils.FormatUtils
-import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.roundToLong
@@ -76,12 +76,6 @@ fun SearchScreen(
 
     val focusRequester = remember { FocusRequester() }
     val dateFormatter = FormatUtils.getFormatter("dd/MM/yyyy", Locale.getDefault())
-
-    val currencyFormat =
-        remember {
-            NumberFormat.getCurrencyInstance(Locale("en", "IN"))
-                .apply { maximumFractionDigits = 0 }
-        }
 
     LaunchedEffect(searchUiState.selectedCategory, expandFilters) {
         if (searchUiState.selectedCategory != null && expandFilters && !filtersAlreadyExpanded) {
@@ -262,11 +256,12 @@ fun SearchScreen(
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Text(
-                                text = currencyFormat.format(safeToSpend),
+                            PrivacyAwareText(
+                                amount = safeToSpend,
                                 style = MaterialTheme.typography.headlineMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
+                                maximumFractionDigits = 0,
                             )
                         }
                     }
@@ -479,12 +474,6 @@ fun DateTextField(
 
 @Composable
 private fun DaySummaryCard(summary: FinancialSummary) {
-    val currencyFormat =
-        remember {
-            NumberFormat.getCurrencyInstance(Locale("en", "IN"))
-                .apply { maximumFractionDigits = 0 }
-        }
-
     val incomeColor = MaterialTheme.colorScheme.primary
     val expenseColor = MaterialTheme.colorScheme.error
 
@@ -503,11 +492,12 @@ private fun DaySummaryCard(summary: FinancialSummary) {
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text(
-                    text = currencyFormat.format(summary.totalIncome.roundToLong()),
+                PrivacyAwareText(
+                    amount = summary.totalIncome.roundToLong(),
                     style = MaterialTheme.typography.headlineLarge,
                     fontWeight = FontWeight.Bold,
                     color = incomeColor,
+                    maximumFractionDigits = 0,
                 )
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -516,11 +506,12 @@ private fun DaySummaryCard(summary: FinancialSummary) {
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text(
-                    text = currencyFormat.format(summary.totalExpenses.roundToLong()),
+                PrivacyAwareText(
+                    amount = summary.totalExpenses.roundToLong(),
                     style = MaterialTheme.typography.headlineLarge,
                     fontWeight = FontWeight.Bold,
                     color = expenseColor,
+                    maximumFractionDigits = 0,
                 )
             }
         }
@@ -534,8 +525,6 @@ private fun DrilldownHeader(
     totalAmount: Double,
     count: Int,
 ) {
-    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale("en", "IN")) }
-
     GlassPanel {
         Column(
             modifier =
@@ -571,11 +560,12 @@ private fun DrilldownHeader(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Text(
-                        currencyFormat.format(totalAmount),
+                    PrivacyAwareText(
+                        amount = totalAmount,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
+                        maximumFractionDigits = 2,
                     )
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {

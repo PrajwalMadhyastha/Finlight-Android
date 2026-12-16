@@ -33,9 +33,9 @@ import androidx.navigation.NavController
 import io.pm.finlight.data.db.dao.TripWithStats
 import io.pm.finlight.di.FinlightViewModelFactory
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.viewmodel.HistoricTripsViewModel
 import io.pm.finlight.utils.FormatUtils
-import java.text.NumberFormat
 import java.util.*
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -122,7 +122,6 @@ private fun HistoricTripItem(
     onEditClick: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
-    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale("en", "IN")) }
     val dateFormat = remember { FormatUtils.getFormatter("dd MMM, yyyy", Locale.getDefault()) }
 
     GlassPanel(modifier = modifier.clickable(onClick = onClick)) {
@@ -158,11 +157,12 @@ private fun HistoricTripItem(
             ) {
                 Column {
                     Text("Total Spend", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        currencyFormat.format(trip.totalSpend),
+                    PrivacyAwareText(
+                        amount = trip.totalSpend,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
+                        maximumFractionDigits = 2,
                     )
                 }
                 Column(horizontalAlignment = Alignment.End) {
