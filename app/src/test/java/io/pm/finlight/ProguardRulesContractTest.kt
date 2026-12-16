@@ -153,8 +153,12 @@ class ProguardRulesContractTest {
             content.contains("-keep class com.google.ai.edge.litert.** { *; }"),
         )
         assertTrue(
-            "Must preserve TensorFlow Lite classes",
-            content.contains("-keep class org.tensorflow.lite.** { *; }"),
+            "Must preserve TensorFlow Lite runtime classes while excluding unused support library",
+            content.contains("-keep class !org.tensorflow.lite.support.**, org.tensorflow.lite.** { *; }"),
+        )
+        assertTrue(
+            "Blanket org.tensorflow.lite.** keep rule must be absent to avoid retaining unused AutoValue-annotated support classes",
+            proguardRulesFile.readLines().none { it.trim() == "-keep class org.tensorflow.lite.** { *; }" },
         )
     }
 
