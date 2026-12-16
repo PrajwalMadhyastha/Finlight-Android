@@ -24,6 +24,9 @@ jobs:
       # 1. Checkout repository
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # Full history and tags: versionName is computed from release tags
+          fetch-depth: 0
 
       # 2. Set up Java 17
       - name: Set up JDK 17

@@ -41,6 +41,13 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
 
+// A signing value comes from local.properties first, then from the environment
+// (CI supplies FINLIGHT_KEYSTORE_PATH and friends from the release-build environment).
+fun signingValue(
+    propertyKey: String,
+    envName: String,
+): String? = (keystoreProperties[propertyKey] as String?) ?: System.getenv(envName)
+
 // Read version properties
 val versionPropertiesFile = rootProject.file("version.properties")
 val versionProperties = Properties()
@@ -49,6 +56,54 @@ if (versionPropertiesFile.exists()) {
 } else {
     throw GradleException("Could not find version.properties!")
 }
+
+// Runs git in the repository root and returns its trimmed stdout.
+// Fails the build when git is missing or exits non-zero, so a wrong version is never built silently.
+fun gitOutput(vararg args: String): String {
+    val execution =
+        providers.exec {
+            workingDir = rootDir
+            commandLine("git", *args)
+            isIgnoreExitValue = true
+        }
+    val exitValue =
+        try {
+            execution.result.get().exitValue
+        } catch (e: Exception) {
+            throw GradleException("git is unavailable, so versionName can't be computed from release tags: ${e.message}")
+        }
+    if (exitValue != 0) {
+        throw GradleException(
+            "git ${args.joinToString(" ")} failed (exit $exitValue): ${execution.standardError.asText.get().trim()}",
+        )
+    }
+    return execution.standardOutput.asText.get().trim()
+}
+
+// versionName = MAJOR.MINOR from version.properties + a patch number derived from release tags vMAJOR.MINOR.PATCH:
+// the highest patch tagged on HEAD if any, otherwise one above the highest matching tag (0 when none exist).
+// Only tags matching ^vM.m.(\d+)$ count, and patches compare as integers.
+fun computeVersionName(): String {
+    val major =
+        versionProperties["VERSION_MAJOR"]?.toString()?.toIntOrNull()
+            ?: throw GradleException("version.properties: VERSION_MAJOR must be an integer")
+    val minor =
+        versionProperties["VERSION_MINOR"]?.toString()?.toIntOrNull()
+            ?: throw GradleException("version.properties: VERSION_MINOR must be an integer")
+    if (gitOutput("rev-parse", "--is-shallow-repository") == "true") {
+        throw GradleException("shallow clone: fetch tags (fetch-depth: 0) to compute versionName")
+    }
+    val tagPattern = Regex("""^v$major\.$minor\.(\d+)$""")
+
+    fun patchesIn(tagList: String): List<Int> =
+        tagList.lines().mapNotNull { tagPattern.matchEntire(it.trim())?.groupValues?.get(1)?.toIntOrNull() }
+
+    val headPatch = patchesIn(gitOutput("tag", "--points-at", "HEAD", "--list", "v$major.$minor.*")).maxOrNull()
+    val patch = headPatch ?: ((patchesIn(gitOutput("tag", "--list", "v$major.$minor.*")).maxOrNull() ?: -1) + 1)
+    return "$major.$minor.$patch"
+}
+
+val computedVersionName = computeVersionName()
 
 // Function to generate versionCode from date
 fun generateVersionCode(): Int {
@@ -129,6 +184,12 @@ tasks.matching { it.name == "sonarResolver" }.configureEach {
     dependsOn(tasks.matching { it.name.startsWith("ksp") })
 }
 
+// Prints only the computed versionName; the release workflow reads it with `./gradlew -q :app:printVersionName`.
+tasks.register("printVersionName") {
+    val versionNameToPrint = computedVersionName
+    doLast { println(versionNameToPrint) }
+}
+
 // --- Kover configuration: Exclude files that will be tested with instrumented tests ---
 kover {
     reports {
@@ -187,10 +248,10 @@ android {
 
     signingConfigs {
         create("release") {
-            keyAlias = keystoreProperties["key.alias"] as String?
-            keyPassword = keystoreProperties["key.password"] as String?
-            storeFile = keystoreProperties["keystore.path"]?.let { rootProject.file(it) }
-            storePassword = keystoreProperties["keystore.password"] as String?
+            keyAlias = signingValue("key.alias", "FINLIGHT_KEY_ALIAS")
+            keyPassword = signingValue("key.password", "FINLIGHT_KEY_PASSWORD")
+            storeFile = signingValue("keystore.path", "FINLIGHT_KEYSTORE_PATH")?.let { rootProject.file(it) }
+            storePassword = signingValue("keystore.password", "FINLIGHT_KEYSTORE_PASSWORD")
         }
     }
 
@@ -199,7 +260,7 @@ android {
         minSdk = 24
         targetSdk = 36
         versionCode = generateVersionCode()
-        versionName = "${versionProperties["VERSION_MAJOR"]}.${versionProperties["VERSION_MINOR"]}.${versionProperties["VERSION_PATCH"]}"
+        versionName = computedVersionName
         testInstrumentationRunner = "io.pm.finlight.FinlightTestRunner"
         vectorDrawables {
             useSupportLibrary = true
