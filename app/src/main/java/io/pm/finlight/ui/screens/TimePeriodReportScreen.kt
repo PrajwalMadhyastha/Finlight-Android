@@ -37,10 +37,10 @@ import io.pm.finlight.ui.components.ConsistencyCalendar
 import io.pm.finlight.ui.components.GlassPanel
 import io.pm.finlight.ui.components.ModernTrendChart
 import io.pm.finlight.ui.components.MonthlyConsistencyCalendarCard
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.components.ReportPeriodSelector
 import io.pm.finlight.ui.components.SpendingSummaryCard
 import io.pm.finlight.ui.components.TransactionItem
-import java.text.NumberFormat
 import java.util.*
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -294,11 +294,6 @@ private fun YearlyOutlierManagementCard(
     onToggleExpense: (String) -> Unit,
 ) {
     var isExpanded by remember { mutableStateOf(false) }
-    val currencyFormat =
-        remember {
-            NumberFormat.getCurrencyInstance(Locale("en", "IN"))
-                .apply { maximumFractionDigits = 0 }
-        }
 
     GlassPanel {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -373,11 +368,12 @@ private fun YearlyOutlierManagementCard(
                                 modifier = Modifier.weight(1f).clickable { onToggleIncome(breakdown.monthKey) },
                                 horizontalAlignment = Alignment.End,
                             ) {
-                                Text(
-                                    currencyFormat.format(breakdown.income),
+                                PrivacyAwareText(
+                                    amount = breakdown.income,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (breakdown.isIncomeExcluded) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary,
                                     fontWeight = if (breakdown.isIncomeExcluded) FontWeight.Normal else FontWeight.Bold,
+                                    maximumFractionDigits = 0,
                                 )
                                 Icon(
                                     imageVector = if (breakdown.isIncomeExcluded) Icons.Default.CheckBoxOutlineBlank else Icons.Default.CheckCircle,
@@ -392,11 +388,12 @@ private fun YearlyOutlierManagementCard(
                                 modifier = Modifier.weight(1f).clickable { onToggleExpense(breakdown.monthKey) },
                                 horizontalAlignment = Alignment.End,
                             ) {
-                                Text(
-                                    currencyFormat.format(breakdown.expenses),
+                                PrivacyAwareText(
+                                    amount = breakdown.expenses,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (breakdown.isExpenseExcluded) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.error,
                                     fontWeight = if (breakdown.isExpenseExcluded) FontWeight.Normal else FontWeight.Bold,
+                                    maximumFractionDigits = 0,
                                 )
                                 Icon(
                                     imageVector = if (breakdown.isExpenseExcluded) Icons.Default.CheckBoxOutlineBlank else Icons.Default.CheckCircle,

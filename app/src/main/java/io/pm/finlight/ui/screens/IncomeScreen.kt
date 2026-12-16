@@ -39,10 +39,10 @@ import io.pm.finlight.ui.components.GlassPanel
 import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.components.TransactionList
 import io.pm.finlight.ui.components.pagerTabIndicatorOffset
+import io.pm.finlight.ui.theme.LocalPrivacyMode
 import io.pm.finlight.ui.viewmodel.IncomeViewModel
 import io.pm.finlight.utils.FormatUtils
 import kotlinx.coroutines.launch
-import java.text.NumberFormat
 import java.util.*
 import kotlin.math.roundToLong
 
@@ -158,12 +158,7 @@ fun IncomeHeader(
     val monthFormat = FormatUtils.getFormatter("LLL", Locale.getDefault())
     val monthYearFormat = FormatUtils.getFormatter("LLLL yyyy", Locale.getDefault())
     var showMonthScroller by remember { mutableStateOf(false) }
-
-    val currencyFormat =
-        remember {
-            NumberFormat.getCurrencyInstance(Locale("en", "IN"))
-                .apply { maximumFractionDigits = 0 }
-        }
+    val effectivePrivacyMode = isPrivacyModeEnabled || LocalPrivacyMode.current
 
     val selectedTabIndex =
         monthlySummaries.indexOfFirst {
@@ -229,10 +224,12 @@ fun IncomeHeader(
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
-                                Text(
-                                    text = currencyFormat.format(summaryItem.totalSpent.roundToLong()),
+                                PrivacyAwareText(
+                                    amount = summaryItem.totalSpent.roundToLong(),
+                                    isPrivacyMode = effectivePrivacyMode,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maximumFractionDigits = 0,
                                 )
                             }
                         },
@@ -257,7 +254,7 @@ fun IncomeHeader(
                 // --- MODIFIED: Use PrivacyAwareText ---
                 PrivacyAwareText(
                     amount = totalIncome,
-                    isPrivacyMode = isPrivacyModeEnabled,
+                    isPrivacyMode = effectivePrivacyMode,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary,

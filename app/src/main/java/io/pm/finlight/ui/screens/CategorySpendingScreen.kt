@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.pm.finlight.CategorySpending
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.utils.CategoryIconHelper
 import kotlin.math.atan2
 import kotlin.math.min
@@ -239,11 +240,12 @@ fun CategorySpendingCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Text(
-                "₹${"%,.2f".format(categorySpending.totalAmount)}",
+            PrivacyAwareText(
+                amount = categorySpending.totalAmount,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
+                maximumFractionDigits = 2,
             )
         }
     }
