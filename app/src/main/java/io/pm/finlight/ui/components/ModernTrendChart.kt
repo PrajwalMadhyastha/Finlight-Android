@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.github.mikephil.charting.data.BarData
 import com.github.mikephil.charting.data.BarDataSet
+import io.pm.finlight.ui.theme.LocalPrivacyMode
 import kotlinx.coroutines.launch
 
 data class TrendMonthData(
@@ -95,6 +96,8 @@ fun ModernTrendChart(
         }
     }
 
+    val isPrivacyMode = LocalPrivacyMode.current
+
     Column(
         modifier =
             Modifier
@@ -128,6 +131,7 @@ fun ModernTrendChart(
             // Y-axis
             YAxis(
                 steps = yAxisSteps,
+                isPrivacyMode = isPrivacyMode,
                 modifier =
                     Modifier
                         .width(50.dp)
@@ -267,6 +271,7 @@ private fun MonthBarGroup(
 @Composable
 private fun YAxis(
     steps: List<Float>,
+    isPrivacyMode: Boolean,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -275,7 +280,7 @@ private fun YAxis(
     ) {
         steps.reversed().forEach { value ->
             Text(
-                text = formatValue(value),
+                text = if (isPrivacyMode) MASKED_NUMBER_TEXT else formatValue(value),
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.End,
