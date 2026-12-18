@@ -1,5 +1,6 @@
 package io.pm.finlight.data.db
 
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -36,6 +37,16 @@ class DatabaseVersionSyncTest {
             2. Or if this is a fresh install without migration, verify 'AppDatabaseMigrationTest.kt' is up to date.
             """.trimIndent(),
             maxMigrationTestVersion >= dbVersion,
+        )
+    }
+
+    @Test
+    fun ensureAppDatabaseDoesNotUseFallbackToDestructiveMigration() {
+        val file = findFile("src/main/java/io/pm/finlight/data/db/AppDatabase.kt")
+        val content = file.readText()
+        assertFalse(
+            "AppDatabase must NOT configure fallbackToDestructiveMigration() because it silently wipes user financial data on schema mismatch.",
+            content.contains("fallbackToDestructiveMigration"),
         )
     }
 

@@ -1,7 +1,6 @@
 package io.pm.finlight.domain.usecase
 
 import android.content.Context
-import android.util.Log
 import io.pm.finlight.IAccountRepository
 import io.pm.finlight.IMerchantMappingRepository
 import io.pm.finlight.ITransactionRepository
@@ -15,6 +14,7 @@ import io.pm.finlight.data.db.AppDatabase
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.utils.DefaultDispatcherProvider
 import io.pm.finlight.utils.DispatcherProvider
+import io.pm.finlight.utils.SecureLog
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
@@ -79,7 +79,7 @@ class AutoSaveSmsTransactionUseCase(
         return withContext(dispatcherProvider.io) {
             try {
                 if (potentialTxn.amount <= 0.0 || potentialTxn.amount.isNaN() || potentialTxn.amount.isInfinite()) {
-                    Log.e(TAG, "Invalid transaction amount: ${potentialTxn.amount}. Auto-save dropped.")
+                    SecureLog.e(TAG, "Invalid transaction amount. Auto-save dropped.")
                     return@withContext false
                 }
 
@@ -94,7 +94,7 @@ class AutoSaveSmsTransactionUseCase(
                     try {
                         accountRepository.findOrCreateByName(accountName, accountType)
                     } catch (e: Exception) {
-                        Log.e(TAG, "Auto-save failed: Could not find or create account '$accountName'", e)
+                        SecureLog.e(TAG, "Auto-save failed: Could not find or create account (accountHash=${accountName.hashCode()})", e)
                         return@withContext false
                     }
 
@@ -112,7 +112,7 @@ class AutoSaveSmsTransactionUseCase(
                                     it.smsSender.equals(potentialTxn.smsSender, ignoreCase = true)
                                 }?.merchantName?.trim()
                             } catch (e: Exception) {
-                                Log.w(TAG, "Failed to resolve merchant mapping for ${potentialTxn.smsSender}", e)
+                                SecureLog.w(TAG, "Failed to resolve merchant mapping (senderHash=${potentialTxn.smsSender.hashCode()})", e)
                                 null
                             }
                         senderMapping?.takeIf { it.isNotBlank() } ?: rawMerchant?.takeIf { it.isNotBlank() } ?: "Unknown Merchant"
@@ -153,12 +153,12 @@ class AutoSaveSmsTransactionUseCase(
 
                 val newId = transactionRepository.insertTransactionWithTags(transactionToSave, finalTags)
                 if (newId <= 0L) {
-                    Log.d(TAG, "Auto-save ignored or failed due to conflict (newId: $newId).")
+                    SecureLog.d(TAG, "Auto-save ignored or failed due to conflict (newId: $newId).")
                     return@withContext false
                 }
                 true
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to auto-save SMS transaction", e)
+                SecureLog.e(TAG, "Failed to auto-save SMS transaction", e)
                 false
             }
         }
@@ -169,14 +169,14 @@ class AutoSaveSmsTransactionUseCase(
 
         // 1. Check existing transaction by current hash
         if (transactionRepository.existsBySmsHash(hash)) {
-            Log.d(TAG, "Transaction with sourceSmsHash '$hash' already exists. Skipping auto-save.")
+            SecureLog.d(TAG, "Transaction with matching sourceSmsHash already exists. Skipping auto-save.")
             return true
         }
 
         // 2. Check existing transaction by legacy hash
         val legacyHash = SmsParser.computeLegacySmsHash(potentialTxn.smsSender, potentialTxn.originalMessage)
         if (legacyHash.isNotBlank() && transactionRepository.existsBySmsHash(legacyHash)) {
-            Log.d(TAG, "Transaction with legacy sourceSmsHash '$legacyHash' already exists. Upgrading to '$hash' and skipping auto-save.")
+            SecureLog.d(TAG, "Transaction with legacy sourceSmsHash already exists. Upgrading hash and skipping auto-save.")
             transactionRepository.updateSmsHashByLegacy(oldHash = legacyHash, newHash = hash)
             return true
         }
@@ -185,7 +185,7 @@ class AutoSaveSmsTransactionUseCase(
         val isCurrentDeleted = transactionRepository.existsDeletedSmsHash(hash)
         val isLegacyDeleted = legacyHash.isNotBlank() && transactionRepository.existsDeletedSmsHash(legacyHash)
         if (isCurrentDeleted || isLegacyDeleted) {
-            Log.d(TAG, "Transaction with sourceSmsHash was deleted by user. Skipping auto-save.")
+            SecureLog.d(TAG, "Transaction with sourceSmsHash was deleted by user. Skipping auto-save.")
             if (isLegacyDeleted) {
                 transactionRepository.insertDeletedSmsHash(hash)
             }

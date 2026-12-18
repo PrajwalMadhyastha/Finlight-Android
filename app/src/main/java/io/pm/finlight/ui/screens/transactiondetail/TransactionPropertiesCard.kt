@@ -67,6 +67,8 @@ import io.pm.finlight.TransactionType
 import io.pm.finlight.TransactionViewModel
 import io.pm.finlight.ui.components.GlassPanel
 import io.pm.finlight.ui.components.TransactionTypeToggle
+import io.pm.finlight.ui.components.maskSmsBodyForPrivacy
+import io.pm.finlight.ui.theme.LocalPrivacyMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.io.File
@@ -388,7 +390,7 @@ fun OriginalSmsCard(
             }
             Spacer(Modifier.height(12.dp))
             Text(
-                text = originalSms,
+                text = maskSmsBodyForPrivacy(originalSms, LocalPrivacyMode.current),
                 style = MaterialTheme.typography.bodyMedium,
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

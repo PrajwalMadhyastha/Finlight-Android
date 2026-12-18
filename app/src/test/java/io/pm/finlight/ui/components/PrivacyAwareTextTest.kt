@@ -4,10 +4,13 @@ import android.os.Build
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.pm.finlight.TestApplication
+import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
 import java.text.NumberFormat
 import java.util.Locale
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -75,5 +78,72 @@ class PrivacyAwareTextTest {
         }
 
         composeTestRule.onNodeWithText(prefix + formatted).assertIsDisplayed()
+    }
+
+    @Test
+    fun unmaskedAmountWithSuffixAndDecimals_preservesTrailingZeroes() {
+        composeTestRule.setContent {
+            PrivacyAwareText(
+                amount = 1500.0,
+                isPrivacyMode = false,
+                prefix = "Total: ",
+                suffix = " left",
+                maximumFractionDigits = 2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        composeTestRule.onNodeWithText("Total: ₹1,500.00 left").assertIsDisplayed()
+    }
+
+    @Test
+    fun variableFractionDigits_omitsUnnecessaryTrailingZeroesWhenMinimumZero() {
+        composeTestRule.setContent {
+            PrivacyAwareText(
+                amount = 1500.0,
+                isPrivacyMode = false,
+                maximumFractionDigits = 2,
+                minimumFractionDigits = 0,
+            )
+        }
+
+        composeTestRule.onNodeWithText("₹1,500").assertIsDisplayed()
+    }
+
+    @Test
+    fun privacyAwareText_readsLocalPrivacyModeByDefault() {
+        composeTestRule.setContent {
+            PersonalFinanceAppTheme(isPrivacyModeEnabled = true) {
+                PrivacyAwareText(
+                    amount = 6500,
+                    suffix = " left",
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("₹ **** left").assertIsDisplayed()
+    }
+
+    @Test
+    fun maskSmsBodyForPrivacy_privacyModeOn_replacesEveryNumericRun() {
+        val masked = maskSmsBodyForPrivacy("Rs.2,345.50 spent on card XX9876. Avl bal 10000", isPrivacyMode = true)
+
+        assertEquals("Rs.**** spent on card XX****. Avl bal ****", masked)
+    }
+
+    @Test
+    fun maskSmsBodyForPrivacy_privacyModeOff_returnsBodyUnchanged() {
+        val body = "Rs.2,345.50 spent on card XX9876"
+
+        assertEquals(body, maskSmsBodyForPrivacy(body, isPrivacyMode = false))
+    }
+
+    @Test
+    fun formatPrivacyAwareCurrency_switchesBetweenMaskAndFormattedAmount() {
+        val format = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN"))
+
+        assertEquals(MASKED_CURRENCY_TEXT, formatPrivacyAwareCurrency(1200.0, isPrivacyMode = true, format = format))
+        assertEquals(format.format(1200.0), formatPrivacyAwareCurrency(1200.0, isPrivacyMode = false, format = format))
     }
 }

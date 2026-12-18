@@ -22,19 +22,17 @@ import io.pm.finlight.SmsDebugResult
 import io.pm.finlight.SmsDebugViewModel
 import io.pm.finlight.SmsMessage
 import io.pm.finlight.TestApplication
-import io.pm.finlight.Transaction
-import io.pm.finlight.TransactionDetails
-import io.pm.finlight.TransactionType
 import io.pm.finlight.data.db.AppDatabase
 import io.pm.finlight.ui.components.AuroraProgressBar
+import io.pm.finlight.ui.privacyTestDetails
+import io.pm.finlight.ui.privacyTestTransaction
+import io.pm.finlight.ui.renderSpotlightHeader
 import io.pm.finlight.ui.components.DiagnosticReportPreviewSheet
 import io.pm.finlight.ui.components.LastMonthSummaryCard
 import io.pm.finlight.ui.components.dashboard.BudgetWatchCard
 import io.pm.finlight.ui.screens.SmsDebugItem
 import io.pm.finlight.ui.screens.addtransaction.AmountComposer
-import io.pm.finlight.ui.screens.transactiondetail.TransactionSpotlightHeader
 import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
-import java.util.Date
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -75,6 +73,25 @@ class UiAccessibilitySemanticsTest {
             .assertHeightIsAtLeast(48.dp)
 
         composeTestRule.onNodeWithContentDescription("Summary Info").assertIsDisplayed()
+    }
+
+    @Test
+    fun lastMonthSummaryCard_privacyModeEnabled_masksAmountsAndSetsHiddenBalanceDescription() {
+        val summary = LastMonthSummary(totalExpenses = 4500.0, totalIncome = 12000.0)
+        composeTestRule.setContent {
+            PersonalFinanceAppTheme(isPrivacyModeEnabled = true) {
+                LastMonthSummaryCard(
+                    summary = summary,
+                    navController = navController,
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("₹ **** spent and ₹ **** earned.").assertIsDisplayed()
+        composeTestRule.onNodeWithText("4,500", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("12,000", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("Hidden balance").assertIsDisplayed()
     }
 
     @Test
@@ -178,49 +195,29 @@ class UiAccessibilitySemanticsTest {
         composeTestRule.onNodeWithContentDescription("Add").assertDoesNotExist()
     }
 
+    private fun renderGroceriesHeader(isPrivacyModeEnabled: Boolean = false) =
+        composeTestRule.renderSpotlightHeader(
+            details = privacyTestDetails(privacyTestTransaction(description = "Groceries", amount = 120.0, date = 1000L)),
+            isPrivacyModeEnabled = isPrivacyModeEnabled,
+            visitCount = 3,
+        )
+
     @Test
     fun decorativeChipIcon_inTransactionSpotlightHeader_preservesNullContentDescription() {
-        val details =
-            TransactionDetails(
-                transaction =
-                    Transaction(
-                        id = 1,
-                        description = "Groceries",
-                        categoryId = 1,
-                        amount = 120.0,
-                        date = 1000L,
-                        accountId = 1,
-                        notes = null,
-                        transactionType = TransactionType.EXPENSE,
-                    ),
-                images = emptyList(),
-                accountName = "Primary Checking",
-                categoryName = "Food",
-                categoryIconKey = "restaurant",
-                categoryColorKey = "orange",
-                tagNames = null,
-            )
-
-        composeTestRule.setContent {
-            PersonalFinanceAppTheme {
-                TransactionSpotlightHeader(
-                    details = details,
-                    displayDate = Date(1000L),
-                    visitCount = 3,
-                    isSplit = false,
-                    onDescriptionClick = {},
-                    onAmountClick = {},
-                    onCategoryClick = {},
-                    onDateTimeClick = {},
-                    onSplitClick = {},
-                    onVisitCountClick = {},
-                )
-            }
-        }
+        renderGroceriesHeader()
 
         composeTestRule.onNodeWithText("3 visits").assertIsDisplayed()
         // Chip decorative leading icon must retain contentDescription = null to avoid TalkBack repetition
         composeTestRule.onNodeWithContentDescription("History").assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("Hidden balance").assertDoesNotExist()
+    }
+
+    @Test
+    fun transactionSpotlightHeader_privacyModeEnabled_announcesHiddenBalanceInsteadOfAmount() {
+        renderGroceriesHeader(isPrivacyModeEnabled = true)
+
+        composeTestRule.onNodeWithContentDescription("Hidden balance").assertIsDisplayed()
+        composeTestRule.onNodeWithText("120.00", substring = true).assertDoesNotExist()
     }
 
     @Test

@@ -41,14 +41,15 @@ import io.pm.finlight.TravelModeSettings
 import io.pm.finlight.TripType
 import io.pm.finlight.data.db.dao.TripWithStats
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
+import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.ui.viewmodel.CurrencyViewModel
 import io.pm.finlight.utils.CurrencyHelper
 import kotlinx.coroutines.launch
 import io.pm.finlight.utils.CurrencyInfo
 import io.pm.finlight.utils.FormatUtils
-import java.text.NumberFormat
 import java.time.Instant
 import java.time.ZoneId
 import java.util.*
@@ -211,7 +212,7 @@ fun CurrencyTravelScreen(
                     }
                 }
 
-                android.util.Log.d("TravelModeTests", "isSaveEnabled=$isSaveEnabled, startDate=$startDate, endDate=$endDate, tripType=$tripType, selectedCurrency=${selectedCurrency?.currencyCode}, conversionRate=${conversionRate.text}, tripName=${tripName.text}")
+                SecureLog.d("TravelModeTests", "isSaveEnabled=$isSaveEnabled, hasDates=${startDate != null && endDate != null}, tripType=$tripType")
                 Button(
                     onClick = {
                         val settings =
@@ -655,7 +656,6 @@ private fun HistoricTripItem(
     onEditClick: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
-    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale("en", "IN")) }
     val dateFormat = remember { FormatUtils.getFormatter("dd MMM, yyyy", Locale.getDefault()) }
 
     GlassPanel(modifier = modifier.clickable(onClick = onClick)) {
@@ -691,11 +691,12 @@ private fun HistoricTripItem(
             ) {
                 Column {
                     Text("Total Spend", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        currencyFormat.format(trip.totalSpend),
+                    PrivacyAwareText(
+                        amount = trip.totalSpend,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
+                        maximumFractionDigits = 2,
                     )
                 }
                 Column(horizontalAlignment = Alignment.End) {

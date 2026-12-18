@@ -34,6 +34,9 @@ import io.pm.finlight.*
 import io.pm.finlight.ui.components.ConfirmationDialog
 import io.pm.finlight.ui.components.EmptyStateMessage
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.formatPrivacyAwareCurrency
+import io.pm.finlight.ui.components.privacyAmountSemantics
+import io.pm.finlight.ui.theme.LocalPrivacyMode
 import io.pm.finlight.ui.viewmodel.GoalProgressState
 import io.pm.finlight.ui.viewmodel.GoalViewModel
 import io.pm.finlight.utils.FormatUtils
@@ -133,6 +136,8 @@ private fun GoalItem(
 
     val currencyFormat = remember { FormatUtils.currencyFormatter }
     val dateFormat = remember { FormatUtils.displayDateFormatter }
+    val isPrivacyMode = LocalPrivacyMode.current
+    val formatAmount: (Double) -> String = { formatPrivacyAwareCurrency(it, isPrivacyMode, currencyFormat) }
 
     // Calculate days remaining
     val daysRemaining =
@@ -246,16 +251,21 @@ private fun GoalItem(
                     )
                 }
                 Column(horizontalAlignment = Alignment.End) {
+                    val savedText = "${formatAmount(totalSaved)} / ${formatAmount(goal.targetAmount)}"
                     Text(
-                        text = "${currencyFormat.format(totalSaved)} / ${currencyFormat.format(goal.targetAmount)}",
+                        text = savedText,
+                        modifier = Modifier.privacyAmountSemantics(isPrivacyMode, savedText),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
 
                     if (goalProgress.totalOfflineSavings > 0.0) {
+                        val breakdownText =
+                            "(${formatAmount(goalProgress.linkedTotal)} linked + ${formatAmount(goalProgress.totalOfflineSavings)} offline)"
                         Text(
-                            text = "(${currencyFormat.format(goalProgress.linkedTotal)} linked + ${currencyFormat.format(goalProgress.totalOfflineSavings)} offline)",
+                            text = breakdownText,
+                            modifier = Modifier.privacyAmountSemantics(isPrivacyMode, breakdownText),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

@@ -260,6 +260,7 @@ class DataExportServiceTest : BaseViewModelTest() {
                 prefs[intPreferencesKey("monthly_report_minute")] = 0
                 prefs[booleanPreferencesKey("autocapture_notification_enabled")] = true
                 prefs[booleanPreferencesKey("unknown_transaction_popup_enabled")] = true
+                prefs[booleanPreferencesKey("sms_ingestion_enabled")] = false
                 prefs[stringPreferencesKey("profile_picture_uri")] = picFile.absolutePath
             }
 
@@ -295,6 +296,7 @@ class DataExportServiceTest : BaseViewModelTest() {
             assertEquals(0, backupData.monthlyReportMinute)
             assertEquals(true, backupData.autocaptureNotificationEnabled)
             assertEquals(true, backupData.unknownTransactionPopupEnabled)
+            assertEquals(false, backupData.smsIngestionEnabled)
             assertNotNull(backupData.profilePictureBase64)
             assertEquals(Base64.encodeToString("image_bytes_for_testing".toByteArray(), Base64.NO_WRAP), backupData.profilePictureBase64)
         }
@@ -539,6 +541,7 @@ class DataExportServiceTest : BaseViewModelTest() {
                     monthlyReportMinute = 45,
                     autocaptureNotificationEnabled = false,
                     unknownTransactionPopupEnabled = false,
+                    smsIngestionEnabled = false,
                     profilePictureBase64 = base64Image,
                 )
 
@@ -582,6 +585,7 @@ class DataExportServiceTest : BaseViewModelTest() {
             assertEquals(45, prefs[intPreferencesKey("monthly_report_minute")])
             assertEquals(false, prefs[booleanPreferencesKey("autocapture_notification_enabled")])
             assertEquals(false, prefs[booleanPreferencesKey("unknown_transaction_popup_enabled")])
+            assertEquals(false, prefs[booleanPreferencesKey("sms_ingestion_enabled")])
 
             val restoredPicUri = prefs[stringPreferencesKey("profile_picture_uri")]
             assertNotNull(restoredPicUri)

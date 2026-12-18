@@ -5,10 +5,14 @@ import androidx.compose.foundation.Image
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.navigation.NavController
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.mockk.every
@@ -19,9 +23,11 @@ import io.pm.finlight.AccountWithBalance
 import io.pm.finlight.CreditCardMetrics
 import io.pm.finlight.TestApplication
 import io.pm.finlight.ui.components.rememberSafeBankLogoPainter
+import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
 import io.pm.finlight.ui.viewmodel.AccountViewModel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -183,6 +189,69 @@ class AccountListScreenTest {
         verify(exactly = 1) { mockVm.enterReorderMode(null) }
     }
 
+    @Test
+    fun `AccountListScreen masks all balances, limits, and unbilled amounts when privacy mode enabled`() {
+        val creditWithLimit =
+            AccountWithBalance(
+                account = Account(id = 10, name = "HDFC Regalia", type = "Credit Card", creditLimit = 100000.0, billingCycleDay = 15),
+                balance = -25000.0,
+            )
+        val creditNoLimit =
+            AccountWithBalance(
+                account = Account(id = 11, name = "ICICI Coral", type = "Credit Card", creditLimit = null, billingCycleDay = 10),
+                balance = -9000.0,
+            )
+        val savings = AccountWithBalance(Account(id = 12, name = "SBI Savings", type = "Bank"), 45000.0)
+        val creditNoMetricsWithLimit =
+            AccountWithBalance(
+                account = Account(id = 13, name = "Amex Gold", type = "Credit Card", creditLimit = 50000.0),
+                balance = -1000.0,
+            )
+        val metrics =
+            mapOf(
+                10 to
+                    CreditCardMetrics(
+                        creditLimit = 100000.0,
+                        billingCycleDay = 15,
+                        currentCycleSpend = 20000.0,
+                        availableLimit = 75000.0,
+                        utilizationPercentage = 25.0f,
+                        cycleStartDate = 1729036800000L,
+                        cycleEndDate = 1731628800000L,
+                        daysRemainingInCycle = 11,
+                        currentCycleUnbilled = 25000.0,
+                    ),
+                11 to
+                    CreditCardMetrics(
+                        creditLimit = null,
+                        billingCycleDay = 10,
+                        currentCycleSpend = 6000.0,
+                        availableLimit = null,
+                        utilizationPercentage = null,
+                        cycleStartDate = 1729036800000L,
+                        cycleEndDate = 1731628800000L,
+                        daysRemainingInCycle = 7,
+                        currentCycleUnbilled = 9000.0,
+                    ),
+            )
+
+        renderAccountListScreen(
+            accounts = listOf(creditWithLimit, creditNoLimit, savings, creditNoMetricsWithLimit),
+            metrics = metrics,
+            isPrivacyModeEnabled = true,
+        )
+
+        composeTestRule.onNodeWithText("Unbilled: ₹ **** / ₹ ****").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Unbilled: ₹ **** • 7d left").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Balance: ₹ ****").assertIsDisplayed()
+        assertEquals(5, composeTestRule.onAllNodesWithContentDescription("Hidden balance", useUnmergedTree = true).fetchSemanticsNodes().size)
+        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Amex Gold"))
+        composeTestRule.onNodeWithText("Limit: ₹ ****").assertIsDisplayed()
+        composeTestRule.onNodeWithText("₹25,000.00", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("₹45,000.00", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("₹50,000.00", substring = true).assertDoesNotExist()
+    }
+
     private fun renderSingleCreditCard(
         creditLimit: Double?,
         currentCycleSpend: Double,
@@ -227,6 +296,7 @@ class AccountListScreenTest {
         reorderDraftAccounts: List<AccountWithBalance> = emptyList(),
         suggestedMerges: List<Pair<Account, Account>> = emptyList(),
         initialReorder: Boolean = false,
+        isPrivacyModeEnabled: Boolean = false,
     ): AccountViewModel {
         val mockViewModel: AccountViewModel =
             mockk(relaxed = true) {
@@ -241,11 +311,13 @@ class AccountListScreenTest {
             }
 
         composeTestRule.setContent {
-            AccountListScreen(
-                navController = navController,
-                viewModel = mockViewModel,
-                initialReorder = initialReorder,
-            )
+            PersonalFinanceAppTheme(isPrivacyModeEnabled = isPrivacyModeEnabled) {
+                AccountListScreen(
+                    navController = navController,
+                    viewModel = mockViewModel,
+                    initialReorder = initialReorder,
+                )
+            }
         }
         return mockViewModel
     }

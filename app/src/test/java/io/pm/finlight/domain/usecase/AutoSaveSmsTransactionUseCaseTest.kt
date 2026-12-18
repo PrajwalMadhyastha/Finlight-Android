@@ -2,6 +2,7 @@ package io.pm.finlight.domain.usecase
 
 import android.content.Context
 import android.os.Build
+import android.util.Log
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.mockk.coEvery
@@ -11,6 +12,7 @@ import io.mockk.mockk
 import io.mockk.slot
 import io.pm.finlight.Account
 import io.pm.finlight.BaseViewModelTest
+import io.pm.finlight.BuildConfig
 import io.pm.finlight.IAccountRepository
 import io.pm.finlight.IMerchantMappingRepository
 import io.pm.finlight.ISmsRepository
@@ -29,6 +31,7 @@ import io.pm.finlight.TravelModeSettings
 import io.pm.finlight.TripType
 import io.pm.finlight.data.db.AppDatabase
 import io.pm.finlight.di.ServiceLocator
+import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.utils.TestDispatcherProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flow
@@ -43,6 +46,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -535,4 +539,52 @@ class AutoSaveSmsTransactionUseCaseTest : BaseViewModelTest() {
             )
         assertNotNull(constructedUseCaseWithoutDb)
     }
+
+    @Test
+    fun `auto-save logs omit amounts account names and sms senders and gate debug logs`() =
+        runTest(testDispatcher) {
+            try {
+                SecureLog.isDebugProvider = { true }
+                ShadowLog.clear()
+
+                // 1. Invalid amount must not leak numeric value
+                assertFalse(useCase(createBaseTransaction(amount = -42.5)))
+
+                // 2. Account creation error must not leak account name
+                coEvery { accountRepository.findOrCreateByName(any(), any<String>()) } throws RuntimeException("DB fail")
+                assertFalse(
+                    useCase(
+                        createBaseTransaction(
+                            accountName = "SecretSavings9981",
+                            accountType = "Bank",
+                        ),
+                    ),
+                )
+
+                // 3. Merchant mapping error must not leak SMS sender
+                coEvery { accountRepository.findOrCreateByName(any(), any<String>()) } returns Account(1, "Test", "Bank")
+                every { merchantMappingRepository.allMappings } returns flow { throw RuntimeException("Mapping fail") }
+                useCase(createBaseTransaction(merchantName = null, sender = "+919876543210"))
+
+                // 4. Duplicate hash check in debug mode
+                coEvery { transactionRepository.existsBySmsHash("secret-hash-123") } returns true
+                assertFalse(useCase(createBaseTransaction(sourceSmsHash = "secret-hash-123")))
+
+                val logs = ShadowLog.getLogsForTag("AutoSaveSmsTxnUseCase")
+                assertTrue(logs.isNotEmpty())
+                val secrets = listOf("-42.5", "SecretSavings9981", "+919876543210", "secret-hash-123")
+                secrets.forEach { secret ->
+                    assertFalse("Must not log '$secret'", logs.any { it.msg.contains(secret) })
+                }
+
+                // 5. Release mode suppresses debug logs
+                ShadowLog.clear()
+                SecureLog.isDebugProvider = { false }
+                assertFalse(useCase(createBaseTransaction(sourceSmsHash = "secret-hash-123")))
+                assertTrue(ShadowLog.getLogsForTag("AutoSaveSmsTxnUseCase").none { it.type == Log.DEBUG })
+            } finally {
+                SecureLog.isDebugProvider = { BuildConfig.DEBUG }
+                ShadowLog.clear()
+            }
+        }
 }

@@ -35,4 +35,8 @@ interface IFeatureSettingsRepository {
     suspend fun markPatternNotified(signature: String)
 
     suspend fun clearNotifiedPatternSignatures()
+
+    fun getSmsIngestionEnabled(): Flow<Boolean>
+
+    suspend fun saveSmsIngestionEnabled(isEnabled: Boolean)
 }

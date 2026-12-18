@@ -10,13 +10,13 @@
 package io.pm.finlight.workers
 
 import android.content.Context
-import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.WorkerParameters
 import io.pm.finlight.Goal
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.utils.NotificationHelper
+import io.pm.finlight.utils.SecureLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
@@ -47,7 +47,7 @@ class GoalSurplusWorker(
                     val isNudgesEnabled = settingsRepository.getGoalNudgesEnabled().first()
                     val budget = settingsRepository.getOverallBudgetForMonth(prevYear, prevMonth).first() ?: 0f
                     if (!isNudgesEnabled || budget <= 0f) {
-                        Log.d(TAG, "Surplus checks skipped (nudges=$isNudgesEnabled, budget=$budget)")
+                        SecureLog.d(TAG, "Surplus checks skipped (nudges=$isNudgesEnabled, hasBudget=${budget > 0f})")
                         Result.success()
                     } else {
                         val lastPrompt = settingsRepository.getLastSurplusPrompt().first()
@@ -68,7 +68,7 @@ class GoalSurplusWorker(
                                     .firstOrNull()?.totalExpenses ?: 0.0
 
                             val surplus = budget.toDouble() - expenses
-                            Log.d(TAG, "Previous month budget: $budget, expenses: $expenses, surplus: $surplus")
+                            SecureLog.d(TAG, "Evaluated previous month surplus (hasSurplus=${surplus > 0})")
 
                             if (surplus > 0) {
                                 val activeGoals = goalRepository.getActiveGoals().firstOrNull() ?: emptyList<Goal>()
@@ -77,13 +77,13 @@ class GoalSurplusWorker(
                                         goalRepository.getAllGoalsWithAccountName().first()
                                             .firstOrNull { it.id == activeGoals.first().id }
 
-                                    Log.d(TAG, "Found surplus of $surplus and active goals. Sending notification.")
+                                    SecureLog.d(TAG, "Found surplus and active goals. Sending notification.")
                                     NotificationHelper.showGoalSurplusNotification(applicationContext, surplus, topGoal)
                                 } else {
-                                    Log.d(TAG, "Surplus exists but no active goals to allocate to")
+                                    SecureLog.d(TAG, "Surplus exists but no active goals to allocate to")
                                 }
                             } else {
-                                Log.d(TAG, "No surplus found")
+                                SecureLog.d(TAG, "No surplus found")
                             }
 
                             settingsRepository.saveLastSurplusPrompt(prevYear, prevMonth)
@@ -93,7 +93,7 @@ class GoalSurplusWorker(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.e(TAG, "GoalSurplusWorker failed (attempt $runAttemptCount)", e)
+                    SecureLog.e(TAG, "GoalSurplusWorker failed (attempt $runAttemptCount)", e)
                     if (isFinalAttempt) Result.failure() else Result.retry()
                 }
 

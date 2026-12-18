@@ -16,6 +16,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -27,6 +29,7 @@ import io.pm.finlight.R
 import io.pm.finlight.data.model.TimePeriod
 import io.pm.finlight.ui.theme.ExpenseRedDark
 import io.pm.finlight.ui.theme.IncomeGreenDark
+import io.pm.finlight.ui.theme.LocalPrivacyMode
 import java.text.NumberFormat
 import java.util.*
 
@@ -37,6 +40,9 @@ fun LastMonthSummaryCard(
     onDismiss: () -> Unit,
 ) {
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN")) }
+    val isPrivacyMode = LocalPrivacyMode.current
+    val expenseText = if (isPrivacyMode) "₹ ****" else currencyFormat.format(summary.totalExpenses)
+    val incomeText = if (isPrivacyMode) "₹ ****" else currencyFormat.format(summary.totalIncome)
 
     GlassPanel {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -77,16 +83,17 @@ fun LastMonthSummaryCard(
                     Text(
                         buildAnnotatedString {
                             withStyle(style = SpanStyle(fontWeight = FontWeight.Bold, color = ExpenseRedDark)) {
-                                append(currencyFormat.format(summary.totalExpenses))
+                                append(expenseText)
                             }
                             append(" spent and ")
                             withStyle(style = SpanStyle(fontWeight = FontWeight.Bold, color = IncomeGreenDark)) {
-                                append(currencyFormat.format(summary.totalIncome))
+                                append(incomeText)
                             }
                             append(" earned.")
                         },
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.semantics { if (isPrivacyMode) contentDescription = "Hidden balance" },
                     )
                     Text(
                         "Tap below to see the full breakdown.",

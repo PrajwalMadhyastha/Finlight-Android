@@ -21,8 +21,11 @@
         <!-- DO NOT include the 'database' domain for cloud backup. -->
         <!-- The restored .db file would be encrypted and unusable without the Keystore key. -->
 
-        <!-- Include the 'file' domain, which contains backup_snapshot.gz -->
+        <!-- Include the 'file' domain for preferences while excluding plaintext snapshots -->
         <include domain="file" path="." />
+        <!-- Exclude plaintext backup snapshots from cloud backup to prevent unencrypted data leakage -->
+        <exclude domain="file" path="backup_snapshot.gz" />
+        <exclude domain="file" path="backup_snapshot.gz.tmp" />
         <!-- Exclude secure database passphrase storage file encrypted with device-bound Keystore key -->
         <exclude domain="file" path="finlight_secure.dat" />
         <!-- Exclude internal lifecycle state file so is_first_launch_complete is not preserved across devices -->

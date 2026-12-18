@@ -7,6 +7,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.pm.finlight.TestApplication
+import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -71,5 +72,21 @@ class PrivacyAwareTextAccessibilityTest {
         }
 
         composeTestRule.onNodeWithContentDescription("Hidden balance").assertDoesNotExist()
+    }
+
+    @Test
+    fun maskedAmountViaLocalPrivacyMode_withPrefixAndSuffix_setsHiddenBalanceDescription() {
+        composeTestRule.setContent {
+            PersonalFinanceAppTheme(isPrivacyModeEnabled = true) {
+                PrivacyAwareText(
+                    amount = 9000,
+                    prefix = "Unbilled: ",
+                    suffix = " • 7d left",
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithContentDescription("Hidden balance").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Unbilled: ₹ **** • 7d left").assertIsDisplayed()
     }
 }

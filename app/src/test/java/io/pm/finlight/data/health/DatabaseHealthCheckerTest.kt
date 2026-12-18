@@ -192,6 +192,7 @@ class DatabaseHealthCheckerTest {
             context.financeSettingsDataStore.edit { prefs ->
                 // Inject string where boolean is expected
                 prefs[stringPreferencesKey("app_lock_enabled")] = "not_a_boolean"
+                prefs[stringPreferencesKey("sms_ingestion_enabled")] = "not_a_boolean"
                 // Inject string where float is expected for dynamic budget key
                 prefs[stringPreferencesKey("overall_budget_2026_10")] = "not_a_float"
             }
@@ -204,6 +205,7 @@ class DatabaseHealthCheckerTest {
             assertFalse(checkBefore.isHealthy)
             assertTrue(checkBefore.corruptedPreferencesCount >= 3)
             assertTrue(checkBefore.issuesDescription.any { it.contains("app_lock_enabled") })
+            assertTrue(checkBefore.issuesDescription.any { it.contains("sms_ingestion_enabled") })
             assertTrue(checkBefore.issuesDescription.any { it.contains("overall_budget_2026_10") })
             assertTrue(checkBefore.issuesDescription.any { it.contains("is_first_launch_complete") })
 

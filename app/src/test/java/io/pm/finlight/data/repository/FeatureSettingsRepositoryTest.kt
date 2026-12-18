@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.Build
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.cash.turbine.test
@@ -11,8 +12,10 @@ import io.pm.finlight.BaseViewModelTest
 import io.pm.finlight.FeatureSettingsRepository
 import io.pm.finlight.TestApplication
 import io.pm.finlight.data.financeSettingsDataStore
+import io.pm.finlight.utils.throwingPreferencesDataStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import org.junit.Before
 import org.junit.Test
@@ -105,36 +108,37 @@ class FeatureSettingsRepositoryTest : BaseViewModelTest() {
         kotlin.test.assertNotNull(repo)
     }
 
-    @Test
-    fun `getters handle IOException by emitting defaults`() =
-        runTest {
-            val mockDataStore = io.mockk.mockk<androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>>()
-            io.mockk.every { mockDataStore.data } returns kotlinx.coroutines.flow.flow { throw java.io.IOException("Disk error") }
-            val repo = FeatureSettingsRepository(mockDataStore)
+    private suspend fun assertGettersFallbackOnReadError(repo: FeatureSettingsRepository) {
+        assertFalse(repo.getRecurringTransactionsEnabled().first())
+        assertEquals(5000, repo.getGoalIncomeThreshold().first())
+        assertTrue(repo.getGoalNudgesEnabled().first())
+        assertFalse(repo.getSmsIngestionEnabled().first())
+        assertEquals(emptySet<String>(), repo.getExcludedIncomeMonths().first())
+        assertEquals(emptySet<String>(), repo.getExcludedExpenseMonths().first())
+        assertEquals(emptySet<String>(), repo.getNotifiedPatternSignatures())
+        assertEquals(null, repo.getLastSurplusPrompt().first())
+    }
 
-            assertFalse(repo.getRecurringTransactionsEnabled().first())
-            assertEquals(5000, repo.getGoalIncomeThreshold().first())
-            assertTrue(repo.getGoalNudgesEnabled().first())
-            assertEquals(emptySet<String>(), repo.getExcludedIncomeMonths().first())
-            assertEquals(emptySet<String>(), repo.getExcludedExpenseMonths().first())
-            assertEquals(emptySet<String>(), repo.getNotifiedPatternSignatures())
-            assertEquals(null, repo.getLastSurplusPrompt().first())
+    @Test
+    fun `getters handle IOException by emitting defaults and failing closed for sms ingestion`() =
+        runTest {
+            assertGettersFallbackOnReadError(FeatureSettingsRepository(throwingPreferencesDataStore()))
         }
 
     @Test
-    fun `getters handle non-IOException exceptions by emitting defaults`() =
+    fun `getters handle non-IOException exceptions by emitting defaults and failing closed for sms ingestion`() =
         runTest {
-            val mockDataStore = io.mockk.mockk<androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>>()
-            io.mockk.every { mockDataStore.data } returns kotlinx.coroutines.flow.flow { throw IllegalStateException("Fatal error") }
-            val repo = FeatureSettingsRepository(mockDataStore)
+            assertGettersFallbackOnReadError(
+                FeatureSettingsRepository(throwingPreferencesDataStore(IllegalStateException("Fatal error"))),
+            )
+        }
 
-            assertFalse(repo.getRecurringTransactionsEnabled().first())
-            assertEquals(5000, repo.getGoalIncomeThreshold().first())
-            assertTrue(repo.getGoalNudgesEnabled().first())
-            assertEquals(emptySet<String>(), repo.getExcludedIncomeMonths().first())
-            assertEquals(emptySet<String>(), repo.getExcludedExpenseMonths().first())
-            assertEquals(emptySet<String>(), repo.getNotifiedPatternSignatures())
-            assertEquals(null, repo.getLastSurplusPrompt().first())
+    @Test
+    fun `getSmsIngestionEnabled completes normally with false on DataStore read error`() =
+        runTest {
+            val repo = FeatureSettingsRepository(throwingPreferencesDataStore())
+
+            assertEquals(listOf(false), repo.getSmsIngestionEnabled().toList())
         }
 
     @Test
@@ -175,5 +179,28 @@ class FeatureSettingsRepositoryTest : BaseViewModelTest() {
                 preferences[intPreferencesKey("last_surplus_prompt_month")] = 11
             }
             assertEquals(null, repository.getLastSurplusPrompt().first())
+        }
+
+    @Test
+    fun `save and get sms ingestion enabled`() =
+        runTest {
+            repository.getSmsIngestionEnabled().test {
+                assertTrue(awaitItem()) // Default is true
+                repository.saveSmsIngestionEnabled(false)
+                assertFalse(awaitItem())
+                repository.saveSmsIngestionEnabled(true)
+                assertTrue(awaitItem())
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
+
+    @Test
+    fun `getSmsIngestionEnabled handles ClassCastException by emitting default true`() =
+        runTest {
+            val dataStore = context.financeSettingsDataStore
+            dataStore.edit { preferences ->
+                preferences[stringPreferencesKey("sms_ingestion_enabled")] = "corrupted"
+            }
+            assertTrue(repository.getSmsIngestionEnabled().first())
         }
 }

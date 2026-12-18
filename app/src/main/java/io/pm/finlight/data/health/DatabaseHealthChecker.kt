@@ -79,6 +79,7 @@ object DatabaseHealthChecker : IDatabaseHealthChecker {
             intPreferencesKey("monthly_report_minute"),
             booleanPreferencesKey("autocapture_notification_enabled"),
             booleanPreferencesKey("unknown_transaction_popup_enabled"),
+            booleanPreferencesKey("sms_ingestion_enabled"),
             stringPreferencesKey("profile_picture_uri"),
             booleanPreferencesKey("has_seen_onboarding"),
         )
@@ -123,6 +124,7 @@ object DatabaseHealthChecker : IDatabaseHealthChecker {
             "monthly_report_minute" to java.lang.Integer::class.java,
             "autocapture_notification_enabled" to java.lang.Boolean::class.java,
             "unknown_transaction_popup_enabled" to java.lang.Boolean::class.java,
+            "sms_ingestion_enabled" to java.lang.Boolean::class.java,
             "profile_picture_uri" to String::class.java,
             "has_seen_onboarding" to java.lang.Boolean::class.java,
         )
