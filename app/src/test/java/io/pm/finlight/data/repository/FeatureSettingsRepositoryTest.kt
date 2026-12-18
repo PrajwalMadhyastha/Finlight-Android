@@ -12,8 +12,10 @@ import io.pm.finlight.BaseViewModelTest
 import io.pm.finlight.FeatureSettingsRepository
 import io.pm.finlight.TestApplication
 import io.pm.finlight.data.financeSettingsDataStore
+import io.pm.finlight.utils.throwingPreferencesDataStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import org.junit.Before
 import org.junit.Test
@@ -106,38 +108,37 @@ class FeatureSettingsRepositoryTest : BaseViewModelTest() {
         kotlin.test.assertNotNull(repo)
     }
 
-    @Test
-    fun `getters handle IOException by emitting defaults`() =
-        runTest {
-            val mockDataStore = io.mockk.mockk<androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>>()
-            io.mockk.every { mockDataStore.data } returns kotlinx.coroutines.flow.flow { throw java.io.IOException("Disk error") }
-            val repo = FeatureSettingsRepository(mockDataStore)
+    private suspend fun assertGettersFallbackOnReadError(repo: FeatureSettingsRepository) {
+        assertFalse(repo.getRecurringTransactionsEnabled().first())
+        assertEquals(5000, repo.getGoalIncomeThreshold().first())
+        assertTrue(repo.getGoalNudgesEnabled().first())
+        assertFalse(repo.getSmsIngestionEnabled().first())
+        assertEquals(emptySet<String>(), repo.getExcludedIncomeMonths().first())
+        assertEquals(emptySet<String>(), repo.getExcludedExpenseMonths().first())
+        assertEquals(emptySet<String>(), repo.getNotifiedPatternSignatures())
+        assertEquals(null, repo.getLastSurplusPrompt().first())
+    }
 
-            assertFalse(repo.getRecurringTransactionsEnabled().first())
-            assertEquals(5000, repo.getGoalIncomeThreshold().first())
-            assertTrue(repo.getGoalNudgesEnabled().first())
-            assertTrue(repo.getSmsIngestionEnabled().first())
-            assertEquals(emptySet<String>(), repo.getExcludedIncomeMonths().first())
-            assertEquals(emptySet<String>(), repo.getExcludedExpenseMonths().first())
-            assertEquals(emptySet<String>(), repo.getNotifiedPatternSignatures())
-            assertEquals(null, repo.getLastSurplusPrompt().first())
+    @Test
+    fun `getters handle IOException by emitting defaults and failing closed for sms ingestion`() =
+        runTest {
+            assertGettersFallbackOnReadError(FeatureSettingsRepository(throwingPreferencesDataStore()))
         }
 
     @Test
-    fun `getters handle non-IOException exceptions by emitting defaults`() =
+    fun `getters handle non-IOException exceptions by emitting defaults and failing closed for sms ingestion`() =
         runTest {
-            val mockDataStore = io.mockk.mockk<androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>>()
-            io.mockk.every { mockDataStore.data } returns kotlinx.coroutines.flow.flow { throw IllegalStateException("Fatal error") }
-            val repo = FeatureSettingsRepository(mockDataStore)
+            assertGettersFallbackOnReadError(
+                FeatureSettingsRepository(throwingPreferencesDataStore(IllegalStateException("Fatal error"))),
+            )
+        }
 
-            assertFalse(repo.getRecurringTransactionsEnabled().first())
-            assertEquals(5000, repo.getGoalIncomeThreshold().first())
-            assertTrue(repo.getGoalNudgesEnabled().first())
-            assertTrue(repo.getSmsIngestionEnabled().first())
-            assertEquals(emptySet<String>(), repo.getExcludedIncomeMonths().first())
-            assertEquals(emptySet<String>(), repo.getExcludedExpenseMonths().first())
-            assertEquals(emptySet<String>(), repo.getNotifiedPatternSignatures())
-            assertEquals(null, repo.getLastSurplusPrompt().first())
+    @Test
+    fun `getSmsIngestionEnabled completes normally with false on DataStore read error`() =
+        runTest {
+            val repo = FeatureSettingsRepository(throwingPreferencesDataStore())
+
+            assertEquals(listOf(false), repo.getSmsIngestionEnabled().toList())
         }
 
     @Test

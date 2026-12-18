@@ -28,11 +28,13 @@ import io.mockk.spyk
 import io.mockk.unmockkAll
 import io.mockk.verify
 import io.pm.finlight.BuildConfig
+import io.pm.finlight.FeatureSettingsRepository
 import io.pm.finlight.IFeatureSettingsRepository
 import io.pm.finlight.SmsReceiver
 import io.pm.finlight.TestApplication
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.utils.SecureLog
+import io.pm.finlight.utils.throwingPreferencesDataStore
 import io.pm.finlight.workers.SmsProcessorWorker
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flow
@@ -353,13 +355,20 @@ class SmsReceiverTest {
         verify(exactly = 0) { mockWorkManager.enqueue(any<OneTimeWorkRequest>()) }
     }
 
+    private fun spyWithPendingResult(
+        target: SmsReceiver,
+    ): Pair<SmsReceiver, BroadcastReceiver.PendingResult> {
+        val mockPendingResult = mockk<BroadcastReceiver.PendingResult>(relaxed = true)
+        val spyReceiver = spyk(target)
+        every { spyReceiver.goAsync() } returns mockPendingResult
+        return spyReceiver to mockPendingResult
+    }
+
     @Test
     fun `DataStore exception during ingestion check is caught and finishes pendingResult`() {
         every { mockFeatureSettingsRepo.getSmsIngestionEnabled() } returns
             flow { throw IllegalStateException("DataStore read error") }
-        val mockPendingResult = mockk<BroadcastReceiver.PendingResult>(relaxed = true)
-        val spyReceiver = spyk(receiver)
-        every { spyReceiver.goAsync() } returns mockPendingResult
+        val (spyReceiver, mockPendingResult) = spyWithPendingResult(receiver)
 
         spyReceiver.onReceive(context, createSmsIntent("AM-HDFCBK", "Spent Rs.100 at Starbucks"))
 
@@ -369,11 +378,24 @@ class SmsReceiverTest {
     }
 
     @Test
+    fun `DataStore read failure with real FeatureSettingsRepository skips dispatch and finishes pendingResult`() {
+        val realRepoReceiver =
+            SmsReceiver(
+                featureSettingsRepository = FeatureSettingsRepository(throwingPreferencesDataStore()),
+                ioDispatcher = UnconfinedTestDispatcher(),
+            )
+        val (spyReceiver, mockPendingResult) = spyWithPendingResult(realRepoReceiver)
+
+        spyReceiver.onReceive(context, createSmsIntent("AM-HDFCBK", "Spent Rs.100 at Starbucks"))
+
+        verify(exactly = 0) { mockWorkManager.enqueue(any<OneTimeWorkRequest>()) }
+        verify(exactly = 1) { mockPendingResult.finish() }
+    }
+
+    @Test
     fun `receiver resolves ServiceLocator fallback when repository is not injected`() {
         val fallbackReceiver = SmsReceiver(ioDispatcher = UnconfinedTestDispatcher())
-        val mockPendingResult = mockk<BroadcastReceiver.PendingResult>(relaxed = true)
-        val spyReceiver = spyk(fallbackReceiver)
-        every { spyReceiver.goAsync() } returns mockPendingResult
+        val (spyReceiver, mockPendingResult) = spyWithPendingResult(fallbackReceiver)
 
         every { mockFeatureSettingsRepo.getSmsIngestionEnabled() } returns flowOf(true)
         spyReceiver.onReceive(context, createSmsIntent("AM-HDFCBK", "Spent Rs.100 at Starbucks"))

@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import io.pm.finlight.core.NerEntity
 import io.pm.finlight.utils.SecureLog
+import io.pm.finlight.utils.throwingPreferencesDataStore
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -909,6 +910,21 @@ class SmsCatchupWorkerTest : BaseViewModelTest() {
     fun `exits early with success and skips fetchAllSms when SMS ingestion is disabled`() =
         runTest {
             every { anyConstructed<SettingsRepository>().getSmsIngestionEnabled() } returns flowOf(false)
+
+            val worker = TestListenableWorkerBuilder<SmsCatchupWorker>(context).build()
+            val result = worker.doWork()
+
+            assertEquals(ListenableWorker.Result.success(), result)
+            coVerify(exactly = 0) { smsRepository.fetchAllSms(any(), any()) }
+        }
+
+    @Test
+    fun `exits early and skips fetchAllSms when DataStore read fails with real FeatureSettingsRepository`() =
+        runTest {
+            ServiceLocator.setFeatureSettingsRepository(
+                FeatureSettingsRepository(throwingPreferencesDataStore()),
+            )
+            every { anyConstructed<SettingsRepository>().getSmsIngestionEnabled() } answers { callOriginal() }
 
             val worker = TestListenableWorkerBuilder<SmsCatchupWorker>(context).build()
             val result = worker.doWork()
