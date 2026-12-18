@@ -79,7 +79,7 @@ class FeatureSettingsRepository(
     }
 
     override fun getSmsIngestionEnabled(): Flow<Boolean> =
-        getBooleanFlow(KEY_SMS_INGESTION_ENABLED, defaultValue = true)
+        getBooleanFlow(KEY_SMS_INGESTION_ENABLED, defaultValue = true, readErrorValue = false)
 
     override suspend fun saveLastSurplusPrompt(
         year: Int,
@@ -149,6 +149,7 @@ class FeatureSettingsRepository(
     private fun getBooleanFlow(
         key: Preferences.Key<Boolean>,
         defaultValue: Boolean,
+        readErrorValue: Boolean = defaultValue,
     ): Flow<Boolean> {
         return dataStore.data
             .map { preferences ->
@@ -159,7 +160,7 @@ class FeatureSettingsRepository(
                 }
             }
             .catch {
-                emit(defaultValue)
+                emit(readErrorValue)
             }
             .distinctUntilChanged()
     }
