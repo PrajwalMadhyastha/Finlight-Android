@@ -101,7 +101,7 @@ object NotificationHelper {
         // --- NEW: Format the timestamp ---
         val sdf = FormatUtils.getFormatter("dd MMM, hh:mm a", Locale.getDefault())
         val formattedTime = sdf.format(Date(backupTimestamp))
-        val contentText = "Your Finlight data was successfully backed up at $formattedTime."
+        val contentText = "Your Finlight data and settings were backed up at $formattedTime (receipt photos excluded from cloud backup)."
 
         val builder =
             NotificationCompat.Builder(context, MainApplication.BACKUP_CHANNEL_ID)

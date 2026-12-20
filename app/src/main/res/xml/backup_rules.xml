@@ -16,12 +16,11 @@
 
     <!-- Note: DO NOT include the 'database' domain. -->
     <!-- Android Keystore keys are hardware-bound and never transfer across devices. -->
-    <!-- Plaintext snapshots (backup_snapshot.gz*) are excluded from cloud backup to prevent unencrypted data leakage. -->
+    <!-- Cloud Auto Backup carries user settings plus backup_snapshot.gz (no receipt photos or *.tmp). -->
 
-    <!-- Include files in the app's internal storage directory (DataStore preferences) -->
+    <!-- Include files in the app's internal storage directory (DataStore preferences and backup_snapshot.gz) -->
     <include domain="file" path="."/>
-    <!-- Exclude plaintext backup snapshots from cloud Auto Backup -->
-    <exclude domain="file" path="backup_snapshot.gz" />
+    <!-- Exclude in-progress temporary snapshot files -->
     <exclude domain="file" path="backup_snapshot.gz.tmp" />
     <!-- Exclude secure database passphrase storage file encrypted with device-bound Keystore key -->
     <exclude domain="file" path="finlight_secure.dat" />

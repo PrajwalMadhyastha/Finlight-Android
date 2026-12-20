@@ -123,6 +123,9 @@ interface TransactionWriteDao {
     @Insert
     suspend fun insertImage(transactionImage: TransactionImage)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllImages(images: List<TransactionImage>)
+
     @Delete
     suspend fun deleteImage(transactionImage: TransactionImage)
 

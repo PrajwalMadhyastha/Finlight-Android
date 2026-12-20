@@ -125,6 +125,9 @@ interface TransactionQueryDao {
     @Query("SELECT * FROM transaction_images WHERE transactionId = :transactionId")
     fun getImagesForTransaction(transactionId: Int): Flow<List<TransactionImage>>
 
+    @Query("SELECT * FROM transaction_images")
+    suspend fun getAllImages(): List<TransactionImage>
+
     @RoomTransaction
     @Query(
         """

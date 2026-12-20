@@ -245,7 +245,7 @@ fun WelcomePage() {
                         append("NO LOGIN")
                     }
                     append(
-                        " needed. We will never ask for your phone number or email.\n\nTo keep your data safe, automatic backups to your personal Google Drive are enabled by default. This backup is encrypted and you can disable this at any time in the settings. Let's get you set up.",
+                        " needed. We will never ask for your phone number or email.\n\nTo keep your data safe, automatic backup of your data and settings to your Google backup is enabled by default (receipt photos stay on-device except during phone-to-phone transfer). You can disable this at any time in Settings. Let's get you set up.",
                     )
                 }
             },

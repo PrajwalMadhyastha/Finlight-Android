@@ -1,6 +1,7 @@
 package io.pm.finlight
 
 import android.app.backup.BackupDataInput
+import android.app.backup.BackupDataOutput
 import android.content.Context
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -75,6 +76,28 @@ class FinlightBackupAgentTest {
         }
     }
 
+    private inline fun withTempStatePfds(block: (ParcelFileDescriptor, ParcelFileDescriptor) -> Unit) {
+        val oldStateFile = File.createTempFile("old_state", ".tmp", context.cacheDir)
+        val newStateFile = File.createTempFile("new_state", ".tmp", context.cacheDir)
+        val oldPfd = ParcelFileDescriptor.open(oldStateFile, ParcelFileDescriptor.MODE_READ_ONLY)
+        val newPfd = ParcelFileDescriptor.open(newStateFile, ParcelFileDescriptor.MODE_READ_WRITE)
+        val dispatcherField = android.app.backup.BackupAgentHelper::class.java.getDeclaredField("mDispatcher").apply { isAccessible = true }
+        val originalDispatcher = dispatcherField.get(agent)
+        val dispatcherClass = Class.forName("android.app.backup.BackupHelperDispatcher").kotlin
+        // Replace dispatcher with a relaxed mock so super.onBackup succeeds in Robolectric
+        // without hitting un-shadowed native BackupHelperDispatcher / FileBackupHelperBase NPEs.
+        dispatcherField.set(agent, mockkClass(dispatcherClass, relaxed = true))
+        try {
+            block(oldPfd, newPfd)
+        } finally {
+            dispatcherField.set(agent, originalDispatcher)
+            oldPfd.close()
+            newPfd.close()
+            oldStateFile.delete()
+            newStateFile.delete()
+        }
+    }
+
     @Before
     fun setup() {
         Dispatchers.setMain(testDispatcher)
@@ -102,10 +125,10 @@ class FinlightBackupAgentTest {
     }
 
     @Test
-    fun `onCreate logs lifecycle via SecureLog and does not register snapshot helper`() {
+    fun `onCreate logs lifecycle via SecureLog and registers datastore and snapshot helpers`() {
         val logs = ShadowLog.getLogsForTag("FinlightBackup")
         assertTrue(logs.any { it.type == Log.DEBUG && it.msg.contains("DataStore") })
-        assertFalse(logs.any { it.msg.contains("backup_snapshot") })
+        assertTrue(logs.any { it.type == Log.DEBUG && it.msg.contains("backup_snapshot") })
 
         // Verify release-mode SecureLog suppression (would fail if android.util.Log were called directly)
         ShadowLog.clear()
@@ -116,14 +139,94 @@ class FinlightBackupAgentTest {
     }
 
     @Test
-    fun `onBackup calls repository to save the current timestamp without creating snapshot`() =
+    fun `onFullBackup refreshes snapshot saves timestamp and invokes notification when enabled`() =
+        runTest {
+            coEvery { mockBackupSettingsRepository.getAutoBackupNotificationEnabled() } returns flowOf(true)
+            mockkObject(NotificationHelper)
+            every { NotificationHelper.showAutoBackupNotification(any(), any()) } just runs
+
+            val timestampCaptor = slot<Long>()
+            val currentTime = System.currentTimeMillis()
+            val mockOutput = mockk<android.app.backup.FullBackupDataOutput>(relaxed = true)
+
+            agent.onFullBackup(mockOutput)
+
+            coVerify(exactly = 1) { DataExportService.createBackupSnapshot(any()) }
+            coVerify(exactly = 1) { mockBackupSettingsRepository.saveLastBackupTimestamp(capture(timestampCaptor)) }
+            verify(exactly = 1) { NotificationHelper.showAutoBackupNotification(any(), any()) }
+            assertTrue(
+                "Timestamp should be very recent (within 1 second)",
+                kotlin.math.abs(currentTime - timestampCaptor.captured) < 1000,
+            )
+            val logs = ShadowLog.getLogsForTag("FinlightBackup")
+            assertTrue(logs.any { it.type == Log.INFO && it.msg == "onFullBackup: Last backup timestamp saved." })
+            unmockkObject(NotificationHelper)
+        }
+
+    @Test
+    fun `onFullBackup skips notification when snapshot creation returns false or super onFullBackup throws`() =
+        runTest {
+            coEvery { DataExportService.createBackupSnapshot(any()) } returns false
+            coEvery { mockBackupSettingsRepository.getAutoBackupNotificationEnabled() } returns flowOf(true)
+            mockkObject(NotificationHelper)
+            every { NotificationHelper.showAutoBackupNotification(any(), any()) } just runs
+
+            val mockOutput = mockk<android.app.backup.FullBackupDataOutput>(relaxed = true)
+            agent.onFullBackup(mockOutput)
+
+            coVerify(exactly = 1) { DataExportService.createBackupSnapshot(any()) }
+            coVerify(exactly = 0) { mockBackupSettingsRepository.saveLastBackupTimestamp(any()) }
+            verify(exactly = 0) { NotificationHelper.showAutoBackupNotification(any(), any()) }
+            assertTrue(
+                ShadowLog.getLogsForTag("FinlightBackup")
+                    .any { it.type == Log.ERROR && it.msg.contains("Snapshot creation failed or timed out") },
+            )
+
+            // When snapshot succeeds but super.onFullBackup(null) throws NPE in Robolectric
+            ShadowLog.clear()
+            coEvery { DataExportService.createBackupSnapshot(any()) } returns true
+            agent.onFullBackup(null)
+
+            coVerify(exactly = 1) { mockBackupSettingsRepository.saveLastBackupTimestamp(any()) }
+            verify(exactly = 0) { NotificationHelper.showAutoBackupNotification(any(), any()) }
+            assertTrue(
+                ShadowLog.getLogsForTag("FinlightBackup")
+                    .any { it.type == Log.ERROR && it.msg.contains("onFullBackup: System backup helper failed") },
+            )
+            unmockkObject(NotificationHelper)
+        }
+
+    @Test
+    fun `performBackupWithSnapshot continues to super backup when saveLastBackupTimestamp throws`() =
+        runTest {
+            coEvery { mockBackupSettingsRepository.saveLastBackupTimestamp(any()) } throws IllegalStateException("disk full")
+            coEvery { mockBackupSettingsRepository.getAutoBackupNotificationEnabled() } returns flowOf(true)
+            mockkObject(NotificationHelper)
+            every { NotificationHelper.showAutoBackupNotification(any(), any()) } just runs
+
+            val mockOutput = mockk<android.app.backup.FullBackupDataOutput>(relaxed = true)
+            agent.onFullBackup(mockOutput)
+
+            coVerify(exactly = 1) { DataExportService.createBackupSnapshot(any()) }
+            verify(exactly = 1) { NotificationHelper.showAutoBackupNotification(any(), any()) }
+            assertTrue(
+                ShadowLog.getLogsForTag("FinlightBackup")
+                    .any { it.type == Log.ERROR && it.msg.contains("Failed to save last backup timestamp") },
+            )
+            unmockkObject(NotificationHelper)
+        }
+
+    @Test
+    fun `onBackup calls repository to save the current timestamp and refreshes snapshot`() =
         runTest {
             val timestampCaptor = slot<Long>()
             val currentTime = System.currentTimeMillis()
 
-            agent.onBackup(null, null, null)
+            withTempStatePfds { oldPfd, newPfd ->
+                agent.onBackup(oldPfd, mockk<BackupDataOutput>(relaxed = true), newPfd)
+            }
 
-            coVerify(exactly = 0) { DataExportService.createBackupSnapshot(any()) }
+            coVerify(exactly = 1) { DataExportService.createBackupSnapshot(any()) }
             coVerify(exactly = 1) { mockBackupSettingsRepository.saveLastBackupTimestamp(capture(timestampCaptor)) }
 
             val capturedTimestamp = timestampCaptor.captured
@@ -141,9 +244,13 @@ class FinlightBackupAgentTest {
             mockkObject(NotificationHelper)
             every { NotificationHelper.showAutoBackupNotification(any(), any()) } just runs
 
-            agent.onBackup(null, null, null)
+            withTempStatePfds { oldPfd, newPfd ->
+                agent.onBackup(oldPfd, mockk<BackupDataOutput>(relaxed = true), newPfd)
+            }
 
-            coVerify(exactly = 0) { DataExportService.createBackupSnapshot(any()) }
+            coVerify(exactly = 1) { DataExportService.createBackupSnapshot(any()) }
+            val errLogs = ShadowLog.getLogsForTag("FinlightBackup").filter { it.type == Log.ERROR }.map { "${it.msg}: ${it.throwable}" }
+            assertTrue("Unexpected error logs: $errLogs", errLogs.isEmpty())
             verify(exactly = 1) { NotificationHelper.showAutoBackupNotification(any(), any()) }
             unmockkObject(NotificationHelper)
         }
@@ -155,14 +262,17 @@ class FinlightBackupAgentTest {
             mockkObject(NotificationHelper)
             every { NotificationHelper.showAutoBackupNotification(any(), any()) } just runs
 
-            agent.onBackup(null, null, null)
+            withTempStatePfds { oldPfd, newPfd ->
+                agent.onBackup(oldPfd, mockk<BackupDataOutput>(relaxed = true), newPfd)
+            }
 
+            coVerify(exactly = 1) { DataExportService.createBackupSnapshot(any()) }
             verify(exactly = 0) { NotificationHelper.showAutoBackupNotification(any(), any()) }
             unmockkObject(NotificationHelper)
         }
 
     @Test
-    fun `onBackup completes cleanly when super onBackup throws or succeeds without invoking createBackupSnapshot`() =
+    fun `onBackup completes cleanly when super onBackup throws or notification lookup fails`() =
         runTest {
             coEvery { mockBackupSettingsRepository.getAutoBackupNotificationEnabled() } returns
                 flow { throw IllegalStateException("prefs unavailable") }
@@ -170,28 +280,21 @@ class FinlightBackupAgentTest {
             // Null PFDs cause super.onBackup to throw NullPointerException, which agent must catch cleanly
             agent.onBackup(null, null, null)
 
-            coVerify(exactly = 0) { DataExportService.createBackupSnapshot(any()) }
+            coVerify(exactly = 1) { DataExportService.createBackupSnapshot(any()) }
             coVerify(exactly = 1) { mockBackupSettingsRepository.saveLastBackupTimestamp(any()) }
             val errorLogs = ShadowLog.getLogsForTag("FinlightBackup").filter { it.type == Log.ERROR }
             assertTrue(errorLogs.any { it.msg.contains("onBackup: System backup helper failed") })
-            assertTrue(errorLogs.any { it.msg.contains("Failed to send backup notification") })
+            assertFalse(errorLogs.any { it.msg.contains("Failed to send backup notification") })
 
-            // Also verify clean completion when super.onBackup succeeds with valid state PFDs
-            val oldStateFile = File.createTempFile("old_state", ".tmp", context.cacheDir)
-            val newStateFile = File.createTempFile("new_state", ".tmp", context.cacheDir)
-            val oldPfd = ParcelFileDescriptor.open(oldStateFile, ParcelFileDescriptor.MODE_READ_ONLY)
-            val newPfd = ParcelFileDescriptor.open(newStateFile, ParcelFileDescriptor.MODE_READ_WRITE)
-            try {
-                coEvery { mockBackupSettingsRepository.getAutoBackupNotificationEnabled() } returns flowOf(false)
-                agent.onBackup(oldPfd, null, newPfd)
-                coVerify(exactly = 0) { DataExportService.createBackupSnapshot(any()) }
-                coVerify(exactly = 2) { mockBackupSettingsRepository.saveLastBackupTimestamp(any()) }
-            } finally {
-                oldPfd.close()
-                newPfd.close()
-                oldStateFile.delete()
-                newStateFile.delete()
+            // With valid PFDs (transportOk == true), notification error must be caught and logged
+            ShadowLog.clear()
+            withTempStatePfds { oldPfd, newPfd ->
+                agent.onBackup(oldPfd, mockk<BackupDataOutput>(relaxed = true), newPfd)
             }
+            coVerify(exactly = 2) { DataExportService.createBackupSnapshot(any()) }
+            coVerify(exactly = 2) { mockBackupSettingsRepository.saveLastBackupTimestamp(any()) }
+            val secondErrorLogs = ShadowLog.getLogsForTag("FinlightBackup").filter { it.type == Log.ERROR }
+            assertTrue(secondErrorLogs.any { it.msg.contains("Failed to send backup notification") })
         }
 
     @Test
@@ -213,19 +316,36 @@ class FinlightBackupAgentTest {
     }
 
     @Test
-    fun `backup_rules xml excludes plaintext backup snapshots from cloud backup`() {
+    fun `androidManifest declares fullBackupOnly true with FinlightBackupAgent`() {
         val doc =
             DocumentBuilderFactory
                 .newInstance()
                 .newDocumentBuilder()
-                .parse(resolveProjectFile("src/main/res/xml/backup_rules.xml"))
+                .parse(resolveProjectFile("src/main/AndroidManifest.xml"))
+        val application = doc.documentElement.getElementsByTagName("application").item(0) as Element
+        assertTrue(application.getAttribute("android:fullBackupOnly") == "true")
+        assertTrue(application.getAttribute("android:backupAgent") == ".FinlightBackupAgent")
+    }
+
+    @Test
+    fun `backup_rules xml includes backup_snapshot and excludes sensitive and attachment files`() {
+        val xmlFile = resolveProjectFile("src/main/res/xml/backup_rules.xml")
+        val rawText = xmlFile.readText()
+        assertFalse(rawText.contains("excluded from cloud backup to prevent unencrypted data leakage"))
+        assertFalse(rawText.contains("Exclude plaintext backup snapshots from cloud Auto Backup"))
+
+        val doc =
+            DocumentBuilderFactory
+                .newInstance()
+                .newDocumentBuilder()
+                .parse(xmlFile)
         val root = doc.documentElement
 
         val includes = collectFileRules(root, "include")
         val excludes = collectFileRules(root, "exclude")
 
         assertTrue(includes.contains("."))
-        assertTrue(excludes.contains("backup_snapshot.gz"))
+        assertFalse(excludes.contains("backup_snapshot.gz"))
         assertTrue(excludes.contains("backup_snapshot.gz.tmp"))
         assertTrue(excludes.contains("finlight_secure.dat"))
         assertTrue(excludes.contains("attachments/"))
@@ -233,12 +353,17 @@ class FinlightBackupAgentTest {
     }
 
     @Test
-    fun `data_extraction_rules xml excludes plaintext snapshots from cloud backup and preserves them for device transfer`() {
+    fun `data_extraction_rules xml includes snapshot in cloud-backup and attachments in device-transfer`() {
+        val xmlFile = resolveProjectFile("src/main/res/xml/data_extraction_rules.xml")
+        val rawText = xmlFile.readText()
+        assertFalse(rawText.contains("excluding plaintext snapshots"))
+        assertFalse(rawText.contains("excluded from cloud backup to prevent unencrypted data leakage"))
+
         val doc =
             DocumentBuilderFactory
                 .newInstance()
                 .newDocumentBuilder()
-                .parse(resolveProjectFile("src/main/res/xml/data_extraction_rules.xml"))
+                .parse(xmlFile)
         val root = doc.documentElement
 
         val cloudBackup = root.getElementsByTagName("cloud-backup").item(0) as Element
@@ -246,7 +371,7 @@ class FinlightBackupAgentTest {
         val cloudExcludes = collectFileRules(cloudBackup, "exclude")
 
         assertTrue(cloudIncludes.contains("."))
-        assertTrue(cloudExcludes.contains("backup_snapshot.gz"))
+        assertFalse(cloudExcludes.contains("backup_snapshot.gz"))
         assertTrue(cloudExcludes.contains("backup_snapshot.gz.tmp"))
         assertTrue(cloudExcludes.contains("finlight_secure.dat"))
         assertTrue(cloudExcludes.contains("datastore/finlight_internal_state.preferences_pb"))
@@ -258,9 +383,9 @@ class FinlightBackupAgentTest {
 
         assertTrue(transferIncludes.contains("."))
         assertFalse(transferExcludes.contains("backup_snapshot.gz"))
-        assertFalse(transferExcludes.contains("backup_snapshot.gz.tmp"))
+        assertTrue(transferExcludes.contains("backup_snapshot.gz.tmp"))
         assertTrue(transferExcludes.contains("finlight_secure.dat"))
         assertTrue(transferExcludes.contains("datastore/finlight_internal_state.preferences_pb"))
-        assertTrue(transferExcludes.contains("attachments/"))
+        assertFalse(transferExcludes.contains("attachments/"))
     }
 }

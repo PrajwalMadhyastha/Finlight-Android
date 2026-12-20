@@ -90,7 +90,8 @@ class NotificationHelperTest : BaseViewModelTest() {
         val backupTime = System.currentTimeMillis()
         val sdf = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault())
         val formattedTime = sdf.format(Date(backupTime))
-        val expectedText = "Your Finlight data was successfully backed up at $formattedTime."
+        val expectedText =
+            "Your Finlight data and settings were backed up at $formattedTime (receipt photos excluded from cloud backup)."
 
         // Act
         NotificationHelper.showAutoBackupNotification(context, backupTime)
