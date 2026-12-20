@@ -36,12 +36,14 @@ import io.pm.finlight.utils.DispatcherProvider
 import io.pm.finlight.utils.FormatUtils
 import io.pm.finlight.utils.IWorkScheduler
 import io.pm.finlight.utils.SecureLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.OutputStream
 import java.util.*
 
 sealed class ScanResult {
@@ -1188,5 +1190,91 @@ class SettingsViewModel(
 
     fun clearRepairResultMessage() {
         _repairResultMessage.value = null
+    }
+
+    private suspend fun writeExportToUri(
+        targetUri: Uri,
+        errorMessage: String,
+        block: suspend (OutputStream) -> String,
+    ) {
+        try {
+            val outputStream = context.contentResolver.openOutputStream(targetUri)
+            if (outputStream == null) {
+                _uiEvent.send(errorMessage)
+                return
+            }
+            val message =
+                outputStream.use { stream ->
+                    block(stream)
+                }
+            _uiEvent.send(message)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            _uiEvent.send(errorMessage)
+        }
+    }
+
+    private fun launchFileExport(
+        targetUri: Uri,
+        errorMessage: String,
+        block: suspend (OutputStream) -> String,
+    ) {
+        viewModelScope.launch(dispatchers.io) {
+            writeExportToUri(targetUri, errorMessage, block)
+        }
+    }
+
+    fun exportDataToJson(targetUri: Uri) {
+        launchFileExport(targetUri, errorMessage = "Error saving file.") { stream ->
+            if (DataExportService.exportToJson(context, stream)) {
+                "Data exported successfully!"
+            } else {
+                "Error exporting data."
+            }
+        }
+    }
+
+    fun exportDataToCsv(targetUri: Uri) {
+        viewModelScope.launch(dispatchers.io) {
+            try {
+                val csvString = DataExportService.exportToCsvString(context)
+                if (csvString == null) {
+                    _uiEvent.send("Error exporting CSV data.")
+                } else {
+                    writeExportToUri(targetUri, errorMessage = "Error saving CSV file.") { stream ->
+                        stream.write(csvString.toByteArray(Charsets.UTF_8))
+                        "CSV exported successfully!"
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _uiEvent.send("Error exporting CSV data.")
+            }
+        }
+    }
+
+    fun saveCsvTemplate(targetUri: Uri) {
+        launchFileExport(targetUri, errorMessage = "Error saving template.") { stream ->
+            stream.write(DataExportService.getCsvTemplateString().toByteArray(Charsets.UTF_8))
+            "Template saved!"
+        }
+    }
+
+    fun importDataFromJson(sourceUri: Uri) {
+        viewModelScope.launch(dispatchers.io) {
+            try {
+                if (DataExportService.importDataFromJson(context, sourceUri)) {
+                    _uiEvent.send("Data imported successfully! Please restart the app.")
+                } else {
+                    _uiEvent.send("Failed to import data.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _uiEvent.send("Failed to import data.")
+            }
+        }
     }
 }

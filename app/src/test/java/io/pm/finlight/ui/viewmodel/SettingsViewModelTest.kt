@@ -6,9 +6,13 @@ package io.pm.finlight.ui.viewmodel
 import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
+import android.content.ContentResolver
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import kotlinx.coroutines.CancellationException
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 import androidx.core.content.ContextCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -2755,4 +2759,196 @@ class SettingsViewModelTest : BaseViewModelTest() {
                 ShadowLog.clear()
             }
         }
+
+    @Test
+    fun `exportDataToJson emits success and error events and rethrows cancellation`() =
+        runTest {
+            initializeViewModel()
+            mockkObject(DataExportService)
+            val uri = Uri.parse("content://com.finlight.test/export.json")
+            val resolver = mockkResolverWithNullAndStream()
+
+            viewModel.uiEvent.test {
+                // Success
+                coEvery { DataExportService.exportToJson(any(), any()) } returns true
+                viewModel.exportDataToJson(uri)
+                advanceUntilIdle()
+                assertEquals("Data exported successfully!", awaitItem())
+
+                // exportToJson returns false
+                coEvery { DataExportService.exportToJson(any(), any()) } returns false
+                viewModel.exportDataToJson(uri)
+                advanceUntilIdle()
+                assertEquals("Error exporting data.", awaitItem())
+
+                // openOutputStream throws IOException
+                io.mockk.every { resolver.openOutputStream(uri) } throws IOException("disk full")
+                viewModel.exportDataToJson(uri)
+                advanceUntilIdle()
+                assertEquals("Error saving file.", awaitItem())
+
+                // openOutputStream returns null
+                io.mockk.every { resolver.openOutputStream(uri) } returns null
+                viewModel.exportDataToJson(uri)
+                advanceUntilIdle()
+                assertEquals("Error saving file.", awaitItem())
+
+                // CancellationException is rethrown without emitting an error event
+                io.mockk.every { resolver.openOutputStream(uri) } returns ByteArrayOutputStream()
+                coEvery { DataExportService.exportToJson(any(), any()) } throws CancellationException("cancelled")
+                viewModel.exportDataToJson(uri)
+                advanceUntilIdle()
+                expectNoEvents()
+            }
+        }
+
+    @Test
+    fun `exportDataToCsv emits success and error events and rethrows cancellation`() =
+        runTest {
+            initializeViewModel()
+            mockkObject(DataExportService)
+            val uri = Uri.parse("content://com.finlight.test/export.csv")
+            val resolver = mockkResolverWithNullAndStream()
+
+            viewModel.uiEvent.test {
+                // Success
+                val out = ByteArrayOutputStream()
+                io.mockk.every { resolver.openOutputStream(uri) } returns out
+                coEvery { DataExportService.exportToCsvString(any()) } returns "a,b\n1,2\n"
+                viewModel.exportDataToCsv(uri)
+                advanceUntilIdle()
+                assertEquals("CSV exported successfully!", awaitItem())
+                assertEquals("a,b\n1,2\n", out.toString(Charsets.UTF_8.name()))
+
+                // exportToCsvString returns null
+                coEvery { DataExportService.exportToCsvString(any()) } returns null
+                viewModel.exportDataToCsv(uri)
+                advanceUntilIdle()
+                assertEquals("Error exporting CSV data.", awaitItem())
+
+                // exportToCsvString throws non-cancellation exception (outer catch)
+                coEvery { DataExportService.exportToCsvString(any()) } throws IOException("db read failed")
+                viewModel.exportDataToCsv(uri)
+                advanceUntilIdle()
+                assertEquals("Error exporting CSV data.", awaitItem())
+
+                // openOutputStream returns null (must emit error, never silent success)
+                coEvery { DataExportService.exportToCsvString(any()) } returns "a,b\n"
+                io.mockk.every { resolver.openOutputStream(uri) } returns null
+                viewModel.exportDataToCsv(uri)
+                advanceUntilIdle()
+                assertEquals("Error saving CSV file.", awaitItem())
+
+                // openOutputStream throws IOException
+                io.mockk.every { resolver.openOutputStream(uri) } throws IOException("write failed")
+                viewModel.exportDataToCsv(uri)
+                advanceUntilIdle()
+                assertEquals("Error saving CSV file.", awaitItem())
+
+                // exportToCsvString throws CancellationException
+                coEvery { DataExportService.exportToCsvString(any()) } throws CancellationException("cancelled")
+                viewModel.exportDataToCsv(uri)
+                advanceUntilIdle()
+                expectNoEvents()
+            }
+        }
+
+    @Test
+    fun `saveCsvTemplate emits success and error events and rethrows cancellation`() =
+        runTest {
+            initializeViewModel()
+            mockkObject(DataExportService)
+            val uri = Uri.parse("content://com.finlight.test/template.csv")
+            val resolver = mockkResolverWithNullAndStream()
+
+            viewModel.uiEvent.test {
+                val out = ByteArrayOutputStream()
+                io.mockk.every { resolver.openOutputStream(uri) } returns out
+                io.mockk.every { DataExportService.getCsvTemplateString() } returns "header\n"
+                viewModel.saveCsvTemplate(uri)
+                advanceUntilIdle()
+                assertEquals("Template saved!", awaitItem())
+                assertEquals("header\n", out.toString(Charsets.UTF_8.name()))
+
+                // openOutputStream returns null (must emit error, never silent success)
+                io.mockk.every { resolver.openOutputStream(uri) } returns null
+                viewModel.saveCsvTemplate(uri)
+                advanceUntilIdle()
+                assertEquals("Error saving template.", awaitItem())
+
+                // openOutputStream throws IOException
+                io.mockk.every { resolver.openOutputStream(uri) } throws IOException("no space")
+                viewModel.saveCsvTemplate(uri)
+                advanceUntilIdle()
+                assertEquals("Error saving template.", awaitItem())
+
+                // CancellationException is rethrown without emitting
+                io.mockk.every { resolver.openOutputStream(uri) } returns ByteArrayOutputStream()
+                io.mockk.every { DataExportService.getCsvTemplateString() } throws CancellationException("cancelled")
+                viewModel.saveCsvTemplate(uri)
+                advanceUntilIdle()
+                expectNoEvents()
+            }
+        }
+
+    @Test
+    fun `importDataFromJson emits success and failure events and rethrows cancellation`() =
+        runTest {
+            initializeViewModel()
+            mockkObject(DataExportService)
+            val uri = Uri.parse("content://com.finlight.test/import.json")
+
+            viewModel.uiEvent.test {
+                coEvery { DataExportService.importDataFromJson(any(), uri) } returns true
+                viewModel.importDataFromJson(uri)
+                advanceUntilIdle()
+                assertEquals("Data imported successfully! Please restart the app.", awaitItem())
+
+                coEvery { DataExportService.importDataFromJson(any(), uri) } returns false
+                viewModel.importDataFromJson(uri)
+                advanceUntilIdle()
+                assertEquals("Failed to import data.", awaitItem())
+
+                coEvery { DataExportService.importDataFromJson(any(), uri) } throws IOException("corrupt")
+                viewModel.importDataFromJson(uri)
+                advanceUntilIdle()
+                assertEquals("Failed to import data.", awaitItem())
+
+                coEvery { DataExportService.importDataFromJson(any(), uri) } throws CancellationException("cancelled")
+                viewModel.importDataFromJson(uri)
+                advanceUntilIdle()
+                expectNoEvents()
+            }
+        }
+
+    private fun mockkResolverWithNullAndStream(): ContentResolver {
+        val resolver = io.mockk.mockk<ContentResolver>(relaxed = true)
+        io.mockk.every { resolver.openOutputStream(any()) } returns ByteArrayOutputStream()
+        val spyApp = io.mockk.spyk(applicationContext)
+        io.mockk.every { spyApp.contentResolver } returns resolver
+        viewModel =
+            SettingsViewModel(
+                application = spyApp,
+                settingsRepository = settingsRepository,
+                transactionRepository = transactionRepository,
+                merchantMappingRepository = merchantMappingRepository,
+                accountRepository = accountRepository,
+                categoryRepository = categoryRepository,
+                smsRepository = smsRepository,
+                autoSaveSmsTransactionUseCase = autoSaveSmsTransactionUseCase,
+                smsClassifier = smsClassifier,
+                tagRepository = tagRepository,
+                splitTransactionRepository = splitTransactionRepository,
+                merchantRenameRuleRepository = merchantRenameRuleRepository,
+                merchantCategoryMappingRepository = merchantCategoryMappingRepository,
+                customSmsRuleRepository = customSmsRuleRepository,
+                ignoreRuleRepository = ignoreRuleRepository,
+                smsParseTemplateProvider = smsParseTemplateProvider,
+                nerExtractorProvider = { nerExtractor },
+                transactionRunner = transactionRunner,
+                dispatchers = TestDispatcherProvider(testDispatcher),
+                workScheduler = workScheduler,
+            )
+        return resolver
+    }
 }

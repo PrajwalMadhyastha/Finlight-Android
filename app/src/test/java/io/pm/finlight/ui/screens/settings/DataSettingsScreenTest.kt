@@ -1,13 +1,20 @@
 package io.pm.finlight.ui.screens.settings
 
+import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.core.app.ActivityOptionsCompat
 import androidx.navigation.NavController
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import io.pm.finlight.TestApplication
 import io.pm.finlight.ui.components.HelpContentRegistry
 import io.pm.finlight.ui.viewmodel.SettingsViewModel
@@ -91,5 +98,57 @@ class DataSettingsScreenTest {
         assertTrue(body.contains("receipt photos are excluded from cloud backup"))
         assertTrue(body.contains("phone-to-phone transfer"))
         assertFalse(body.contains("Google Drive", ignoreCase = true))
+    }
+
+    @Test
+    fun dataSettingsScreen_activityResultCallbacksDelegateToSettingsViewModel() {
+        val navController = mockk<NavController>(relaxed = true)
+        val settingsViewModel = createMockSettingsViewModel()
+        val testUri = Uri.parse("content://com.finlight.test/file")
+        val registryOwner =
+            object : ActivityResultRegistryOwner {
+                override val activityResultRegistry =
+                    object : ActivityResultRegistry() {
+                        @Suppress("UNCHECKED_CAST")
+                        override fun <I, O> onLaunch(
+                            requestCode: Int,
+                            contract: ActivityResultContract<I, O>,
+                            input: I,
+                            options: ActivityOptionsCompat?,
+                        ) {
+                            dispatchResult(requestCode, testUri as O)
+                        }
+                    }
+            }
+
+        composeTestRule.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(
+                LocalActivityResultRegistryOwner provides registryOwner,
+            ) {
+                DataSettingsScreen(
+                    navController = navController,
+                    settingsViewModel = settingsViewModel,
+                )
+            }
+        }
+
+        // JSON export
+        composeTestRule.onNodeWithText("Export Data (JSON)").performClick()
+        verify(exactly = 1) { settingsViewModel.exportDataToJson(testUri) }
+
+        // CSV export
+        composeTestRule.onNodeWithText("Export Transactions (CSV)").performClick()
+        verify(exactly = 1) { settingsViewModel.exportDataToCsv(testUri) }
+
+        // JSON import (opens confirmation dialog first)
+        composeTestRule.onNodeWithText("Import from JSON").performClick()
+        composeTestRule.onNodeWithText("Wipe and Import").performClick()
+        verify(exactly = 1) { settingsViewModel.importDataFromJson(testUri) }
+
+        // CSV template export (opens CSV info dialog first)
+        composeTestRule.onNodeWithText("Import from CSV").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Export Template File").performScrollTo().performClick()
+        verify(exactly = 1) { settingsViewModel.saveCsvTemplate(testUri) }
     }
 }

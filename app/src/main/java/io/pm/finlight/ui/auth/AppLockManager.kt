@@ -12,11 +12,18 @@ import kotlinx.coroutines.flow.asStateFlow
  * configuration changes while re-locking after the process backgrounds for [autoLockTimeoutMs].
  */
 class AppLockManager(
-    private val autoLockTimeoutMs: Long = 0L,
+    private val autoLockTimeoutMs: Long = DEFAULT_AUTO_LOCK_TIMEOUT_MS,
     private val elapsedTimeProvider: () -> Long = { SystemClock.elapsedRealtime() },
 ) : DefaultLifecycleObserver {
+    companion object {
+        const val DEFAULT_AUTO_LOCK_TIMEOUT_MS: Long = 60_000L
+    }
+
     private val _isUnlocked = MutableStateFlow(false)
     val isUnlocked: StateFlow<Boolean> = _isUnlocked.asStateFlow()
+
+    private val _hasUnlockedOnce = MutableStateFlow(false)
+    val hasUnlockedOnce: StateFlow<Boolean> = _hasUnlockedOnce.asStateFlow()
 
     // Nullable sentinel (null = not backgrounded) avoids collision with 0L unit-test clocks
     @Volatile
@@ -24,6 +31,8 @@ class AppLockManager(
 
     fun onUnlockSuccess() {
         backgroundTimestamp = null
+        // Flip history before unlock so no collector observes isUnlocked == true && hasUnlockedOnce == false
+        _hasUnlockedOnce.value = true
         _isUnlocked.value = true
     }
 
