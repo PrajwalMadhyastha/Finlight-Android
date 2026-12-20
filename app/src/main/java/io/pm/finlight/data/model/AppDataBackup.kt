@@ -8,6 +8,7 @@ package io.pm.finlight.data.model
 import io.pm.finlight.*
 import io.pm.finlight.data.db.entity.AccountAlias
 import io.pm.finlight.data.db.entity.DeletedSmsHash
+import io.pm.finlight.data.db.entity.GoalContribution
 import io.pm.finlight.data.db.entity.GoalTransactionLink
 import io.pm.finlight.data.db.entity.MergeRecord
 import io.pm.finlight.data.db.entity.Trip
@@ -35,11 +36,14 @@ data class AppDataBackup(
     val tags: List<Tag> = emptyList(),
     val transactionTagCrossRefs: List<TransactionTagCrossRef> = emptyList(),
     val goals: List<Goal> = emptyList(),
+    val goalContributions: List<GoalContribution> = emptyList(),
     val goalTransactionLinks: List<GoalTransactionLink> = emptyList(),
     val trips: List<Trip> = emptyList(),
     val accountAliases: List<AccountAlias> = emptyList(),
-    // --- Phase 3: App-Learned Recurring Patterns ---
+    val transactionImages: List<TransactionImage> = emptyList(),
+    // --- Phase 3: App-Learned Recurring Patterns & Rules ---
     val recurringPatterns: List<RecurringPattern> = emptyList(),
+    val recurringTransactions: List<RecurringTransaction> = emptyList(),
     // --- Phase 4: User Profile & Budgets ---
     val userName: String? = null,
     val homeCurrency: String? = null,
@@ -51,6 +55,7 @@ data class AppDataBackup(
     // --- Phase 6: App Customization & Settings Preferences ---
     val selectedAppTheme: String? = null,
     val dashboardCardOrder: String? = null,
+    val dashboardVisibleCards: String? = null,
     val travelModeSettings: String? = null,
     val smsScanStartDate: Long? = null,
     val dismissedMergeSuggestions: Set<String> = emptySet(),
@@ -58,6 +63,13 @@ data class AppDataBackup(
     val excludedExpenseMonths: Set<String> = emptySet(),
     val appLockEnabled: Boolean? = null,
     val privacyModeEnabled: Boolean? = null,
+    val simulatorPrivacyModeEnabled: Boolean? = null,
+    val recurringTransactionsEnabled: Boolean? = null,
+    val goalIncomeThreshold: Int? = null,
+    val goalNudgesEnabled: Boolean? = null,
+    val googleDriveBackupEnabled: Boolean? = null,
+    val autoBackupEnabled: Boolean? = null,
+    val autoBackupNotificationEnabled: Boolean? = null,
     // Notification Schedules & Preferences
     val dailyReportEnabled: Boolean? = null,
     val dailyReportHour: Int? = null,

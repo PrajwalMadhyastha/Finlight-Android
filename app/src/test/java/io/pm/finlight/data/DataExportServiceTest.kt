@@ -19,6 +19,7 @@ import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.data.db.dao.*
 import io.pm.finlight.data.db.entity.AccountAlias
 import io.pm.finlight.data.db.entity.DeletedSmsHash
+import io.pm.finlight.data.db.entity.GoalContribution
 import io.pm.finlight.data.db.entity.MergeRecord
 import io.pm.finlight.data.db.entity.MergeType
 import io.pm.finlight.data.db.entity.Trip
@@ -78,9 +79,11 @@ class DataExportServiceTest : BaseViewModelTest() {
     private val smsParseTemplateDao: SmsParseTemplateDao = mockk(relaxed = true)
     private val tagDao: TagDao = mockk(relaxed = true)
     private val goalDao: GoalDao = mockk(relaxed = true)
+    private val goalContributionDao: GoalContributionDao = mockk(relaxed = true)
     private val tripDao: TripDao = mockk(relaxed = true)
     private val accountAliasDao: AccountAliasDao = mockk(relaxed = true)
     private val recurringPatternDao: RecurringPatternDao = mockk(relaxed = true)
+    private val recurringTransactionDao: RecurringTransactionDao = mockk(relaxed = true)
     private val goalTransactionLinkDao: GoalTransactionLinkDao = mockk(relaxed = true)
     private val deletedSmsHashDao: DeletedSmsHashDao = mockk(relaxed = true)
     private val mergeRecordDao: MergeRecordDao = mockk(relaxed = true)
@@ -112,9 +115,11 @@ class DataExportServiceTest : BaseViewModelTest() {
         every { db.smsParseTemplateDao() } returns smsParseTemplateDao
         every { db.tagDao() } returns tagDao
         every { db.goalDao() } returns goalDao
+        every { db.goalContributionDao() } returns goalContributionDao
         every { db.tripDao() } returns tripDao
         every { db.accountAliasDao() } returns accountAliasDao
         every { db.recurringPatternDao() } returns recurringPatternDao
+        every { db.recurringTransactionDao() } returns recurringTransactionDao
         every { db.goalTransactionLinkDao() } returns goalTransactionLinkDao
         every { db.deletedSmsHashDao() } returns deletedSmsHashDao
         every { db.mergeRecordDao() } returns mergeRecordDao
@@ -2093,5 +2098,196 @@ class DataExportServiceTest : BaseViewModelTest() {
             } finally {
                 tempFile.delete()
             }
+        }
+
+    private fun writeSnapshotAndRestore(backupData: AppDataBackup): Boolean {
+        val snapshotFile = DataExportService.getSnapshotFile(context)
+        GZIPOutputStream(FileOutputStream(snapshotFile)).use { gzip ->
+            gzip.write(Json.encodeToString(AppDataBackup.serializer(), backupData).toByteArray())
+        }
+        return kotlinx.coroutines.runBlocking {
+            DataExportService.restoreFromBackupSnapshot(context)
+        }
+    }
+
+    private fun buildMinimalBackup(
+        transactionImages: List<TransactionImage> = emptyList(),
+        recurringTransactions: List<RecurringTransaction> = emptyList(),
+        goalContributions: List<GoalContribution> = emptyList(),
+    ): AppDataBackup =
+        AppDataBackup(
+            transactions = emptyList(),
+            accounts = emptyList(),
+            categories = emptyList(),
+            budgets = emptyList(),
+            merchantMappings = emptyList(),
+            transactionImages = transactionImages,
+            recurringTransactions = recurringTransactions,
+            goalContributions = goalContributions,
+        )
+
+    private fun stubNewEntityDaosForExport(
+        recurringTransactions: List<RecurringTransaction>,
+        goalContributions: List<GoalContribution>,
+        transactionImages: List<TransactionImage>,
+    ) {
+        coEvery { recurringTransactionDao.getAllRulesList() } returns recurringTransactions
+        coEvery { goalContributionDao.getAll() } returns goalContributions
+        coEvery { transactionQueryDao.getAllImages() } returns transactionImages
+    }
+
+    @Test
+    fun `exportToJsonString and restoreFromBackupSnapshot round trip missing entities and 8 DataStore keys`() =
+        runTest {
+            setupMockData()
+            val attachmentsDir = File(context.filesDir, "attachments").apply { mkdirs() }
+            val receiptFile = File(attachmentsDir, "receipt_1.jpg").apply { writeText("img-bytes") }
+
+            val recurringRule =
+                RecurringTransaction(
+                    id = 7,
+                    description = "Rent",
+                    amount = 1500.0,
+                    transactionType = TransactionType.EXPENSE,
+                    recurrenceInterval = "Monthly",
+                    startDate = 1000L,
+                    lastRunDate = null,
+                    accountId = 1,
+                    categoryId = 1,
+                )
+            val contribution =
+                GoalContribution(
+                    id = 9,
+                    goalId = 1,
+                    amount = 250.0,
+                    date = 2000L,
+                    description = "Monthly top-up",
+                )
+            val imageRow = TransactionImage(id = 11, transactionId = 1, imageUri = receiptFile.absolutePath)
+
+            stubNewEntityDaosForExport(
+                recurringTransactions = listOf(recurringRule),
+                goalContributions = listOf(contribution),
+                transactionImages = listOf(imageRow),
+            )
+
+            context.financeSettingsDataStore.edit { prefs ->
+                prefs[stringPreferencesKey("dashboard_visible_cards")] = "BUDGET,ACCOUNTS"
+                prefs[booleanPreferencesKey("recurring_transactions_enabled")] = true
+                prefs[intPreferencesKey("goal_income_threshold")] = 50000
+                prefs[booleanPreferencesKey("goal_nudges_enabled")] = false
+                prefs[booleanPreferencesKey("simulator_privacy_mode_enabled")] = true
+                prefs[booleanPreferencesKey("google_drive_backup_enabled")] = false
+                prefs[booleanPreferencesKey("auto_backup_enabled")] = true
+                prefs[booleanPreferencesKey("auto_backup_notification_enabled")] = false
+            }
+
+            try {
+                val jsonString = DataExportService.exportToJsonString(context)
+                assertNotNull(jsonString)
+                val decoded = Json.decodeFromString(AppDataBackup.serializer(), jsonString!!)
+
+                assertEquals(listOf(recurringRule), decoded.recurringTransactions)
+                assertEquals(listOf(contribution), decoded.goalContributions)
+                assertEquals(listOf(imageRow), decoded.transactionImages)
+                assertEquals("BUDGET,ACCOUNTS", decoded.dashboardVisibleCards)
+                assertEquals(true, decoded.recurringTransactionsEnabled)
+                assertEquals(50000, decoded.goalIncomeThreshold)
+                assertEquals(false, decoded.goalNudgesEnabled)
+                assertEquals(true, decoded.simulatorPrivacyModeEnabled)
+                assertEquals(false, decoded.googleDriveBackupEnabled)
+                assertEquals(true, decoded.autoBackupEnabled)
+                assertEquals(false, decoded.autoBackupNotificationEnabled)
+
+                // Clear DataStore and restore from snapshot
+                context.financeSettingsDataStore.edit { it.clear() }
+                assertTrue(writeSnapshotAndRestore(decoded))
+
+                coVerify { recurringTransactionDao.insertAll(listOf(recurringRule)) }
+                coVerify { goalContributionDao.insertAll(listOf(contribution)) }
+                coVerify { transactionWriteDao.insertAllImages(listOf(imageRow)) }
+                coVerify { goalContributionDao.deleteAll() }
+                coVerify { recurringTransactionDao.deleteAll() }
+
+                val restoredPrefs = context.financeSettingsDataStore.data.first()
+                assertEquals("BUDGET,ACCOUNTS", restoredPrefs[stringPreferencesKey("dashboard_visible_cards")])
+                assertEquals(true, restoredPrefs[booleanPreferencesKey("recurring_transactions_enabled")])
+                assertEquals(50000, restoredPrefs[intPreferencesKey("goal_income_threshold")])
+                assertEquals(false, restoredPrefs[booleanPreferencesKey("goal_nudges_enabled")])
+                assertEquals(true, restoredPrefs[booleanPreferencesKey("simulator_privacy_mode_enabled")])
+                assertEquals(false, restoredPrefs[booleanPreferencesKey("google_drive_backup_enabled")])
+                assertEquals(true, restoredPrefs[booleanPreferencesKey("auto_backup_enabled")])
+                assertEquals(false, restoredPrefs[booleanPreferencesKey("auto_backup_notification_enabled")])
+            } finally {
+                receiptFile.delete()
+                attachmentsDir.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun `restoreFromBackupSnapshot rebases D2D images and drops missing blank dot or directory rows`() =
+        runTest {
+            val attachmentsDir = File(context.filesDir, "attachments").apply { mkdirs() }
+            val rebasedFile = File(attachmentsDir, "d2d_receipt.jpg").apply { writeText("photo") }
+            val subDir = File(attachmentsDir, "nested_dir").apply { mkdirs() }
+
+            val images =
+                listOf(
+                    TransactionImage(id = 1, transactionId = 10, imageUri = rebasedFile.absolutePath),
+                    TransactionImage(id = 2, transactionId = 10, imageUri = "/data/user/99/io.pm.finlight/files/attachments/d2d_receipt.jpg"),
+                    TransactionImage(id = 3, transactionId = 10, imageUri = "/data/user/99/io.pm.finlight/files/attachments/missing.jpg"),
+                    TransactionImage(id = 4, transactionId = 10, imageUri = ""),
+                    TransactionImage(id = 5, transactionId = 10, imageUri = "/"),
+                    TransactionImage(id = 6, transactionId = 10, imageUri = "."),
+                    TransactionImage(id = 7, transactionId = 10, imageUri = ".."),
+                    TransactionImage(id = 8, transactionId = 10, imageUri = subDir.absolutePath),
+                )
+
+            val insertedImagesSlot = slot<List<TransactionImage>>()
+            coEvery { transactionWriteDao.insertAllImages(capture(insertedImagesSlot)) } just runs
+
+            try {
+                assertTrue(writeSnapshotAndRestore(buildMinimalBackup(transactionImages = images)))
+
+                val restored = insertedImagesSlot.captured
+                assertEquals(2, restored.size)
+                assertEquals(rebasedFile.absolutePath, restored[0].imageUri)
+                assertEquals(rebasedFile.absolutePath, restored[1].imageUri)
+            } finally {
+                attachmentsDir.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun `restoreFromBackupSnapshot decodes legacy payload omitting new fields without overwriting preferences`() =
+        runTest {
+            context.financeSettingsDataStore.edit { prefs ->
+                prefs[stringPreferencesKey("dashboard_visible_cards")] = "EXISTING_CARDS"
+                prefs[booleanPreferencesKey("auto_backup_enabled")] = false
+            }
+
+            val legacyJson =
+                """
+                {
+                    "transactions": [],
+                    "accounts": [],
+                    "categories": [],
+                    "budgets": [],
+                    "merchantMappings": []
+                }
+                """.trimIndent()
+            val snapshotFile = DataExportService.getSnapshotFile(context)
+            GZIPOutputStream(FileOutputStream(snapshotFile)).use { gzip ->
+                gzip.write(legacyJson.toByteArray())
+            }
+
+            assertTrue(DataExportService.restoreFromBackupSnapshot(context))
+
+            val prefs = context.financeSettingsDataStore.data.first()
+            assertEquals("EXISTING_CARDS", prefs[stringPreferencesKey("dashboard_visible_cards")])
+            assertEquals(false, prefs[booleanPreferencesKey("auto_backup_enabled")])
+            coVerify { transactionWriteDao.insertAllImages(emptyList()) }
+            coVerify { goalContributionDao.insertAll(emptyList()) }
+            coVerify { recurringTransactionDao.insertAll(emptyList()) }
         }
 }

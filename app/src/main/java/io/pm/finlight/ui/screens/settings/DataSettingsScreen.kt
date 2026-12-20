@@ -269,7 +269,7 @@ fun DataSettingsScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
                     SettingsToggleItem(
                         title = "Automatic Daily Backup",
-                        subtitle = "Backup your data to Google Drive daily",
+                        subtitle = "Backs up your data & settings to Google backup (excludes receipt photos)",
                         icon = Icons.Default.CloudUpload,
                         checked = isAutoBackupEnabled,
                         onCheckedChange = { settingsViewModel.setAutoBackupEnabled(it) },
@@ -311,7 +311,7 @@ fun DataSettingsScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
                     SettingsActionItem(
                         text = "Create Backup Snapshot",
-                        subtitle = "Last cloud backup: $lastBackupFormatted",
+                        subtitle = "Last backup: $lastBackupFormatted",
                         icon = Icons.Default.Save,
                         onClick = { settingsViewModel.createBackupSnapshot() },
                     )
@@ -510,16 +510,11 @@ private fun BackupSnapshotSuccessDialog(onDismiss: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text(
-                    "Your secure local snapshot is ready. We've notified the Android Backup Manager to back this file up to your Google Drive.",
+                    "Your local snapshot is ready. Android Backup has been notified to include your data and settings in your Google backup (receipt photos are excluded from cloud backup and only copied during phone-to-phone transfer).",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    buildString {
-                        append("Please Note: We don't control *when* this cloud backup happens. To force it immediately:\n")
-                        append("1. Go to your phone's Settings.\n")
-                        append("2. Search for 'Backup'.\n")
-                        append("3. Find and tap the 'Back up now' button.")
-                    },
+                    "Please Note: Android controls when backups run. To trigger one now:\n1. Go to your phone's Settings.\n2. Search for 'Backup'.\n3. Tap 'Back up now'.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 22.sp,
                 )

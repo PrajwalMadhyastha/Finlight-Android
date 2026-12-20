@@ -7,21 +7,27 @@ import android.app.backup.BackupAgentHelper
 import android.app.backup.BackupDataInput
 import android.app.backup.BackupDataOutput
 import android.app.backup.FileBackupHelper
+import android.app.backup.FullBackupDataOutput
 import android.os.ParcelFileDescriptor
+import io.pm.finlight.data.DataExportService
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.utils.NotificationHelper
 import io.pm.finlight.utils.SecureLog
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 class FinlightBackupAgent : BackupAgentHelper() {
     companion object {
         // A unique tag for Logcat filtering
         private const val TAG = "FinlightBackup"
 
-        // Relative paths from filesDir for DataStore files
+        // Relative paths from filesDir for DataStore and snapshot files
         private const val DATASTORE_PREFS_FILE = "datastore/finance_app_settings.preferences_pb"
         private const val DATASTORE_BACKUP_KEY = "finlight_datastore_prefs"
+        private const val SNAPSHOT_FILE_NAME = DataExportService.SNAPSHOT_FILE_NAME
+        private const val FILES_BACKUP_KEY = "finlight_files"
+        private const val SNAPSHOT_TIMEOUT_MS = 30_000L
     }
 
     override fun onCreate() {
@@ -33,6 +39,18 @@ class FinlightBackupAgent : BackupAgentHelper() {
             addHelper(DATASTORE_BACKUP_KEY, it)
             SecureLog.d(TAG, "onCreate: FileBackupHelper added for DataStore files.")
         }
+
+        // Retained under stable pre-#459 key for legacy key/value backup/restore compatibility
+        FileBackupHelper(this, SNAPSHOT_FILE_NAME).also {
+            addHelper(FILES_BACKUP_KEY, it)
+            SecureLog.d(TAG, "onCreate: FileBackupHelper added for $SNAPSHOT_FILE_NAME.")
+        }
+    }
+
+    override fun onFullBackup(data: FullBackupDataOutput?) {
+        performBackupWithSnapshot("onFullBackup") {
+            super.onFullBackup(data)
+        }
     }
 
     override fun onBackup(
@@ -40,39 +58,71 @@ class FinlightBackupAgent : BackupAgentHelper() {
         data: BackupDataOutput?,
         newState: ParcelFileDescriptor?,
     ) {
-        SecureLog.d(TAG, "onBackup: Starting backup process...")
+        performBackupWithSnapshot("onBackup") {
+            super.onBackup(oldState, data, newState)
+        }
+    }
+
+    private fun performBackupWithSnapshot(
+        label: String,
+        invokeSuperBackup: () -> Unit,
+    ) {
+        SecureLog.d(TAG, "$label: Starting backup process...")
         val backupSettingsRepository = ServiceLocator.provideBackupSettingsRepository(applicationContext)
 
-        // Capture timestamp to use for both saving and notification
-        val backupTime = System.currentTimeMillis()
-
-        // 1. Save the timestamp
-        runBlocking {
-            backupSettingsRepository.saveLastBackupTimestamp(backupTime)
-        }
-        SecureLog.i(TAG, "onBackup: Last backup timestamp saved.")
-
-        // 2. Let the system helpers do their work
-        try {
-            super.onBackup(oldState, data, newState)
-        } catch (e: Exception) {
-            SecureLog.e(TAG, "onBackup: System backup helper failed", e)
-        }
-
-        // 3. Trigger notification AFTER the backup is complete
-        try {
-            val notificationsEnabled =
+        // 1. Refresh backup_snapshot.gz with a bounded timeout to avoid hanging the backup agent
+        val snapshotOk =
+            try {
                 runBlocking {
-                    backupSettingsRepository.getAutoBackupNotificationEnabled().first()
+                    withTimeoutOrNull(SNAPSHOT_TIMEOUT_MS) {
+                        DataExportService.createBackupSnapshot(applicationContext)
+                    } ?: false
                 }
-            if (notificationsEnabled) {
-                NotificationHelper.showAutoBackupNotification(applicationContext, backupTime)
+            } catch (e: Exception) {
+                SecureLog.e(TAG, "$label: Failed to create backup snapshot", e)
+                false
             }
-        } catch (e: Exception) {
-            SecureLog.e(TAG, "Failed to send backup notification", e)
+        if (!snapshotOk) {
+            SecureLog.e(TAG, "$label: Snapshot creation failed or timed out.")
         }
 
-        SecureLog.d(TAG, "onBackup: Backup process finished.")
+        // 2. Capture timestamp and save only when snapshot creation succeeded
+        val backupTime = System.currentTimeMillis()
+        if (snapshotOk) {
+            try {
+                runBlocking { backupSettingsRepository.saveLastBackupTimestamp(backupTime) }
+                SecureLog.i(TAG, "$label: Last backup timestamp saved.")
+            } catch (e: Exception) {
+                SecureLog.e(TAG, "$label: Failed to save last backup timestamp", e)
+            }
+        }
+
+        // 3. Let the system transport run even if snapshot creation failed so settings still back up
+        val transportOk =
+            try {
+                invokeSuperBackup()
+                true
+            } catch (e: Exception) {
+                SecureLog.e(TAG, "$label: System backup helper failed", e)
+                false
+            }
+
+        // 4. Notify only when both snapshot creation and transport succeeded
+        if (snapshotOk && transportOk) {
+            try {
+                val notificationsEnabled =
+                    runBlocking {
+                        backupSettingsRepository.getAutoBackupNotificationEnabled().first()
+                    }
+                if (notificationsEnabled) {
+                    NotificationHelper.showAutoBackupNotification(applicationContext, backupTime)
+                }
+            } catch (e: Exception) {
+                SecureLog.e(TAG, "Failed to send backup notification", e)
+            }
+        }
+
+        SecureLog.d(TAG, "$label: Backup process finished.")
     }
 
     override fun onRestore(

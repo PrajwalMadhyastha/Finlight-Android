@@ -11,6 +11,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import io.pm.finlight.TransactionDetails
+import io.pm.finlight.TransactionImage
 import io.pm.finlight.data.db.AppDatabase
 import androidx.room.withTransaction
 import io.pm.finlight.data.model.AppDataBackup
@@ -38,6 +39,7 @@ import kotlinx.serialization.json.encodeToStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.util.Calendar
 import java.util.Date
@@ -194,11 +196,14 @@ object DataExportService {
                 tags = db.tagDao().getAllTagsList(),
                 transactionTagCrossRefs = db.transactionQueryDao().getAllCrossRefs(),
                 goals = db.goalDao().getAll(),
+                goalContributions = db.goalContributionDao().getAll(),
                 goalTransactionLinks = db.goalTransactionLinkDao().getAll(),
                 trips = db.tripDao().getAll(),
                 accountAliases = db.accountAliasDao().getAll(),
-                // --- Phase 3: Export App-Learned Recurring Patterns ---
+                transactionImages = db.transactionQueryDao().getAllImages(),
+                // --- Phase 3: Export App-Learned Recurring Patterns & Rules ---
                 recurringPatterns = db.recurringPatternDao().getAllPatterns(),
+                recurringTransactions = db.recurringTransactionDao().getAllRulesList(),
                 // --- Phase 5: Export SMS Lifecycle & Merge History ---
                 deletedSmsHashes = db.deletedSmsHashDao().getAll(),
                 mergeRecords = db.mergeRecordDao().getAll(),
@@ -226,6 +231,7 @@ object DataExportService {
 
         val selectedAppTheme = prefs?.get(stringPreferencesKey("selected_app_theme"))
         val dashboardCardOrder = prefs?.get(stringPreferencesKey("dashboard_card_order"))
+        val dashboardVisibleCards = prefs?.get(stringPreferencesKey("dashboard_visible_cards"))
         val travelModeSettings = prefs?.get(stringPreferencesKey("travel_mode_settings"))
         val smsScanStartDate = prefs?.get(longPreferencesKey("sms_scan_start_date"))
         val dismissedMergeSuggestions = prefs?.get(stringSetPreferencesKey("dismissed_merge_suggestions")) ?: emptySet()
@@ -233,6 +239,13 @@ object DataExportService {
         val excludedExpenseMonths = prefs?.get(stringSetPreferencesKey("excluded_expense_months")) ?: emptySet()
         val appLockEnabled = prefs?.get(booleanPreferencesKey("app_lock_enabled"))
         val privacyModeEnabled = prefs?.get(booleanPreferencesKey("privacy_mode_enabled"))
+        val simulatorPrivacyModeEnabled = prefs?.get(booleanPreferencesKey("simulator_privacy_mode_enabled"))
+        val recurringTransactionsEnabled = prefs?.get(booleanPreferencesKey("recurring_transactions_enabled"))
+        val goalIncomeThreshold = prefs?.get(intPreferencesKey("goal_income_threshold"))
+        val goalNudgesEnabled = prefs?.get(booleanPreferencesKey("goal_nudges_enabled"))
+        val googleDriveBackupEnabled = prefs?.get(booleanPreferencesKey("google_drive_backup_enabled"))
+        val autoBackupEnabled = prefs?.get(booleanPreferencesKey("auto_backup_enabled"))
+        val autoBackupNotificationEnabled = prefs?.get(booleanPreferencesKey("auto_backup_notification_enabled"))
 
         val dailyReportEnabled = prefs?.get(booleanPreferencesKey("daily_report_enabled"))
         val dailyReportHour = prefs?.get(intPreferencesKey("daily_report_hour"))
@@ -274,6 +287,7 @@ object DataExportService {
             overallBudgets = overallBudgets,
             selectedAppTheme = selectedAppTheme,
             dashboardCardOrder = dashboardCardOrder,
+            dashboardVisibleCards = dashboardVisibleCards,
             travelModeSettings = travelModeSettings,
             smsScanStartDate = smsScanStartDate,
             dismissedMergeSuggestions = dismissedMergeSuggestions,
@@ -281,6 +295,13 @@ object DataExportService {
             excludedExpenseMonths = excludedExpenseMonths,
             appLockEnabled = appLockEnabled,
             privacyModeEnabled = privacyModeEnabled,
+            simulatorPrivacyModeEnabled = simulatorPrivacyModeEnabled,
+            recurringTransactionsEnabled = recurringTransactionsEnabled,
+            goalIncomeThreshold = goalIncomeThreshold,
+            goalNudgesEnabled = goalNudgesEnabled,
+            googleDriveBackupEnabled = googleDriveBackupEnabled,
+            autoBackupEnabled = autoBackupEnabled,
+            autoBackupNotificationEnabled = autoBackupNotificationEnabled,
             dailyReportEnabled = dailyReportEnabled,
             dailyReportHour = dailyReportHour,
             dailyReportMinute = dailyReportMinute,
@@ -369,10 +390,12 @@ object DataExportService {
         backupData: AppDataBackup,
     ): Boolean {
         return try {
+            // Resolve attachment files before entering db.withTransaction to avoid holding SQLite write locks during disk I/O
+            val restorableImages = resolveRestorableTransactionImages(context, backupData.transactionImages)
             val db = AppDatabase.getInstance(context)
             db.withTransaction {
                 clearDatabase(db)
-                insertBackupEntities(db, backupData)
+                insertBackupEntities(db, backupData, restorableImages)
             }
             restorePreferences(context, backupData)
             true
@@ -384,12 +407,53 @@ object DataExportService {
         }
     }
 
+    private fun resolveRestorableTransactionImages(
+        context: Context,
+        images: List<TransactionImage>,
+    ): List<TransactionImage> {
+        if (images.isEmpty()) return emptyList()
+        val attachmentsDir = File(context.filesDir, "attachments")
+        val attachmentsCanonicalPrefix =
+            try {
+                attachmentsDir.canonicalPath + File.separator
+            } catch (e: IOException) {
+                Log.w("DataExportService", "Failed to resolve canonical attachments directory", e)
+                return emptyList()
+            }
+
+        return images.mapNotNull { image ->
+            if (image.imageUri.isBlank()) return@mapNotNull null
+            try {
+                val original = File(image.imageUri)
+                if (original.isFile && original.canonicalPath.startsWith(attachmentsCanonicalPrefix)) {
+                    image
+                } else {
+                    val fileName = original.name
+                    if (fileName.isBlank() || fileName == "." || fileName == "..") {
+                        return@mapNotNull null
+                    }
+                    val rebased = File(attachmentsDir, fileName)
+                    if (rebased.isFile && rebased.canonicalPath.startsWith(attachmentsCanonicalPrefix)) {
+                        image.copy(imageUri = rebased.absolutePath)
+                    } else {
+                        null
+                    }
+                }
+            } catch (e: IOException) {
+                Log.w("DataExportService", "Skipping malformed transaction image path during restore", e)
+                null
+            }
+        }
+    }
+
     private suspend fun clearDatabase(db: AppDatabase) {
         // Clear all data in the correct order (respecting foreign keys)
         db.mergeRecordDao().deleteAll()
         db.goalTransactionLinkDao().deleteAll()
+        db.goalContributionDao().deleteAll()
         db.splitTransactionDao().deleteAll()
-        db.transactionWriteDao().deleteAll() // Deletes transactions and their tag cross-refs via cascade
+        db.transactionWriteDao().deleteAll() // Deletes transactions, tag cross-refs, and images via cascade
+        db.recurringTransactionDao().deleteAll()
         db.tripDao().deleteAll()
         db.goalDao().deleteAll()
         db.accountAliasDao().deleteAll()
@@ -413,6 +477,7 @@ object DataExportService {
     private suspend fun insertBackupEntities(
         db: AppDatabase,
         backupData: AppDataBackup,
+        restorableImages: List<TransactionImage>,
     ) {
         // Base entities (no foreign key dependencies)
         db.accountDao().insertAll(backupData.accounts)
@@ -423,13 +488,16 @@ object DataExportService {
 
         // Entities depending on base entities
         db.accountAliasDao().insertAll(backupData.accountAliases)
+        db.recurringTransactionDao().insertAll(backupData.recurringTransactions)
         db.goalDao().insertAll(backupData.goals)
+        db.goalContributionDao().insertAll(backupData.goalContributions)
         db.tripDao().insertAll(backupData.trips)
         db.transactionWriteDao().insertAll(backupData.transactions)
 
         // Entities depending on transactions and tags/goals
         db.splitTransactionDao().insertAll(backupData.splitTransactions)
         db.transactionWriteDao().addTagsToTransaction(backupData.transactionTagCrossRefs)
+        db.transactionWriteDao().insertAllImages(restorableImages)
         db.goalTransactionLinkDao().insertAll(backupData.goalTransactionLinks)
         db.mergeRecordDao().insertAll(backupData.mergeRecords)
 
@@ -496,6 +564,7 @@ object DataExportService {
 
         backupData.selectedAppTheme?.let { prefs[stringPreferencesKey("selected_app_theme")] = it }
         backupData.dashboardCardOrder?.let { prefs[stringPreferencesKey("dashboard_card_order")] = it }
+        backupData.dashboardVisibleCards?.let { prefs[stringPreferencesKey("dashboard_visible_cards")] = it }
         backupData.travelModeSettings?.let { prefs[stringPreferencesKey("travel_mode_settings")] = it }
         backupData.smsScanStartDate?.let { prefs[longPreferencesKey("sms_scan_start_date")] = it }
         if (backupData.dismissedMergeSuggestions.isNotEmpty()) {
@@ -511,6 +580,10 @@ object DataExportService {
             prefs[booleanPreferencesKey("app_lock_enabled")] = enabled && canAuthenticateOnDevice(context)
         }
         backupData.privacyModeEnabled?.let { prefs[booleanPreferencesKey("privacy_mode_enabled")] = it }
+        backupData.simulatorPrivacyModeEnabled?.let { prefs[booleanPreferencesKey("simulator_privacy_mode_enabled")] = it }
+        backupData.recurringTransactionsEnabled?.let { prefs[booleanPreferencesKey("recurring_transactions_enabled")] = it }
+        backupData.goalIncomeThreshold?.let { prefs[intPreferencesKey("goal_income_threshold")] = it }
+        backupData.goalNudgesEnabled?.let { prefs[booleanPreferencesKey("goal_nudges_enabled")] = it }
     }
 
     private fun canAuthenticateOnDevice(context: Context): Boolean {
@@ -544,6 +617,9 @@ object DataExportService {
         backupData.autocaptureNotificationEnabled?.let { prefs[booleanPreferencesKey("autocapture_notification_enabled")] = it }
         backupData.unknownTransactionPopupEnabled?.let { prefs[booleanPreferencesKey("unknown_transaction_popup_enabled")] = it }
         backupData.smsIngestionEnabled?.let { prefs[booleanPreferencesKey("sms_ingestion_enabled")] = it }
+        backupData.googleDriveBackupEnabled?.let { prefs[booleanPreferencesKey("google_drive_backup_enabled")] = it }
+        backupData.autoBackupEnabled?.let { prefs[booleanPreferencesKey("auto_backup_enabled")] = it }
+        backupData.autoBackupNotificationEnabled?.let { prefs[booleanPreferencesKey("auto_backup_notification_enabled")] = it }
     }
 
     private fun restoreProfilePicture(
