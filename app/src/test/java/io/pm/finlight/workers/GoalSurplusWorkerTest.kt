@@ -140,21 +140,25 @@ class GoalSurplusWorkerTest {
         return Pair(prevYear, prevMonth)
     }
 
+    private suspend fun runSurplusWorkerAndExtractNotificationTexts(): Pair<String, String> {
+        val worker = SummaryWorkerTestFixtures.createWorker<GoalSurplusWorker>(context)
+        val result = worker.doWork()
+
+        assertEquals(ListenableWorker.Result.success(), result)
+        val notifications = getPostedNotifications()
+        assertTrue("Notification should be sent", notifications.isNotEmpty())
+        val notification = notifications.first()
+        val text = notification.extras.getString(Notification.EXTRA_TEXT).orEmpty()
+        val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+        return text to bigText
+    }
+
     @Test
     fun testDoWorkWithSurplus() =
         runTest {
             val (prevYear, prevMonth) = seedSurplusScenario()
 
-            val worker = SummaryWorkerTestFixtures.createWorker<GoalSurplusWorker>(context)
-
-            val result = worker.doWork()
-
-            assertEquals(ListenableWorker.Result.success(), result)
-            val notifications = getPostedNotifications()
-            assertTrue("Notification should be sent", notifications.isNotEmpty())
-            val notification = notifications.first()
-            val text = notification.extras.getString(Notification.EXTRA_TEXT).orEmpty()
-            val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+            val (text, bigText) = runSurplusWorkerAndExtractNotificationTexts()
             assertTrue("Expected unmasked surplus amount in text: $text", text.contains("3,000"))
             assertTrue("Expected unmasked surplus amount in bigText: $bigText", bigText.contains("3,000"))
 
@@ -175,15 +179,7 @@ class GoalSurplusWorkerTest {
             seedSurplusScenario()
             settingsRepository.savePrivacyModeEnabled(true)
 
-            val worker = SummaryWorkerTestFixtures.createWorker<GoalSurplusWorker>(context)
-            val result = worker.doWork()
-
-            assertEquals(ListenableWorker.Result.success(), result)
-            val notifications = getPostedNotifications()
-            assertTrue("Notification should be sent", notifications.isNotEmpty())
-            val notification = notifications.first()
-            val text = notification.extras.getString(Notification.EXTRA_TEXT).orEmpty()
-            val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+            val (text, bigText) = runSurplusWorkerAndExtractNotificationTexts()
             assertTrue("Expected masked currency in text: $text", text.contains("₹ ****"))
             assertTrue("Expected masked currency in bigText: $bigText", bigText.contains("₹ ****"))
             assertFalse("Must not leak unmasked amount in text: $text", text.contains("3,000") || text.contains("3000"))

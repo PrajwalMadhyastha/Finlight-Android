@@ -908,41 +908,37 @@ class NotificationHelperTest : BaseViewModelTest() {
         assertTrue(notification == null)
     }
 
+    private fun assertGoalSurplusUnmasked(
+        expectedAmount: String,
+        expectedBigTextSubstring: String,
+    ): Notification {
+        val notificationId = "surplus_nudge".hashCode()
+        val notification = shadowNotificationManager.getNotification(notificationId)
+        assertNotNull(notification)
+        assertEquals("Budget Surplus! 🎉", notification.extras.getString(Notification.EXTRA_TITLE))
+        val text = notification.extras.getString(Notification.EXTRA_TEXT).orEmpty()
+        val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+        assertTrue("Expected unmasked amount in text: $text", text.contains(expectedAmount))
+        assertTrue("Expected unmasked amount in bigText: $bigText", bigText.contains(expectedAmount))
+        assertTrue("Expected '$expectedBigTextSubstring' in bigText: $bigText", bigText.contains(expectedBigTextSubstring))
+        return notification
+    }
+
     @Test
     fun `showGoalSurplusNotification_buildsCorrectly`() {
         // GoalWithAccountName: id, name, targetAmount, savedAmount, targetDate, accountId, accountName, notes, iconEmoji, priority
         val topGoal = io.pm.finlight.GoalWithAccountName(1, "Vacation", 1000.0, 500.0, null, 1, "Savings", null, "🌴", 0)
         NotificationHelper.showGoalSurplusNotification(context, 200.0, topGoal)
 
-        val notificationId = "surplus_nudge".hashCode()
-        val notification = shadowNotificationManager.getNotification(notificationId)
-        assertNotNull(notification)
-        assertEquals("Budget Surplus! 🎉", notification.extras.getString(Notification.EXTRA_TITLE))
-        // Check text and big text contain unmasked amount and goal name
-        val text = notification.extras.getString(Notification.EXTRA_TEXT).orEmpty()
-        val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
-        assertTrue("Expected unmasked amount in text: $text", text.contains("200"))
-        assertTrue("Expected unmasked amount in bigText: $bigText", bigText.contains("200"))
-        assertTrue(bigText.contains("Vacation"))
-
-        val contentPI = notification.contentIntent
-        assertNotNull(contentPI)
+        val notification = assertGoalSurplusUnmasked(expectedAmount = "200", expectedBigTextSubstring = "Vacation")
+        assertNotNull(notification.contentIntent)
     }
 
     @Test
     fun `showGoalSurplusNotification_buildsCorrectly_noActiveGoals`() {
         NotificationHelper.showGoalSurplusNotification(context, 300.0, null)
 
-        val notificationId = "surplus_nudge".hashCode()
-        val notification = shadowNotificationManager.getNotification(notificationId)
-        assertNotNull(notification)
-        assertEquals("Budget Surplus! 🎉", notification.extras.getString(Notification.EXTRA_TITLE))
-        // When no goal, big text should mention "staying under budget" and include unmasked amount
-        val text = notification.extras.getString(Notification.EXTRA_TEXT).orEmpty()
-        val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
-        assertTrue("Expected unmasked amount in text: $text", text.contains("300"))
-        assertTrue("Expected unmasked amount in bigText: $bigText", bigText.contains("300"))
-        assertTrue(bigText.contains("staying under budget"))
+        assertGoalSurplusUnmasked(expectedAmount = "300", expectedBigTextSubstring = "staying under budget")
     }
 
     private fun assertNotificationAmountsMasked(

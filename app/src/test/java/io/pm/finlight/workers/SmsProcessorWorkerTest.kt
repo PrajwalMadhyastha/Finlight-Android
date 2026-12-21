@@ -564,17 +564,22 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
             verify(exactly = 0) { NotificationHelper.showVariableBillAnomalyNotification(any(), any(), any(), any(), any()) }
         }
 
+    private fun stubVariableBillAnomalyScenario(sourceSmsHash: String): RecurringTransaction {
+        val rule = RecurringTransaction(id = 5, description = "Electricity", amount = 1000.0, transactionType = TransactionType.EXPENSE, recurrenceInterval = "Monthly", startDate = 0L, accountId = 1, categoryId = 1)
+        val savedTxn = Transaction(id = 10, description = "Electricity", amount = 1500.0, transactionType = TransactionType.EXPENSE, date = 100L, accountId = 1, categoryId = 1, notes = null)
+
+        coEvery { mockTransactionRepo.getTransactionSync(any()) } returns savedTxn
+        coEvery { mockRecurringRepo.getRuleBySmsSenderId("BESCOM") } returns rule
+
+        val txn = createPotentialTransaction(smsSender = "BESCOM", amount = 1500.0, merchantName = "Electricity", originalMessage = "Bill", sourceSmsHash = sourceSmsHash)
+        coEvery { SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any()) } returns ParseResult.Success(txn)
+        return rule
+    }
+
     @Test
     fun `auto-link variable bill with anomaly triggers notification`() =
         runTest {
-            val rule = RecurringTransaction(id = 5, description = "Electricity", amount = 1000.0, transactionType = TransactionType.EXPENSE, recurrenceInterval = "Monthly", startDate = 0L, accountId = 1, categoryId = 1)
-            val savedTxn = Transaction(id = 10, description = "Electricity", amount = 1500.0, transactionType = TransactionType.EXPENSE, date = 100L, accountId = 1, categoryId = 1, notes = null)
-
-            coEvery { mockTransactionRepo.getTransactionSync(any()) } returns savedTxn
-            coEvery { mockRecurringRepo.getRuleBySmsSenderId("BESCOM") } returns rule
-
-            val txn = createPotentialTransaction(smsSender = "BESCOM", amount = 1500.0, merchantName = "Electricity", originalMessage = "Bill", sourceSmsHash = "hash201")
-            coEvery { SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any()) } returns ParseResult.Success(txn)
+            val rule = stubVariableBillAnomalyScenario(sourceSmsHash = "hash201")
 
             buildWorker("BESCOM", "Bill").doWork()
 
@@ -1200,14 +1205,7 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
     fun `doWork_whenVariableBillAnomalyAndPrivacyModeEnabled_passesPrivacyModeTrue`() =
         runTest {
             every { mockSettingsRepo.getPrivacyModeEnabled() } returns flowOf(true)
-            val rule = RecurringTransaction(id = 5, description = "Electricity", amount = 1000.0, transactionType = TransactionType.EXPENSE, recurrenceInterval = "Monthly", startDate = 0L, accountId = 1, categoryId = 1)
-            val savedTxn = Transaction(id = 10, description = "Electricity", amount = 1500.0, transactionType = TransactionType.EXPENSE, date = 100L, accountId = 1, categoryId = 1, notes = null)
-
-            coEvery { mockTransactionRepo.getTransactionSync(any()) } returns savedTxn
-            coEvery { mockRecurringRepo.getRuleBySmsSenderId("BESCOM") } returns rule
-
-            val txn = createPotentialTransaction(smsSender = "BESCOM", amount = 1500.0, merchantName = "Electricity", originalMessage = "Bill", sourceSmsHash = "hash201Privacy")
-            coEvery { SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any()) } returns ParseResult.Success(txn)
+            val rule = stubVariableBillAnomalyScenario(sourceSmsHash = "hash201Privacy")
 
             buildWorker("BESCOM", "Bill").doWork()
 
