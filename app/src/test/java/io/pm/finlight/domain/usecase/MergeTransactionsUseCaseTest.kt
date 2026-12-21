@@ -1,14 +1,22 @@
 package io.pm.finlight.domain.usecase
 
+import android.content.Context
+import android.database.sqlite.SQLiteException
 import android.os.Build
+import androidx.room.Room
 import androidx.room.withTransaction
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.cash.turbine.test
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.mockkStatic
+import io.mockk.spyk
 import io.mockk.unmockkAll
+import io.mockk.unmockkStatic
 import io.pm.finlight.Account
 import io.pm.finlight.BaseViewModelTest
+import io.pm.finlight.Category
 import io.pm.finlight.Tag
 import io.pm.finlight.TestApplication
 import io.pm.finlight.Transaction
@@ -39,6 +47,8 @@ import org.mockito.kotlin.eq
 import org.mockito.kotlin.never
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -258,6 +268,112 @@ class MergeTransactionsUseCaseTest : BaseViewModelTest() {
             useCase(parentTxnId = 1, childTxnId = 2)
 
             verify(transactionWriteDao, never()).updateAmount(any(), any())
+        }
+
+    @Test
+    fun `autoMerge executes inside db withTransaction`() =
+        runTest {
+            val parentTxn =
+                Transaction(
+                    id = 1,
+                    description = "Amazon",
+                    amount = 100.0,
+                    date = 1000L,
+                    accountId = 1,
+                    categoryId = 1,
+                    notes = "Parent note",
+                    transactionType = TransactionType.EXPENSE,
+                )
+            val childTxn =
+                Transaction(
+                    id = 2,
+                    description = "Amazon",
+                    amount = 50.0,
+                    date = 2000L,
+                    accountId = 1,
+                    categoryId = 1,
+                    notes = "Child note",
+                    transactionType = TransactionType.EXPENSE,
+                )
+            `when`(transactionQueryDao.getTransactionByIdSync(1)).thenReturn(parentTxn)
+            `when`(transactionQueryDao.getTransactionByIdSync(2)).thenReturn(childTxn)
+
+            useCase.autoMerge(parentTxnId = 1, childTxnId = 2)
+
+            coVerify(exactly = 1) { db.withTransaction<Any?>(this.any()) }
+        }
+
+    @Test
+    fun `autoMerge rolls back all writes when child delete fails`() =
+        runTest {
+            unmockkStatic("androidx.room.RoomDatabaseKt")
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val inMemoryDb =
+                Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+                    .allowMainThreadQueries()
+                    .build()
+            try {
+                inMemoryDb.accountDao().insert(Account(id = 1, name = "Test Wallet", type = "Wallet"))
+                inMemoryDb.categoryDao().insert(Category(id = 1, name = "Food", iconKey = "food", colorKey = "red"))
+
+                val parentTxn =
+                    Transaction(
+                        id = 1,
+                        description = "Amazon",
+                        amount = 100.0,
+                        date = 1000L,
+                        accountId = 1,
+                        categoryId = 1,
+                        notes = "Parent note",
+                        transactionType = TransactionType.EXPENSE,
+                    )
+                val childTxn =
+                    Transaction(
+                        id = 2,
+                        description = "Amazon",
+                        amount = 50.0,
+                        date = 2000L,
+                        accountId = 1,
+                        categoryId = 1,
+                        notes = "Child note",
+                        transactionType = TransactionType.EXPENSE,
+                        sourceSmsHash = "hash-rollback",
+                    )
+                inMemoryDb.transactionWriteDao().insert(parentTxn)
+                inMemoryDb.transactionWriteDao().insert(childTxn)
+
+                val spyWriteDao = spyk(inMemoryDb.transactionWriteDao())
+                coEvery { spyWriteDao.delete(this.any()) } throws SQLiteException("simulated failure")
+
+                val realUseCase =
+                    MergeTransactionsUseCase(
+                        transactionQueryDao = inMemoryDb.transactionQueryDao(),
+                        transactionWriteDao = spyWriteDao,
+                        transactionReimbursementDao = inMemoryDb.transactionReimbursementDao(),
+                        mergeRecordDao = inMemoryDb.mergeRecordDao(),
+                        deletedSmsHashDao = inMemoryDb.deletedSmsHashDao(),
+                        db = inMemoryDb,
+                    )
+
+                assertFailsWith<SQLiteException> {
+                    realUseCase.autoMerge(parentTxnId = 1, childTxnId = 2)
+                }
+
+                val afterParent = inMemoryDb.transactionQueryDao().getTransactionByIdSync(1)
+                assertNotNull(afterParent)
+                assertEquals(100.0, afterParent.amount)
+                assertEquals(1000L, afterParent.date)
+                assertEquals("Parent note", afterParent.notes)
+
+                val afterChild = inMemoryDb.transactionQueryDao().getTransactionByIdSync(2)
+                assertNotNull(afterChild)
+                assertFalse(afterChild.mergeDismissed)
+
+                assertTrue(inMemoryDb.mergeRecordDao().getAllForParentAnyType(1).isEmpty())
+                assertFalse(inMemoryDb.deletedSmsHashDao().existsByHash("hash-rollback"))
+            } finally {
+                inMemoryDb.close()
+            }
         }
 
     // ── Tests: Manual Merge ───────────────────────────────────────────────────

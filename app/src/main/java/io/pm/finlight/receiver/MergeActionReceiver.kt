@@ -5,10 +5,15 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationManagerCompat
 import io.pm.finlight.di.ServiceLocator
+import io.pm.finlight.utils.SecureLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 class MergeActionReceiver : BroadcastReceiver() {
+    companion object {
+        private const val TAG = "MergeActionReceiver"
+    }
+
     override fun onReceive(
         context: Context,
         intent: Intent,
@@ -45,6 +50,8 @@ class MergeActionReceiver : BroadcastReceiver() {
                     cancel(notificationId)
                     if (childTxnId != -1) cancel(childTxnId)
                 }
+            } catch (t: Throwable) {
+                SecureLog.e(TAG, "Failed to handle merge notification action", t)
             } finally {
                 pendingResult?.finish()
             }
