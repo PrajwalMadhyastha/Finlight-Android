@@ -91,7 +91,7 @@ class MainAppScaffoldShortcutTest {
     }
 
     @Test
-    fun shortcutAction_allActionsAndUnknownConsumedOnce() {
+    fun shortcutAction_allActionsHandledAndUnknownNotConsumed() {
         var shortcut by mutableStateOf<String?>(MainActivity.ACTION_ADD_INCOME)
         val navigatedRoutes = mutableListOf<String>()
         var consumedCount = 0

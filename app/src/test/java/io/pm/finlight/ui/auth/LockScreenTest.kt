@@ -21,6 +21,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
@@ -331,7 +332,12 @@ class LockScreenTest {
             }
             composeTestRule.waitForIdle()
 
-            composeTestRule.onNodeWithText("Unlock App").assertIsDisplayed()
+            // createComposeRule() uses ComponentActivity (not FragmentActivity), so BiometricPrompt
+            // is null and the button is intentionally disabled here while still exposing OnClick.
+            composeTestRule
+                .onNodeWithText("Unlock App")
+                .assertIsDisplayed()
+                .assertHasClickAction()
             composeTestRule.onNodeWithText("Count: 1").assertDoesNotExist()
 
             composeTestRule.runOnUiThread { lockManager.onUnlockSuccess() }

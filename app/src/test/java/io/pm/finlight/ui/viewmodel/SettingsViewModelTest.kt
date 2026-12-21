@@ -198,10 +198,11 @@ class SettingsViewModelTest : BaseViewModelTest() {
 
     private fun initializeViewModel(
         customNerExtractorProvider: (() -> SmsEntityExtractor)? = null,
+        application: Application = applicationContext,
     ) {
         viewModel =
             SettingsViewModel(
-                application = applicationContext,
+                application = application,
                 settingsRepository = settingsRepository,
                 transactionRepository = transactionRepository,
                 merchantMappingRepository = merchantMappingRepository,
@@ -2926,29 +2927,7 @@ class SettingsViewModelTest : BaseViewModelTest() {
         io.mockk.every { resolver.openOutputStream(any()) } returns ByteArrayOutputStream()
         val spyApp = io.mockk.spyk(applicationContext)
         io.mockk.every { spyApp.contentResolver } returns resolver
-        viewModel =
-            SettingsViewModel(
-                application = spyApp,
-                settingsRepository = settingsRepository,
-                transactionRepository = transactionRepository,
-                merchantMappingRepository = merchantMappingRepository,
-                accountRepository = accountRepository,
-                categoryRepository = categoryRepository,
-                smsRepository = smsRepository,
-                autoSaveSmsTransactionUseCase = autoSaveSmsTransactionUseCase,
-                smsClassifier = smsClassifier,
-                tagRepository = tagRepository,
-                splitTransactionRepository = splitTransactionRepository,
-                merchantRenameRuleRepository = merchantRenameRuleRepository,
-                merchantCategoryMappingRepository = merchantCategoryMappingRepository,
-                customSmsRuleRepository = customSmsRuleRepository,
-                ignoreRuleRepository = ignoreRuleRepository,
-                smsParseTemplateProvider = smsParseTemplateProvider,
-                nerExtractorProvider = { nerExtractor },
-                transactionRunner = transactionRunner,
-                dispatchers = TestDispatcherProvider(testDispatcher),
-                workScheduler = workScheduler,
-            )
+        initializeViewModel(application = spyApp)
         return resolver
     }
 }
