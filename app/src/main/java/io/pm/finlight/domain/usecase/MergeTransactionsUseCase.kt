@@ -37,83 +37,85 @@ class MergeTransactionsUseCase(
         childSmsBody: String? = null,
         childSmsDate: Long? = null,
     ) {
-        var activeParentId = parentTxnId
-        var parentTxn = transactionQueryDao.getTransactionByIdSync(activeParentId)
-        val childTxn = transactionQueryDao.getTransactionByIdSync(childTxnId) ?: return
+        db.withTransaction {
+            var activeParentId = parentTxnId
+            var parentTxn = transactionQueryDao.getTransactionByIdSync(activeParentId)
+            val childTxn = transactionQueryDao.getTransactionByIdSync(childTxnId) ?: return@withTransaction
 
-        if (parentTxn == null) {
-            val timeWindowStart = childTxn.date - (3 * 60 * 60 * 1000L)
-            val newParent =
-                transactionQueryDao.findRecentTransactionForMerge(
-                    merchant = childTxn.description,
-                    accountId = childTxn.accountId,
-                    transactionType = childTxn.transactionType,
-                    timeWindowStart = timeWindowStart,
-                    newTxnId = childTxnId,
-                )
-            if (newParent != null) {
-                activeParentId = newParent.id
-                parentTxn = newParent
-            } else {
-                return
+            if (parentTxn == null) {
+                val timeWindowStart = childTxn.date - (3 * 60 * 60 * 1000L)
+                val newParent =
+                    transactionQueryDao.findRecentTransactionForMerge(
+                        merchant = childTxn.description,
+                        accountId = childTxn.accountId,
+                        transactionType = childTxn.transactionType,
+                        timeWindowStart = timeWindowStart,
+                        newTxnId = childTxnId,
+                    )
+                if (newParent != null) {
+                    activeParentId = newParent.id
+                    parentTxn = newParent
+                } else {
+                    return@withTransaction
+                }
             }
+
+            val finalParentTxn = parentTxn ?: return@withTransaction
+
+            // Snapshot BEFORE any mutation so the merge is fully reversible
+            mergeRecordDao.insert(
+                createMergeRecord(
+                    parentTxnId = activeParentId,
+                    originalParentAmount = finalParentTxn.amount,
+                    originalParentDate = finalParentTxn.date,
+                    originalParentNotes = finalParentTxn.notes,
+                    childTxn = childTxn,
+                    mergeGroupId = "",
+                    mergeType = MergeType.AUTO,
+                ),
+            )
+
+            transactionWriteDao.updateMergeDismissed(childTxnId, true)
+
+            val newAmount = finalParentTxn.amount + childTxn.amount
+            val newDate = maxOf(finalParentTxn.date, childTxn.date)
+
+            val existingNotes = finalParentTxn.notes ?: ""
+            val dateString =
+                if (childSmsDate != null) {
+                    SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(childSmsDate))
+                } else {
+                    Date(childTxn.date).toString()
+                }
+
+            var childNote =
+                if (childSmsBody != null) {
+                    "Merged on $dateString:\n$childSmsBody"
+                } else {
+                    "Merged Transaction: ${childTxn.amount} on $dateString"
+                }
+
+            if (!childTxn.notes.isNullOrBlank()) {
+                childNote += "\n\n${childTxn.notes}"
+            }
+
+            val newNotes =
+                if (existingNotes.isBlank()) {
+                    childNote
+                } else {
+                    "$existingNotes\n\n$childNote"
+                }
+
+            transactionWriteDao.updateAmount(activeParentId, newAmount)
+            transactionWriteDao.updateDate(activeParentId, newDate)
+            transactionWriteDao.updateNotes(activeParentId, newNotes)
+
+            childTxn.sourceSmsHash?.let { hash ->
+                deletedSmsHashDao.insert(DeletedSmsHash(smsHash = hash))
+            }
+
+            transactionWriteDao.delete(childTxn)
         }
-
-        val finalParentTxn = parentTxn ?: return
-
-        // Snapshot BEFORE any mutation so the merge is fully reversible
-        mergeRecordDao.insert(
-            createMergeRecord(
-                parentTxnId = activeParentId,
-                originalParentAmount = finalParentTxn.amount,
-                originalParentDate = finalParentTxn.date,
-                originalParentNotes = finalParentTxn.notes,
-                childTxn = childTxn,
-                mergeGroupId = "",
-                mergeType = MergeType.AUTO,
-            ),
-        )
-
-        transactionWriteDao.updateMergeDismissed(childTxnId, true)
-
-        val newAmount = finalParentTxn.amount + childTxn.amount
-        val newDate = maxOf(finalParentTxn.date, childTxn.date)
-
-        val existingNotes = finalParentTxn.notes ?: ""
-        val dateString =
-            if (childSmsDate != null) {
-                SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(childSmsDate))
-            } else {
-                Date(childTxn.date).toString()
-            }
-
-        var childNote =
-            if (childSmsBody != null) {
-                "Merged on $dateString:\n$childSmsBody"
-            } else {
-                "Merged Transaction: ${childTxn.amount} on $dateString"
-            }
-
-        if (!childTxn.notes.isNullOrBlank()) {
-            childNote += "\n\n${childTxn.notes}"
-        }
-
-        val newNotes =
-            if (existingNotes.isBlank()) {
-                childNote
-            } else {
-                "$existingNotes\n\n$childNote"
-            }
-
-        transactionWriteDao.updateAmount(activeParentId, newAmount)
-        transactionWriteDao.updateDate(activeParentId, newDate)
-        transactionWriteDao.updateNotes(activeParentId, newNotes)
-
-        childTxn.sourceSmsHash?.let { hash ->
-            deletedSmsHashDao.insert(DeletedSmsHash(smsHash = hash))
-        }
-
-        transactionWriteDao.delete(childTxn)
     }
 
     /**
