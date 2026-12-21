@@ -9,8 +9,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.pm.finlight.TransactionDetails
@@ -31,7 +29,8 @@ fun MergeSuggestionCard(
     val isPrivacyMode = LocalPrivacyMode.current
 
     val childrenTotal = children.sumOf { it.amount }
-    val totalAmount = if (isPrivacyMode) "₹ ****" else currencyFormat.format(parent.amount + childrenTotal)
+    val totalAmount = formatPrivacyAwareCurrency(parent.amount + childrenTotal, isPrivacyMode, currencyFormat)
+    val buttonText = "Merge for a total of $totalAmount"
     val merchant = parent.description
 
     GlassPanel(
@@ -93,8 +92,8 @@ fun MergeSuggestionCard(
                     )
             ) {
                 Text(
-                    text = "Merge for a total of $totalAmount",
-                    modifier = Modifier.semantics { if (isPrivacyMode) contentDescription = "Hidden balance" },
+                    text = buttonText,
+                    modifier = Modifier.privacyAmountSemantics(isPrivacyMode, buttonText),
                 )
             }
         }

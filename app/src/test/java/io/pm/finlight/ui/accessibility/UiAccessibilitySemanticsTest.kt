@@ -91,7 +91,7 @@ class UiAccessibilitySemanticsTest {
         composeTestRule.onNodeWithText("₹ **** spent and ₹ **** earned.").assertIsDisplayed()
         composeTestRule.onNodeWithText("4,500", substring = true).assertDoesNotExist()
         composeTestRule.onNodeWithText("12,000", substring = true).assertDoesNotExist()
-        composeTestRule.onNodeWithContentDescription("Hidden balance").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("hidden balance spent and hidden balance earned.").assertIsDisplayed()
     }
 
     @Test

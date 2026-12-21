@@ -16,8 +16,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -41,8 +39,9 @@ fun LastMonthSummaryCard(
 ) {
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN")) }
     val isPrivacyMode = LocalPrivacyMode.current
-    val expenseText = if (isPrivacyMode) "₹ ****" else currencyFormat.format(summary.totalExpenses)
-    val incomeText = if (isPrivacyMode) "₹ ****" else currencyFormat.format(summary.totalIncome)
+    val expenseText = formatPrivacyAwareCurrency(summary.totalExpenses, isPrivacyMode, currencyFormat)
+    val incomeText = formatPrivacyAwareCurrency(summary.totalIncome, isPrivacyMode, currencyFormat)
+    val summaryText = "$expenseText spent and $incomeText earned."
 
     GlassPanel {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -93,7 +92,7 @@ fun LastMonthSummaryCard(
                         },
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.semantics { if (isPrivacyMode) contentDescription = "Hidden balance" },
+                        modifier = Modifier.privacyAmountSemantics(isPrivacyMode, summaryText),
                     )
                     Text(
                         "Tap below to see the full breakdown.",

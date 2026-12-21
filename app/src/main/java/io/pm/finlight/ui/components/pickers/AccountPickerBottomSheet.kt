@@ -39,8 +39,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,6 +46,8 @@ import io.pm.finlight.Account
 import io.pm.finlight.isCreditCard
 import io.pm.finlight.ui.components.GlassPanel
 import io.pm.finlight.ui.components.PrivacyAwareText
+import io.pm.finlight.ui.components.formatPrivacyAwareCurrency
+import io.pm.finlight.ui.components.privacyAmountSemantics
 import io.pm.finlight.ui.components.rememberSafeBankLogoPainter
 import io.pm.finlight.ui.theme.LocalPrivacyMode
 import java.text.NumberFormat
@@ -187,20 +187,13 @@ fun AccountPickerBottomSheet(
                                         val isPrivacyMode = LocalPrivacyMode.current
                                         when {
                                             isCurrent && hasLimit -> {
-                                                val limitText =
-                                                    if (isPrivacyMode) {
-                                                        "₹ ****"
-                                                    } else {
-                                                        currencyFormat.format(account.creditLimit)
-                                                    }
+                                                val limitText = formatPrivacyAwareCurrency(account.creditLimit ?: 0.0, isPrivacyMode, currencyFormat)
+                                                val supportingText = "Currently Selected • Limit: $limitText"
                                                 Text(
-                                                    "Currently Selected • Limit: $limitText",
+                                                    supportingText,
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                    modifier =
-                                                        Modifier.semantics {
-                                                            if (isPrivacyMode) contentDescription = "Hidden balance"
-                                                        },
+                                                    modifier = Modifier.privacyAmountSemantics(isPrivacyMode, supportingText),
                                                 )
                                             }
                                             isCurrent -> {

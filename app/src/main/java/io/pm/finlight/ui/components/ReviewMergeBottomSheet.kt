@@ -15,8 +15,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -77,7 +75,8 @@ fun ReviewMergeBottomSheet(
 
     val pillColor = if (netSigned >= 0.0) incomeGreen else expenseRed
     val isPrivacyMode = LocalPrivacyMode.current
-    val formattedAmount = if (isPrivacyMode) "₹ ****" else FormatUtils.currencyFormatter.format(finalAmount)
+    val formattedAmount = formatPrivacyAwareCurrency(finalAmount, isPrivacyMode, FormatUtils.currencyFormatter)
+    val netResultText = "Net Result: $formattedAmount ($finalType)"
 
     Column(
         modifier =
@@ -114,11 +113,11 @@ fun ReviewMergeBottomSheet(
                         .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
                 Text(
-                    text = "Net Result: $formattedAmount ($finalType)",
+                    text = netResultText,
                     color = pillColor,
                     fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.semantics { if (isPrivacyMode) contentDescription = "Hidden balance" },
+                    modifier = Modifier.privacyAmountSemantics(isPrivacyMode, netResultText),
                 )
             }
         }

@@ -54,8 +54,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -69,6 +67,8 @@ import io.pm.finlight.ui.components.ConfirmationDialog
 import io.pm.finlight.ui.components.EmptyStateMessage
 import io.pm.finlight.ui.components.GlassPanel
 import io.pm.finlight.ui.components.PrivacyAwareText
+import io.pm.finlight.ui.components.MASKED_CURRENCY_TEXT
+import io.pm.finlight.ui.components.privacyAmountSemantics
 import io.pm.finlight.ui.theme.LocalPrivacyMode
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
@@ -300,7 +300,7 @@ private fun MonthlySummaryHeader(
                                 val budgetText =
                                     when {
                                         totalBudget == null -> "Not Set"
-                                        isPrivacyMode -> "₹ ****"
+                                        isPrivacyMode -> MASKED_CURRENCY_TEXT
                                         else -> formatAmountInLakhs(totalBudget.roundToLong())
                                     }
                                 val budgetColor =
@@ -315,12 +315,7 @@ private fun MonthlySummaryHeader(
                                     text = budgetText,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (isSelected) budgetColor else budgetColor.copy(alpha = 0.7f),
-                                    modifier =
-                                        Modifier.semantics {
-                                            if (isPrivacyMode && totalBudget != null) {
-                                                contentDescription = "Hidden balance"
-                                            }
-                                        },
+                                    modifier = Modifier.privacyAmountSemantics(isPrivacyMode && totalBudget != null),
                                 )
                             }
                         },

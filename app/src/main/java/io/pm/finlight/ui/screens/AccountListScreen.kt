@@ -43,8 +43,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -56,6 +54,8 @@ import io.pm.finlight.CreditCardMetrics
 import io.pm.finlight.isCreditCard
 import io.pm.finlight.ui.components.GlassPanel
 import io.pm.finlight.ui.components.PrivacyAwareText
+import io.pm.finlight.ui.components.formatPrivacyAwareCurrency
+import io.pm.finlight.ui.components.privacyAmountSemantics
 import io.pm.finlight.ui.components.rememberDragDropState
 import io.pm.finlight.ui.components.rememberSafeBankLogoPainter
 import io.pm.finlight.ui.theme.LocalPrivacyMode
@@ -408,23 +408,14 @@ private fun AccountListItem(
                 if (creditCardMetrics != null) {
                     Spacer(Modifier.height(2.dp))
                     if (creditCardMetrics.creditLimit != null) {
-                        val unbilledText =
-                            if (isPrivacyMode) {
-                                "₹ ****"
-                            } else {
-                                currencyFormat.format(creditCardMetrics.currentCycleUnbilled)
-                            }
-                        val limitText =
-                            if (isPrivacyMode) {
-                                "₹ ****"
-                            } else {
-                                currencyFormat.format(creditCardMetrics.creditLimit)
-                            }
+                        val unbilledText = formatPrivacyAwareCurrency(creditCardMetrics.currentCycleUnbilled, isPrivacyMode, currencyFormat)
+                        val limitText = formatPrivacyAwareCurrency(creditCardMetrics.creditLimit, isPrivacyMode, currencyFormat)
+                        val unbilledLine = "Unbilled: $unbilledText / $limitText"
                         Text(
-                            text = "Unbilled: $unbilledText / $limitText",
+                            text = unbilledLine,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.semantics { if (isPrivacyMode) contentDescription = "Hidden balance" },
+                            modifier = Modifier.privacyAmountSemantics(isPrivacyMode, unbilledLine),
                         )
                         Spacer(Modifier.height(6.dp))
                         val utilization = creditCardMetrics.utilizationPercentage ?: 0f

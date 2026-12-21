@@ -1,6 +1,8 @@
 package io.pm.finlight.ui.screens
 
 import android.os.Build
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
@@ -28,6 +30,7 @@ import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
 import io.pm.finlight.ui.viewmodel.BudgetViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -245,11 +248,12 @@ class PrivacyModeScreensTest {
     fun mergeComponents_privacyModeEnabled_masksNetTotalsAndItemAmounts() {
         renderMergeSheet(isPrivacyModeEnabled = true)
         composeTestRule.onNodeWithText("Net Result: ₹ **** (Expense)").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Net Result: hidden balance (Expense)").assertIsDisplayed()
         composeTestRule.onNodeWithText("400", substring = true).assertDoesNotExist()
         composeTestRule.onNodeWithText("150", substring = true).assertDoesNotExist()
         composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Snacks"))
         composeTestRule.onNodeWithText("250", substring = true).assertDoesNotExist()
-        assertEquals(3, composeTestRule.onAllNodesWithContentDescription("Hidden balance", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(2, composeTestRule.onAllNodesWithContentDescription("Hidden balance", useUnmergedTree = true).fetchSemanticsNodes().size)
     }
 
     @Test
@@ -265,7 +269,13 @@ class PrivacyModeScreensTest {
         renderMergeSuggestion(isPrivacyModeEnabled = true)
         composeTestRule.onNodeWithText("Merge for a total of ₹ ****").assertIsDisplayed()
         composeTestRule.onNodeWithText("300", substring = true).assertDoesNotExist()
-        composeTestRule.onNodeWithContentDescription("Hidden balance").assertIsDisplayed()
+        assertEquals(
+            listOf("Merge for a total of hidden balance"),
+            composeTestRule.onNodeWithTag("merge_button")
+                .fetchSemanticsNode()
+                .config
+                .getOrNull(SemanticsProperties.ContentDescription),
+        )
     }
 
     @Test
@@ -273,5 +283,11 @@ class PrivacyModeScreensTest {
         renderMergeSuggestion(isPrivacyModeEnabled = false)
         composeTestRule.onNodeWithText("Merge for a total of ₹300.00").assertIsDisplayed()
         composeTestRule.onNodeWithContentDescription("Hidden balance", useUnmergedTree = true).assertDoesNotExist()
+        assertNull(
+            composeTestRule.onNodeWithTag("merge_button")
+                .fetchSemanticsNode()
+                .config
+                .getOrNull(SemanticsProperties.ContentDescription),
+        )
     }
 }
