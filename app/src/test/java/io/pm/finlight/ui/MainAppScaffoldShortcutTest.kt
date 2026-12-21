@@ -24,102 +24,87 @@ class MainAppScaffoldShortcutTest {
     @get:Rule
     val composeTestRule = createComposeRule()
 
-    @Test
-    fun shortcutAction_isConsumedOnceAndNotReplayedAcrossRelock() {
-        var shortcut by mutableStateOf<String?>(MainActivity.ACTION_ADD_EXPENSE)
-        var isObscured by mutableStateOf(false)
+    private class ShortcutHarness(
+        initialShortcut: String?,
+        initialObscured: Boolean = false,
+    ) {
+        var shortcut by mutableStateOf(initialShortcut)
+        var isObscured by mutableStateOf(initialObscured)
         val navigatedRoutes = mutableListOf<String>()
         var consumedCount = 0
+    }
 
-        composeTestRule.setContent {
-            CompositionLocalProvider(LocalAppContentObscured provides isObscured) {
-                ShortcutActionEffect(
-                    shortcutAction = shortcut,
-                    onNavigate = { navigatedRoutes.add(it) },
-                    onShortcutActionConsumed = {
-                        consumedCount++
-                        shortcut = null
-                    },
-                )
+    private fun setShortcutContent(
+        initialShortcut: String?,
+        initialObscured: Boolean = false,
+    ): ShortcutHarness =
+        ShortcutHarness(initialShortcut, initialObscured).also { harness ->
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalAppContentObscured provides harness.isObscured) {
+                    ShortcutActionEffect(
+                        shortcutAction = harness.shortcut,
+                        onNavigate = { harness.navigatedRoutes.add(it) },
+                        onShortcutActionConsumed = {
+                            harness.consumedCount++
+                            harness.shortcut = null
+                        },
+                    )
+                }
             }
+            composeTestRule.waitForIdle()
         }
-        composeTestRule.waitForIdle()
 
-        assertEquals(listOf("add_transaction?transactionType=expense"), navigatedRoutes)
-        assertEquals(1, consumedCount)
-        assertNull(shortcut)
+    @Test
+    fun shortcutAction_isConsumedOnceAndNotReplayedAcrossRelock() {
+        val harness = setShortcutContent(initialShortcut = MainActivity.ACTION_ADD_EXPENSE)
+
+        assertEquals(listOf("add_transaction?transactionType=expense"), harness.navigatedRoutes)
+        assertEquals(1, harness.consumedCount)
+        assertNull(harness.shortcut)
 
         // Simulate lock/unlock cycle
-        isObscured = true
+        harness.isObscured = true
         composeTestRule.waitForIdle()
-        isObscured = false
+        harness.isObscured = false
         composeTestRule.waitForIdle()
 
-        assertEquals(listOf("add_transaction?transactionType=expense"), navigatedRoutes)
-        assertEquals(1, consumedCount)
+        assertEquals(listOf("add_transaction?transactionType=expense"), harness.navigatedRoutes)
+        assertEquals(1, harness.consumedCount)
     }
 
     @Test
     fun shortcutAction_receivedWhileLocked_isDeferredUntilUnlock() {
-        var shortcut by mutableStateOf<String?>(MainActivity.ACTION_ADD_EXPENSE)
-        var isObscured by mutableStateOf(true)
-        val navigatedRoutes = mutableListOf<String>()
-        var consumedCount = 0
+        val harness =
+            setShortcutContent(
+                initialShortcut = MainActivity.ACTION_ADD_EXPENSE,
+                initialObscured = true,
+            )
 
-        composeTestRule.setContent {
-            CompositionLocalProvider(LocalAppContentObscured provides isObscured) {
-                ShortcutActionEffect(
-                    shortcutAction = shortcut,
-                    onNavigate = { navigatedRoutes.add(it) },
-                    onShortcutActionConsumed = {
-                        consumedCount++
-                        shortcut = null
-                    },
-                )
-            }
-        }
+        assertEquals(emptyList<String>(), harness.navigatedRoutes)
+        assertEquals(0, harness.consumedCount)
+
+        harness.isObscured = false
         composeTestRule.waitForIdle()
 
-        assertEquals(emptyList<String>(), navigatedRoutes)
-        assertEquals(0, consumedCount)
-
-        isObscured = false
-        composeTestRule.waitForIdle()
-
-        assertEquals(listOf("add_transaction?transactionType=expense"), navigatedRoutes)
-        assertEquals(1, consumedCount)
+        assertEquals(listOf("add_transaction?transactionType=expense"), harness.navigatedRoutes)
+        assertEquals(1, harness.consumedCount)
     }
 
     @Test
     fun shortcutAction_allActionsHandledAndUnknownNotConsumed() {
-        var shortcut by mutableStateOf<String?>(MainActivity.ACTION_ADD_INCOME)
-        val navigatedRoutes = mutableListOf<String>()
-        var consumedCount = 0
+        val harness = setShortcutContent(initialShortcut = MainActivity.ACTION_ADD_INCOME)
 
-        composeTestRule.setContent {
-            CompositionLocalProvider(LocalAppContentObscured provides false) {
-                ShortcutActionEffect(
-                    shortcutAction = shortcut,
-                    onNavigate = { navigatedRoutes.add(it) },
-                    onShortcutActionConsumed = {
-                        consumedCount++
-                        shortcut = null
-                    },
-                )
-            }
-        }
-        composeTestRule.waitForIdle()
-        assertEquals(listOf("add_transaction?transactionType=income"), navigatedRoutes)
-        assertEquals(1, consumedCount)
+        assertEquals(listOf("add_transaction?transactionType=income"), harness.navigatedRoutes)
+        assertEquals(1, harness.consumedCount)
 
-        shortcut = MainActivity.ACTION_SEARCH
+        harness.shortcut = MainActivity.ACTION_SEARCH
         composeTestRule.waitForIdle()
-        assertEquals(listOf("add_transaction?transactionType=income", "search_screen"), navigatedRoutes)
-        assertEquals(2, consumedCount)
+        assertEquals(listOf("add_transaction?transactionType=income", "search_screen"), harness.navigatedRoutes)
+        assertEquals(2, harness.consumedCount)
 
-        shortcut = Intent.ACTION_VIEW
+        harness.shortcut = Intent.ACTION_VIEW
         composeTestRule.waitForIdle()
-        assertEquals(2, navigatedRoutes.size)
-        assertEquals("Unknown/non-shortcut action must not clear launch intent", 2, consumedCount)
+        assertEquals(2, harness.navigatedRoutes.size)
+        assertEquals("Unknown/non-shortcut action must not clear launch intent", 2, harness.consumedCount)
     }
 }

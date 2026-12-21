@@ -77,25 +77,7 @@ class MainActivityShortcutTest {
             }
 
             // 3. Navigate back to Dashboard and recreate MainActivity
-            composeTestRule.onNodeWithContentDescription("Back").performClick()
-            composeTestRule.waitUntil(timeoutMillis = 10_000) {
-                composeTestRule.onAllNodesWithText("Transactions").fetchSemanticsNodes().isNotEmpty()
-            }
-            composeTestRule.waitForIdle()
-
-            val firstActivity = currentActivity
-            currentActivity = recreateAndWaitForResumed(firstActivity)
-            assertNotSame(firstActivity, currentActivity)
-            composeTestRule.waitForIdle()
-
-            // 4. Verify Dashboard is shown and ACTION_ADD_EXPENSE is NOT replayed
-            composeTestRule.waitUntil(timeoutMillis = 15_000) {
-                composeTestRule.onAllNodesWithText("Transactions").fetchSemanticsNodes().isNotEmpty()
-            }
-            composeTestRule.onNodeWithText("Save Transaction").assertDoesNotExist()
-            instrumentation.runOnMainSync {
-                assertNull(currentActivity?.intent?.action)
-            }
+            currentActivity = navigateBackRecreateAndVerifyNotReplayed(currentActivity, "Save Transaction")
 
             // 5. Dispatch a fresh shortcut via onNewIntent / handleIntentForTesting
             instrumentation.runOnMainSync {
@@ -120,29 +102,40 @@ class MainActivityShortcutTest {
             }
 
             // 6. Navigate back and recreate again to confirm ACTION_SEARCH doesn't replay either
-            composeTestRule.onNodeWithContentDescription("Back").performClick()
-            composeTestRule.waitUntil(timeoutMillis = 10_000) {
-                composeTestRule.onAllNodesWithText("Transactions").fetchSemanticsNodes().isNotEmpty()
-            }
-            composeTestRule.waitForIdle()
-
-            val secondActivity = currentActivity
-            currentActivity = recreateAndWaitForResumed(secondActivity)
-            assertNotSame(secondActivity, currentActivity)
-            composeTestRule.waitForIdle()
-
-            composeTestRule.waitUntil(timeoutMillis = 15_000) {
-                composeTestRule.onAllNodesWithText("Transactions").fetchSemanticsNodes().isNotEmpty()
-            }
-            composeTestRule.onNodeWithText("Keyword (description, notes)").assertDoesNotExist()
-            instrumentation.runOnMainSync {
-                assertNull(currentActivity?.intent?.action)
-            }
+            currentActivity =
+                navigateBackRecreateAndVerifyNotReplayed(
+                    currentActivity,
+                    "Keyword (description, notes)",
+                )
         } finally {
             instrumentation.runOnMainSync {
                 currentActivity?.finish()
             }
         }
+    }
+
+    private fun navigateBackRecreateAndVerifyNotReplayed(
+        previousActivity: MainActivity,
+        shortcutScreenMarker: String,
+    ): MainActivity {
+        composeTestRule.onNodeWithContentDescription("Back").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 10_000) {
+            composeTestRule.onAllNodesWithText("Transactions").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+
+        val recreated = recreateAndWaitForResumed(previousActivity)
+        assertNotSame(previousActivity, recreated)
+        composeTestRule.waitForIdle()
+
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
+            composeTestRule.onAllNodesWithText("Transactions").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithText(shortcutScreenMarker).assertDoesNotExist()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            assertNull(recreated.intent?.action)
+        }
+        return recreated
     }
 
     private fun recreateAndWaitForResumed(oldActivity: MainActivity): MainActivity {
