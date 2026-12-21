@@ -263,7 +263,24 @@ class MergeActionReceiverTest : BaseViewModelTest() {
         return spyReceiver to mockPendingResult
     }
 
-    private fun assertFailureLoggedWithoutIds(vararg forbiddenTokens: String) {
+    private fun assertActionFailureHandled(
+        action: String,
+        parentTxnId: Int? = null,
+        childTxnId: Int,
+        vararg forbiddenTokens: String,
+    ) {
+        val (spyReceiver, mockPendingResult) = spyWithPendingResult()
+        val intent =
+            Intent(action).apply {
+                parentTxnId?.let { putExtra("parentTxnId", it) }
+                putExtra("childTxnId", childTxnId)
+            }
+
+        spyReceiver.onReceive(context, intent)
+
+        verify(timeout = 2000) { mockPendingResult.finish() }
+        verify(exactly = 0) { mockNotificationManager.cancel(any()) }
+
         val logs = ShadowLog.getLogsForTag("MergeActionReceiver")
         assertTrue("Expected an error log for MergeActionReceiver", logs.any { it.type == Log.ERROR })
         val combined = logs.joinToString("\n") { "${it.msg}\n${it.throwable?.stackTraceToString().orEmpty()}" }
@@ -278,19 +295,8 @@ class MergeActionReceiverTest : BaseViewModelTest() {
         runTest {
             SecureLog.isDebugProvider = { false }
             coEvery { mergeTransactionsUseCase.invoke(any(), any(), any(), any()) } throws SQLiteException("disk full")
-            val (spyReceiver, mockPendingResult) = spyWithPendingResult()
 
-            val intent =
-                Intent("ACTION_MERGE").apply {
-                    putExtra("parentTxnId", 4321)
-                    putExtra("childTxnId", 8765)
-                }
-
-            spyReceiver.onReceive(context, intent)
-
-            verify(timeout = 2000) { mockPendingResult.finish() }
-            verify(exactly = 0) { mockNotificationManager.cancel(any()) }
-            assertFailureLoggedWithoutIds("4321", "8765")
+            assertActionFailureHandled("ACTION_MERGE", parentTxnId = 4321, childTxnId = 8765, "4321", "8765")
         }
 
     @Test
@@ -298,18 +304,8 @@ class MergeActionReceiverTest : BaseViewModelTest() {
         runTest {
             SecureLog.isDebugProvider = { false }
             coEvery { transactionRepository.dismissMerge(any()) } throws SQLiteException("db error")
-            val (spyReceiver, mockPendingResult) = spyWithPendingResult()
 
-            val intent =
-                Intent("ACTION_DISMISS").apply {
-                    putExtra("childTxnId", 9876)
-                }
-
-            spyReceiver.onReceive(context, intent)
-
-            verify(timeout = 2000) { mockPendingResult.finish() }
-            verify(exactly = 0) { mockNotificationManager.cancel(any()) }
-            assertFailureLoggedWithoutIds("9876")
+            assertActionFailureHandled("ACTION_DISMISS", childTxnId = 9876, forbiddenTokens = arrayOf("9876"))
         }
 
     @Test
@@ -317,19 +313,8 @@ class MergeActionReceiverTest : BaseViewModelTest() {
         runTest {
             SecureLog.isDebugProvider = { false }
             coEvery { transactionRepository.getTransactionSync(any()) } throws SQLiteException("read failed")
-            val (spyReceiver, mockPendingResult) = spyWithPendingResult()
 
-            val intent =
-                Intent("ACTION_MERGE").apply {
-                    putExtra("parentTxnId", 1357)
-                    putExtra("childTxnId", 2468)
-                }
-
-            spyReceiver.onReceive(context, intent)
-
-            verify(timeout = 2000) { mockPendingResult.finish() }
-            verify(exactly = 0) { mockNotificationManager.cancel(any()) }
-            assertFailureLoggedWithoutIds("1357", "2468")
+            assertActionFailureHandled("ACTION_MERGE", parentTxnId = 1357, childTxnId = 2468, "1357", "2468")
         }
 
     @Test
@@ -351,18 +336,7 @@ class MergeActionReceiverTest : BaseViewModelTest() {
                 )
             coEvery { transactionRepository.getTransactionSync(2468) } returns childTxn
             coEvery { smsRepository.getSmsDetailsById(555) } throws SQLiteException("sms read failed")
-            val (spyReceiver, mockPendingResult) = spyWithPendingResult()
 
-            val intent =
-                Intent("ACTION_MERGE").apply {
-                    putExtra("parentTxnId", 1357)
-                    putExtra("childTxnId", 2468)
-                }
-
-            spyReceiver.onReceive(context, intent)
-
-            verify(timeout = 2000) { mockPendingResult.finish() }
-            verify(exactly = 0) { mockNotificationManager.cancel(any()) }
-            assertFailureLoggedWithoutIds("1357", "2468")
+            assertActionFailureHandled("ACTION_MERGE", parentTxnId = 1357, childTxnId = 2468, "1357", "2468")
         }
 }

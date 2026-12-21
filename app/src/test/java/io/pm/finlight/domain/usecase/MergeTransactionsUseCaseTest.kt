@@ -270,31 +270,29 @@ class MergeTransactionsUseCaseTest : BaseViewModelTest() {
             verify(transactionWriteDao, never()).updateAmount(any(), any())
         }
 
+    private fun sampleTransaction(
+        id: Int,
+        amount: Double,
+        date: Long,
+        notes: String,
+        sourceSmsHash: String? = null,
+    ) = Transaction(
+        id = id,
+        description = "Amazon",
+        amount = amount,
+        date = date,
+        accountId = 1,
+        categoryId = 1,
+        notes = notes,
+        transactionType = TransactionType.EXPENSE,
+        sourceSmsHash = sourceSmsHash,
+    )
+
     @Test
     fun `autoMerge executes inside db withTransaction`() =
         runTest {
-            val parentTxn =
-                Transaction(
-                    id = 1,
-                    description = "Amazon",
-                    amount = 100.0,
-                    date = 1000L,
-                    accountId = 1,
-                    categoryId = 1,
-                    notes = "Parent note",
-                    transactionType = TransactionType.EXPENSE,
-                )
-            val childTxn =
-                Transaction(
-                    id = 2,
-                    description = "Amazon",
-                    amount = 50.0,
-                    date = 2000L,
-                    accountId = 1,
-                    categoryId = 1,
-                    notes = "Child note",
-                    transactionType = TransactionType.EXPENSE,
-                )
+            val parentTxn = sampleTransaction(id = 1, amount = 100.0, date = 1000L, notes = "Parent note")
+            val childTxn = sampleTransaction(id = 2, amount = 50.0, date = 2000L, notes = "Child note")
             `when`(transactionQueryDao.getTransactionByIdSync(1)).thenReturn(parentTxn)
             `when`(transactionQueryDao.getTransactionByIdSync(2)).thenReturn(childTxn)
 
@@ -316,27 +314,13 @@ class MergeTransactionsUseCaseTest : BaseViewModelTest() {
                 inMemoryDb.accountDao().insert(Account(id = 1, name = "Test Wallet", type = "Wallet"))
                 inMemoryDb.categoryDao().insert(Category(id = 1, name = "Food", iconKey = "food", colorKey = "red"))
 
-                val parentTxn =
-                    Transaction(
-                        id = 1,
-                        description = "Amazon",
-                        amount = 100.0,
-                        date = 1000L,
-                        accountId = 1,
-                        categoryId = 1,
-                        notes = "Parent note",
-                        transactionType = TransactionType.EXPENSE,
-                    )
+                val parentTxn = sampleTransaction(id = 1, amount = 100.0, date = 1000L, notes = "Parent note")
                 val childTxn =
-                    Transaction(
+                    sampleTransaction(
                         id = 2,
-                        description = "Amazon",
                         amount = 50.0,
                         date = 2000L,
-                        accountId = 1,
-                        categoryId = 1,
                         notes = "Child note",
-                        transactionType = TransactionType.EXPENSE,
                         sourceSmsHash = "hash-rollback",
                     )
                 inMemoryDb.transactionWriteDao().insert(parentTxn)
