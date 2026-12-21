@@ -112,39 +112,51 @@ class GoalSurplusWorkerTest {
         return cal.timeInMillis
     }
 
+    private suspend fun seedSurplusScenario(): Pair<Int, Int> {
+        ShadowApplication.getInstance().grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+
+        val (prevYear, prevMonth) = getPreviousYearAndMonth()
+
+        settingsRepository.saveGoalNudgesEnabled(true)
+        settingsRepository.saveOverallBudgetForMonth(prevYear, prevMonth, 5000f)
+
+        // Insert required data
+        db.accountDao().insert(Account(id = 1, name = "Cash", type = "Cash"))
+        db.categoryDao().insert(Category(id = 1, name = "Salary", iconKey = "work", colorKey = "green"))
+        db.categoryDao().insert(Category(id = 2, name = "Food", iconKey = "food", colorKey = "red"))
+
+        val activeGoal = Goal(id = 1, name = "Trip", targetAmount = 1000.0, accountId = 1, targetDate = null, notes = null, iconEmoji = "🎯", priority = 0)
+        goalDao.insert(activeGoal)
+
+        val txDate = getPreviousMonthTimestamp()
+
+        transactionWriteDao.insert(
+            Transaction(accountId = 1, categoryId = 1, amount = 5000.0, date = txDate, notes = "", description = "Salary", transactionType = TransactionType.INCOME)
+        )
+        transactionWriteDao.insert(
+            Transaction(accountId = 1, categoryId = 2, amount = 2000.0, date = txDate, notes = "", description = "Food", transactionType = TransactionType.EXPENSE)
+        )
+
+        return Pair(prevYear, prevMonth)
+    }
+
     @Test
     fun testDoWorkWithSurplus() =
         runTest {
-            ShadowApplication.getInstance().grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
-
-            val (prevYear, prevMonth) = getPreviousYearAndMonth()
-
-            settingsRepository.saveGoalNudgesEnabled(true)
-            settingsRepository.saveOverallBudgetForMonth(prevYear, prevMonth, 5000f)
-
-            // Insert required data
-            db.accountDao().insert(Account(id = 1, name = "Cash", type = "Cash"))
-            db.categoryDao().insert(Category(id = 1, name = "Salary", iconKey = "work", colorKey = "green"))
-            db.categoryDao().insert(Category(id = 2, name = "Food", iconKey = "food", colorKey = "red"))
-
-            val activeGoal = Goal(id = 1, name = "Trip", targetAmount = 1000.0, accountId = 1, targetDate = null, notes = null, iconEmoji = "🎯", priority = 0)
-            goalDao.insert(activeGoal)
-
-            val txDate = getPreviousMonthTimestamp()
-
-            transactionWriteDao.insert(
-                Transaction(accountId = 1, categoryId = 1, amount = 5000.0, date = txDate, notes = "", description = "Salary", transactionType = TransactionType.INCOME)
-            )
-            transactionWriteDao.insert(
-                Transaction(accountId = 1, categoryId = 2, amount = 2000.0, date = txDate, notes = "", description = "Food", transactionType = TransactionType.EXPENSE)
-            )
+            val (prevYear, prevMonth) = seedSurplusScenario()
 
             val worker = SummaryWorkerTestFixtures.createWorker<GoalSurplusWorker>(context)
 
             val result = worker.doWork()
 
             assertEquals(ListenableWorker.Result.success(), result)
-            assertTrue("Notification should be sent", getPostedNotifications().isNotEmpty())
+            val notifications = getPostedNotifications()
+            assertTrue("Notification should be sent", notifications.isNotEmpty())
+            val notification = notifications.first()
+            val text = notification.extras.getString(Notification.EXTRA_TEXT).orEmpty()
+            val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+            assertTrue("Expected unmasked surplus amount in text: $text", text.contains("3,000"))
+            assertTrue("Expected unmasked surplus amount in bigText: $bigText", bigText.contains("3,000"))
 
             val lastPrompt = settingsRepository.getLastSurplusPrompt().first()
             assertEquals(Pair(prevYear, prevMonth), lastPrompt)
@@ -155,6 +167,27 @@ class GoalSurplusWorkerTest {
                     policy = ExistingWorkPolicy.REPLACE,
                 )
             }
+        }
+
+    @Test
+    fun testDoWorkWithSurplus_whenPrivacyModeEnabled_masksAmountInNotification() =
+        runTest {
+            seedSurplusScenario()
+            settingsRepository.savePrivacyModeEnabled(true)
+
+            val worker = SummaryWorkerTestFixtures.createWorker<GoalSurplusWorker>(context)
+            val result = worker.doWork()
+
+            assertEquals(ListenableWorker.Result.success(), result)
+            val notifications = getPostedNotifications()
+            assertTrue("Notification should be sent", notifications.isNotEmpty())
+            val notification = notifications.first()
+            val text = notification.extras.getString(Notification.EXTRA_TEXT).orEmpty()
+            val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+            assertTrue("Expected masked currency in text: $text", text.contains("₹ ****"))
+            assertTrue("Expected masked currency in bigText: $bigText", bigText.contains("₹ ****"))
+            assertFalse("Must not leak unmasked amount in text: $text", text.contains("3,000") || text.contains("3000"))
+            assertFalse("Must not leak unmasked amount in bigText: $bigText", bigText.contains("3,000") || bigText.contains("3000"))
         }
 
     @Test

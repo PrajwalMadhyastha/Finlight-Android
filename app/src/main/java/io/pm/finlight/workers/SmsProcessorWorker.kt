@@ -63,6 +63,10 @@ class SmsProcessorWorker(
             val smsMessage = SmsMessage(id = date, sender = sender, body = body, date = date)
 
             val settingsRepository = ServiceLocator.provideSettingsRepository(context)
+            if (!settingsRepository.getSmsIngestionEnabled().first()) {
+                SecureLog.d(tag, "SMS ingestion is disabled by user preference. Skipping SMS processing.")
+                return Result.success()
+            }
             val tagRepository = ServiceLocator.provideTagRepository(context)
             val resolveTravelModeTagUseCase = ResolveTravelModeTagUseCase(tagRepository)
             val saver = SmsTransactionSaver(context, resolveTravelModeTagUseCase)
@@ -194,6 +198,8 @@ class SmsProcessorWorker(
 
             newTransactionId ?: return Result.success()
 
+            val isPrivacyMode = settingsRepository.getPrivacyModeEnabled().first()
+
             // --- Recurring transaction auto-linking ---
             val savedTxn = transactionRepository.getTransactionSync(newTransactionId.toInt())
 
@@ -222,7 +228,13 @@ class SmsProcessorWorker(
                     recurringTransactionRepository.updateLastRunDate(senderRule.id, savedTxn.date)
 
                     if (isAnomaly) {
-                        NotificationHelper.showVariableBillAnomalyNotification(context, senderRule, savedTxn.amount, senderRule.amount)
+                        NotificationHelper.showVariableBillAnomalyNotification(
+                            context,
+                            senderRule,
+                            savedTxn.amount,
+                            senderRule.amount,
+                            isPrivacyMode = isPrivacyMode,
+                        )
                     }
                 } else {
                     // Check if pending drafts exist
@@ -276,6 +288,7 @@ class SmsProcessorWorker(
                         context,
                         reviewTxn,
                         potentialTxn.suspicionReason ?: "Amount flagged for review.",
+                        isPrivacyMode = isPrivacyMode,
                     )
                 } else if (settingsRepository.getAutoCaptureNotificationEnabled().first()) {
                     val workScheduler = ServiceLocator.provideWorkScheduler(context)

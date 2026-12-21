@@ -485,22 +485,26 @@ object NotificationHelper {
      * Quiet, low-priority notification fired when a recurring payment was auto-approved.
      * Gives the user awareness without demanding attention.
      */
+    @JvmOverloads
     fun showVariableBillAnomalyNotification(
         context: Context,
         rule: RecurringTransaction,
         actualAmount: Double,
-        averageAmount: Double
+        averageAmount: Double,
+        isPrivacyMode: Boolean = false,
     ) {
         val canShowNotification = canPostNotifications(context)
 
         if (!canShowNotification) {
             return
         }
+        val actualStr = if (isPrivacyMode) MASKED_CURRENCY else "₹$actualAmount"
+        val averageStr = if (isPrivacyMode) MASKED_CURRENCY else "₹$averageAmount"
         val builder =
             NotificationCompat.Builder(context, MainApplication.TRANSACTION_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_notification_logo)
                 .setContentTitle("Anomaly in Variable Bill")
-                .setContentText("${rule.description} charged ₹$actualAmount (usually ₹$averageAmount).")
+                .setContentText("${rule.description} charged $actualStr (usually $averageStr).")
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true)
                 .withLockScreenRedaction(context, MainApplication.TRANSACTION_CHANNEL_ID)
@@ -838,17 +842,24 @@ object NotificationHelper {
      *
      * Triggered by Options A (large amount) or D (low NER confidence).
      */
+    @JvmOverloads
     fun showSuspiciousAmountNotification(
         context: Context,
         transaction: Transaction,
         reason: String,
+        isPrivacyMode: Boolean = false,
     ) {
         val canShowNotification = canPostNotifications(context)
 
         if (!canShowNotification) return
 
-        val currencyFormat = NumberFormat.getCurrencyInstance(Locale("en", "IN"))
-        val amountStr = currencyFormat.format(transaction.amount)
+        val amountStr =
+            if (isPrivacyMode) {
+                MASKED_CURRENCY
+            } else {
+                NumberFormat.getCurrencyInstance(Locale("en", "IN")).format(transaction.amount)
+            }
+        val displayReason = if (isPrivacyMode) "Amount flagged for review." else reason
 
         val detailIntent =
             Intent(
@@ -868,7 +879,7 @@ object NotificationHelper {
             }
 
         val bigText =
-            "⚠️ Suspicious amount $amountStr captured for ${transaction.description}.\n\n$reason\n\nPlease tap to verify — the transaction has been saved but marked for review."
+            "⚠️ Suspicious amount $amountStr captured for ${transaction.description}.\n\n$displayReason\n\nPlease tap to verify — the transaction has been saved but marked for review."
 
         val builder =
             NotificationCompat.Builder(context, MainApplication.TRANSACTION_CHANNEL_ID)
@@ -892,17 +903,23 @@ object NotificationHelper {
     }
 
     // --- NEW: Goal Notifications ---
+    @JvmOverloads
     fun showGoalSurplusNotification(
         context: Context,
         surplusAmount: Double,
         topGoal: GoalWithAccountName?,
+        isPrivacyMode: Boolean = false,
     ) {
         val canShowNotification = canPostNotifications(context)
 
         if (!canShowNotification) return
 
-        val currencyFormat = NumberFormat.getCurrencyInstance(Locale("en", "IN"))
-        val surplusStr = currencyFormat.format(surplusAmount)
+        val surplusStr =
+            if (isPrivacyMode) {
+                MASKED_CURRENCY
+            } else {
+                NumberFormat.getCurrencyInstance(Locale("en", "IN")).format(surplusAmount)
+            }
 
         val deepLinkUri = "app://finlight.pm.io/dashboard".toUri()
         val intent = Intent(Intent.ACTION_VIEW, deepLinkUri).apply { `package` = context.packageName }
