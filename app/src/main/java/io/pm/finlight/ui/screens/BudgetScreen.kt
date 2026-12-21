@@ -75,6 +75,7 @@ import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.ui.viewmodel.BudgetViewModel
 import io.pm.finlight.utils.CategoryIconHelper
 import io.pm.finlight.utils.FormatUtils
+import java.text.NumberFormat
 import java.util.*
 import kotlin.math.min
 import kotlin.math.roundToLong
@@ -84,10 +85,16 @@ private fun Color.isDark() = (red * 0.299 + green * 0.587 + blue * 0.114) < 0.5
 
 // --- NEW: Copied from TransactionListScreen for the header ---
 private fun formatAmountInLakhs(amount: Long): String {
-    val currencyFormat = FormatUtils.currencyFormatter.apply { maximumFractionDigits = 0 }
+    val currencyFormat =
+        NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN"))
+            .apply { maximumFractionDigits = 0 }
     if (amount < 1000) return currencyFormat.format(amount)
     if (amount < 100000) return "${currencyFormat.format(amount / 1000)}K"
-    return "${FormatUtils.currencyFormatter.apply { maximumFractionDigits = 2 }.format(amount / 100000.0)}L"
+    return "${
+        NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN"))
+            .apply { maximumFractionDigits = 2 }
+            .format(amount / 100000.0)
+    }L"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
