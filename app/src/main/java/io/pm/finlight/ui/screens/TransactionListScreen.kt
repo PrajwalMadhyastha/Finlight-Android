@@ -34,8 +34,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -44,7 +42,9 @@ import io.pm.finlight.MonthlySummaryItem
 import io.pm.finlight.TransactionViewModel
 import io.pm.finlight.ui.components.AuroraProgressBar
 import io.pm.finlight.ui.components.FilterBottomSheet
+import io.pm.finlight.ui.components.MASKED_CURRENCY_TEXT
 import io.pm.finlight.ui.components.PrivacyAwareText
+import io.pm.finlight.ui.components.privacyAmountSemantics
 import io.pm.finlight.ui.components.ShareSnapshotSheet
 import io.pm.finlight.ui.components.ReviewMergeBottomSheet
 import io.pm.finlight.ui.components.TransactionList
@@ -323,13 +323,10 @@ fun MonthlySummaryHeader(
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                 )
                                 Text(
-                                    text = if (isPrivacyModeEnabled) "₹ ****" else formatAmountInLakhs(summaryItem.totalSpent.roundToLong()),
+                                    text = if (isPrivacyModeEnabled) MASKED_CURRENCY_TEXT else formatAmountInLakhs(summaryItem.totalSpent.roundToLong()),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier =
-                                        Modifier.semantics {
-                                            if (isPrivacyModeEnabled) contentDescription = "Hidden balance"
-                                        },
+                                    modifier = Modifier.privacyAmountSemantics(isPrivacyModeEnabled),
                                 )
                             }
                         },

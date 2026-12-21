@@ -242,9 +242,10 @@ class AccountListScreenTest {
         )
 
         composeTestRule.onNodeWithText("Unbilled: ₹ **** / ₹ ****").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Unbilled: hidden balance / hidden balance").assertIsDisplayed()
         composeTestRule.onNodeWithText("Unbilled: ₹ **** • 7d left").assertIsDisplayed()
         composeTestRule.onNodeWithText("Balance: ₹ ****").assertIsDisplayed()
-        assertEquals(5, composeTestRule.onAllNodesWithContentDescription("Hidden balance", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(4, composeTestRule.onAllNodesWithContentDescription("Hidden balance", useUnmergedTree = true).fetchSemanticsNodes().size)
         composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Amex Gold"))
         composeTestRule.onNodeWithText("Limit: ₹ ****").assertIsDisplayed()
         composeTestRule.onNodeWithText("₹25,000.00", substring = true).assertDoesNotExist()

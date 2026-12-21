@@ -92,10 +92,11 @@ class PickerSheetsTest {
         }
 
         composeTestRule.onNodeWithText("Currently Selected • Limit: ₹ ****").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Currently Selected • Limit: hidden balance").assertIsDisplayed()
         composeTestRule.onNodeWithText("Limit: ₹ ****").assertIsDisplayed()
         composeTestRule.onNodeWithText("₹75,000", substring = true).assertDoesNotExist()
         composeTestRule.onNodeWithText("₹50,000", substring = true).assertDoesNotExist()
-        assertEquals(2, composeTestRule.onAllNodesWithContentDescription("Hidden balance").fetchSemanticsNodes().size)
+        assertEquals(1, composeTestRule.onAllNodesWithContentDescription("Hidden balance").fetchSemanticsNodes().size)
     }
 
     @Test
