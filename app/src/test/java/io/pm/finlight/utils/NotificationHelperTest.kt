@@ -867,6 +867,11 @@ class NotificationHelperTest : BaseViewModelTest() {
         val notification = shadowNotificationManager.getNotification(305)
         assertNotNull(notification)
         assertEquals("⚠️ Suspicious Amount Detected", notification.extras.getString(Notification.EXTRA_TITLE))
+        val text = notification.extras.getString(Notification.EXTRA_TEXT).orEmpty()
+        val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+        assertTrue("Expected unmasked amount in text: $text", text.contains("50,000"))
+        assertTrue("Expected unmasked amount in bigText: $bigText", bigText.contains("50,000"))
+        assertTrue("Expected original reason in bigText: $bigText", bigText.contains(reason))
 
         val contentPI = notification.contentIntent
         val contentIntent = shadowOf(contentPI).savedIntent
@@ -903,35 +908,117 @@ class NotificationHelperTest : BaseViewModelTest() {
         assertTrue(notification == null)
     }
 
+    private fun assertGoalSurplusUnmasked(
+        expectedAmount: String,
+        expectedBigTextSubstring: String,
+    ): Notification {
+        val notificationId = "surplus_nudge".hashCode()
+        val notification = shadowNotificationManager.getNotification(notificationId)
+        assertNotNull(notification)
+        assertEquals("Budget Surplus! 🎉", notification.extras.getString(Notification.EXTRA_TITLE))
+        val text = notification.extras.getString(Notification.EXTRA_TEXT).orEmpty()
+        val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+        assertTrue("Expected unmasked amount in text: $text", text.contains(expectedAmount))
+        assertTrue("Expected unmasked amount in bigText: $bigText", bigText.contains(expectedAmount))
+        assertTrue("Expected '$expectedBigTextSubstring' in bigText: $bigText", bigText.contains(expectedBigTextSubstring))
+        return notification
+    }
+
     @Test
     fun `showGoalSurplusNotification_buildsCorrectly`() {
         // GoalWithAccountName: id, name, targetAmount, savedAmount, targetDate, accountId, accountName, notes, iconEmoji, priority
         val topGoal = io.pm.finlight.GoalWithAccountName(1, "Vacation", 1000.0, 500.0, null, 1, "Savings", null, "🌴", 0)
         NotificationHelper.showGoalSurplusNotification(context, 200.0, topGoal)
 
-        val notificationId = "surplus_nudge".hashCode()
-        val notification = shadowNotificationManager.getNotification(notificationId)
-        assertNotNull(notification)
-        assertEquals("Budget Surplus! 🎉", notification.extras.getString(Notification.EXTRA_TITLE))
-        // Check big text contains goal name
-        val bigText = notification.extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT)?.toString()
-        assertTrue(bigText?.contains("Vacation") == true)
-
-        val contentPI = notification.contentIntent
-        assertNotNull(contentPI)
+        val notification = assertGoalSurplusUnmasked(expectedAmount = "200", expectedBigTextSubstring = "Vacation")
+        assertNotNull(notification.contentIntent)
     }
 
     @Test
     fun `showGoalSurplusNotification_buildsCorrectly_noActiveGoals`() {
         NotificationHelper.showGoalSurplusNotification(context, 300.0, null)
 
-        val notificationId = "surplus_nudge".hashCode()
-        val notification = shadowNotificationManager.getNotification(notificationId)
+        assertGoalSurplusUnmasked(expectedAmount = "300", expectedBigTextSubstring = "staying under budget")
+    }
+
+    private fun assertNotificationAmountsMasked(
+        notification: Notification,
+        forbiddenSubstrings: List<String>,
+        checkBigText: Boolean,
+    ) {
+        val title = notification.extras.getString(Notification.EXTRA_TITLE).orEmpty()
+        val text = notification.extras.getString(Notification.EXTRA_TEXT).orEmpty()
+        val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+
+        assertTrue("Expected masked currency in text: $text", text.contains("₹ ****"))
+        if (checkBigText) {
+            assertTrue("Expected masked currency in bigText: $bigText", bigText.contains("₹ ****"))
+        }
+
+        val fields = if (checkBigText) listOf(title, text, bigText) else listOf(title, text)
+        forbiddenSubstrings.forEach { forbidden ->
+            fields.forEach { field ->
+                assertFalse("Must not leak '$forbidden' in '$field'", field.contains(forbidden))
+            }
+        }
+    }
+
+    @Test
+    fun `showVariableBillAnomalyNotification_masksAmountsWhenPrivacyModeEnabled`() {
+        val rule = RecurringTransaction(id = 211, description = "Electricity Bill", amount = 1500.0, transactionType = TransactionType.EXPENSE, recurrenceInterval = "Monthly", startDate = 0L, accountId = 1, categoryId = 1)
+
+        NotificationHelper.showVariableBillAnomalyNotification(context, rule, 2500.0, 1500.0, isPrivacyMode = true)
+
+        val notification = shadowNotificationManager.getNotification(211 + 5000)
         assertNotNull(notification)
-        assertEquals("Budget Surplus! 🎉", notification.extras.getString(Notification.EXTRA_TITLE))
-        // When no goal, big text should mention "staying under budget"
-        val bigText = notification.extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT)?.toString()
-        assertTrue(bigText?.contains("staying under budget") == true)
+        assertNotificationAmountsMasked(
+            notification = notification,
+            forbiddenSubstrings = listOf("2500", "1500", "2,500", "1,500"),
+            checkBigText = false,
+        )
+        assertEquals("Electricity Bill charged ₹ **** (usually ₹ ****).", notification.extras.getString(Notification.EXTRA_TEXT))
+    }
+
+    @Test
+    fun `showSuspiciousAmountNotification_masksAmountWhenPrivacyModeEnabled`() {
+        val transaction = Transaction(id = 315, description = "Unknown Merchant", amount = 125000.0, transactionType = TransactionType.EXPENSE, date = 0L, accountId = 1, categoryId = 1, notes = null)
+        val parserReason = "Amount (₹125000.00) exceeds the auto-save threshold of ₹100000."
+
+        NotificationHelper.showSuspiciousAmountNotification(context, transaction, parserReason, isPrivacyMode = true)
+
+        val notification = shadowNotificationManager.getNotification(315)
+        assertNotNull(notification)
+        assertNotificationAmountsMasked(
+            notification = notification,
+            forbiddenSubstrings = listOf("125000", "1,25,000", "100000"),
+            checkBigText = true,
+        )
+        val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+        assertTrue("Expected generic review reason in bigText: $bigText", bigText.contains("Amount flagged for review."))
+    }
+
+    @Test
+    fun `showGoalSurplusNotification_masksAmountWhenPrivacyModeEnabled_withAndWithoutGoal`() {
+        val topGoal = io.pm.finlight.GoalWithAccountName(1, "Vacation", 1000.0, 500.0, null, 1, "Savings", null, "🌴", 0)
+        val notificationId = "surplus_nudge".hashCode()
+
+        NotificationHelper.showGoalSurplusNotification(context, 4321.0, topGoal, isPrivacyMode = true)
+        val withGoal = shadowNotificationManager.getNotification(notificationId)
+        assertNotNull(withGoal)
+        assertNotificationAmountsMasked(
+            notification = withGoal,
+            forbiddenSubstrings = listOf("4,321", "4321"),
+            checkBigText = true,
+        )
+
+        NotificationHelper.showGoalSurplusNotification(context, 4321.0, null, isPrivacyMode = true)
+        val withoutGoal = shadowNotificationManager.getNotification(notificationId)
+        assertNotNull(withoutGoal)
+        assertNotificationAmountsMasked(
+            notification = withoutGoal,
+            forbiddenSubstrings = listOf("4,321", "4321"),
+            checkBigText = true,
+        )
     }
 
     // --- Goal Milestone Notification Tests ---
