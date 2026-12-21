@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
@@ -23,19 +24,30 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.ui.navigation.resolveActivityViewModel
 import io.pm.finlight.ui.viewmodel.SettingsViewModel
@@ -43,6 +55,8 @@ import io.pm.finlight.utils.findFragmentActivity
 import java.util.concurrent.Executor
 
 private const val TAG = "LockScreen"
+
+val LocalAppContentObscured = staticCompositionLocalOf { false }
 
 @SuppressLint("NewApi")
 @Composable
@@ -61,6 +75,7 @@ fun FinanceAppWithLockScreen(
             appLockManager ?: ServiceLocator.provideAppLockManager(context)
         }
     val isUnlocked by lockManager.isUnlocked.collectAsState()
+    val hasUnlockedOnce by lockManager.hasUnlockedOnce.collectAsState()
 
     val permissionLauncher =
         rememberLauncherForActivityResult(
@@ -105,16 +120,72 @@ fun FinanceAppWithLockScreen(
             }
         }
 
+    val isLocked = appLockEnabled == true && canAuthenticate && !isUnlocked
+    val shouldObscureContent = isLocked || appLockEnabled == null
+    val shouldComposeContent =
+        hasUnlockedOnce || isUnlocked || appLockEnabled == false || (appLockEnabled == true && !canAuthenticate)
+
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(shouldObscureContent) {
+        if (shouldObscureContent) {
+            focusManager.clearFocus(force = true)
+        }
+    }
+
     Box(modifier = modifier) {
+        if (shouldComposeContent) {
+            val contentModifier =
+                if (shouldObscureContent) {
+                    Modifier
+                        .fillMaxSize()
+                        .drawWithContent {}
+                        .clearAndSetSemantics {}
+                        .focusProperties { canFocus = false }
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                } else {
+                    Modifier.fillMaxSize()
+                }
+            Box(modifier = contentModifier) {
+                CompositionLocalProvider(LocalAppContentObscured provides shouldObscureContent) {
+                    content()
+                }
+            }
+        }
+
+        if (shouldObscureContent) {
+            BackHandler(enabled = true) {}
+        }
+
         if (appLockEnabled == null) {
             Surface(
                 modifier = Modifier.fillMaxSize(),
                 color = MaterialTheme.colorScheme.background,
             ) {}
-        } else if (appLockEnabled == true && canAuthenticate && !isUnlocked) {
-            LockScreen(onUnlock = { lockManager.onUnlockSuccess() })
-        } else {
-            content()
+        } else if (isLocked) {
+            Dialog(
+                onDismissRequest = {},
+                properties =
+                    DialogProperties(
+                        dismissOnBackPress = false,
+                        dismissOnClickOutside = false,
+                        usePlatformDefaultWidth = false,
+                        decorFitsSystemWindows = false,
+                        securePolicy = SecureFlagPolicy.Inherit,
+                    ),
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background,
+                ) {
+                    LockScreen(onUnlock = { lockManager.onUnlockSuccess() })
+                }
+            }
         }
     }
 }

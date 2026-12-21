@@ -369,7 +369,9 @@ object ServiceLocator {
         @Suppress("UNUSED_PARAMETER") context: Context,
     ): AppLockManager {
         return appLockManager ?: synchronized(this) {
-            appLockManager ?: AppLockManager().also { manager ->
+            appLockManager ?: AppLockManager(
+                autoLockTimeoutMs = AppLockManager.DEFAULT_AUTO_LOCK_TIMEOUT_MS,
+            ).also { manager ->
                 appLockManager = manager
                 attachAppLockObserver(manager)
             }

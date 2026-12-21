@@ -95,7 +95,13 @@ class MainActivity : AppCompatActivity() {
                         FinanceAppWithLockScreen(
                             settingsViewModel = settingsViewModel,
                         ) {
-                            MainAppScaffold(shortcutAction = shortcutAction)
+                            MainAppScaffold(
+                                shortcutAction = shortcutAction,
+                                onShortcutActionConsumed = {
+                                    shortcutAction = null
+                                    intent?.action = null
+                                },
+                            )
                         }
                     }
                 }

@@ -3,19 +3,32 @@ package io.pm.finlight.ui.auth
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.biometric.BiometricManager
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.core.app.ActivityOptionsCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -40,6 +53,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [Build.VERSION_CODES.UPSIDE_DOWN_CAKE], application = TestApplication::class)
@@ -56,11 +71,12 @@ class LockScreenTest {
         appLockEnabled: Boolean?,
         appLockManager: AppLockManager? = null,
         smsIngestionFlow: MutableStateFlow<Boolean?> = MutableStateFlow(true),
+        appLockFlow: MutableStateFlow<Boolean?> = MutableStateFlow(appLockEnabled),
         capturedPermissions: MutableList<List<String>>? = null,
         content: @Composable () -> Unit = { Text("Inside Main App Content") },
     ) {
         val settingsViewModel = mockk<SettingsViewModel>(relaxed = true)
-        every { settingsViewModel.appLockEnabled } returns MutableStateFlow(appLockEnabled)
+        every { settingsViewModel.appLockEnabled } returns appLockFlow
         every { settingsViewModel.isSmsIngestionEnabled } returns smsIngestionFlow
 
         val registryOwner =
@@ -278,12 +294,195 @@ class LockScreenTest {
             composeTestRule.runOnUiThread {
                 lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_START)
                 lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+                ShadowSystemClock.advanceBy(Duration.ofMillis(AppLockManager.DEFAULT_AUTO_LOCK_TIMEOUT_MS))
                 lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_START)
             }
             composeTestRule.waitForIdle()
 
             composeTestRule.onNodeWithText("Unlock App").assertExists()
             composeTestRule.onNodeWithText("Inside Main App Content").assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun financeAppWithLockScreen_preservesSaveableStateAndHidesSemanticsAcrossRelock() {
+        withBiometricStatus(BiometricManager.BIOMETRIC_SUCCESS) {
+            var now = 0L
+            val lockManager = AppLockManager(autoLockTimeoutMs = AppLockManager.DEFAULT_AUTO_LOCK_TIMEOUT_MS) { now }
+            val owner: LifecycleOwner = mockk(relaxed = true)
+
+            setFinanceAppContent(appLockEnabled = true, appLockManager = lockManager) {
+                var counter by rememberSaveable { mutableIntStateOf(0) }
+                Button(onClick = { counter++ }) {
+                    Text("Count: $counter")
+                }
+            }
+            composeTestRule.onNodeWithText("Unlock App").assertIsDisplayed()
+
+            composeTestRule.runOnUiThread { lockManager.onUnlockSuccess() }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithText("Count: 0").assertIsDisplayed().performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithText("Count: 1").assertIsDisplayed()
+
+            composeTestRule.runOnUiThread {
+                lockManager.onStop(owner)
+                now = AppLockManager.DEFAULT_AUTO_LOCK_TIMEOUT_MS
+                lockManager.onStart(owner)
+            }
+            composeTestRule.waitForIdle()
+
+            // createComposeRule() uses ComponentActivity (not FragmentActivity), so BiometricPrompt
+            // is null and the button is intentionally disabled here while still exposing OnClick.
+            composeTestRule
+                .onNodeWithText("Unlock App")
+                .assertIsDisplayed()
+                .assertHasClickAction()
+            composeTestRule.onNodeWithText("Count: 1").assertDoesNotExist()
+
+            composeTestRule.runOnUiThread { lockManager.onUnlockSuccess() }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithText("Count: 1").assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun financeAppWithLockScreen_doesNotComposeContentOnColdStartWhenLocked() {
+        withBiometricStatus(BiometricManager.BIOMETRIC_SUCCESS) {
+            var contentCompositions = 0
+            setFinanceAppContent(appLockEnabled = true) {
+                SideEffect { contentCompositions++ }
+                Text("Secret Content")
+            }
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithText("Unlock App").assertIsDisplayed()
+            assertEquals("Content must not compose on cold start while locked", 0, contentCompositions)
+        }
+    }
+
+    @Test
+    fun financeAppWithLockScreen_staysUnlockedWithinSixtySecondGraceTimeout() {
+        withBiometricStatus(BiometricManager.BIOMETRIC_SUCCESS) {
+            var now = 0L
+            val lockManager = AppLockManager(elapsedTimeProvider = { now })
+            val owner: LifecycleOwner = mockk(relaxed = true)
+
+            setFinanceAppContent(appLockEnabled = true, appLockManager = lockManager)
+            composeTestRule.runOnUiThread { lockManager.onUnlockSuccess() }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithText("Inside Main App Content").assertIsDisplayed()
+
+            composeTestRule.runOnUiThread {
+                lockManager.onStop(owner)
+                now = 59_999L
+                lockManager.onStart(owner)
+            }
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithText("Inside Main App Content").assertIsDisplayed()
+            composeTestRule.onNodeWithText("Unlock App").assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun financeAppWithLockScreen_blocksContentBackHandlerWhileLocked() {
+        withBiometricStatus(BiometricManager.BIOMETRIC_SUCCESS) {
+            val lockManager = AppLockManager(autoLockTimeoutMs = 0L) { 0L }
+            var backPresses = 0
+            var dispatcher: androidx.activity.OnBackPressedDispatcher? = null
+
+            setFinanceAppContent(appLockEnabled = true, appLockManager = lockManager) {
+                dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+                BackHandler(enabled = true) { backPresses++ }
+                Text("Inside Main App Content")
+            }
+            composeTestRule.runOnUiThread { lockManager.onUnlockSuccess() }
+            composeTestRule.waitForIdle()
+
+            composeTestRule.runOnUiThread { lockManager.lock() }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithText("Unlock App").assertIsDisplayed()
+
+            composeTestRule.runOnUiThread { dispatcher?.onBackPressed() }
+            composeTestRule.waitForIdle()
+            assertEquals("Content BackHandler must not fire while locked", 0, backPresses)
+        }
+    }
+
+    @Test
+    fun financeAppWithLockScreen_coversOpenDialogWithLockDialogWindow() {
+        withBiometricStatus(BiometricManager.BIOMETRIC_SUCCESS) {
+            val lockManager = AppLockManager(autoLockTimeoutMs = 0L) { 0L }
+            var showDialog by mutableStateOf(true)
+
+            setFinanceAppContent(appLockEnabled = true, appLockManager = lockManager) {
+                if (showDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showDialog = false },
+                        title = { Text("Inner Dialog Title") },
+                        confirmButton = {
+                            Button(onClick = { showDialog = false }) {
+                                Text("OK")
+                            }
+                        },
+                    )
+                }
+                Text("Inside Main App Content")
+            }
+            composeTestRule.runOnUiThread { lockManager.onUnlockSuccess() }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithText("Inner Dialog Title").assertIsDisplayed()
+
+            composeTestRule.runOnUiThread { lockManager.lock() }
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNode(
+                hasText("Unlock App") and hasAnyAncestor(isDialog()),
+                useUnmergedTree = true,
+            ).assertIsDisplayed()
+            assertEquals(2, composeTestRule.onAllNodes(isDialog(), useUnmergedTree = true).fetchSemanticsNodes().size)
+        }
+    }
+
+    @Test
+    fun financeAppWithLockScreen_preservesContentWhenAppLockEnabledTurnsNullAfterUnlock() {
+        withBiometricStatus(BiometricManager.BIOMETRIC_SUCCESS) {
+            val lockManager = AppLockManager(autoLockTimeoutMs = 0L) { 0L }
+            val appLockFlow = MutableStateFlow<Boolean?>(true)
+            var backPresses = 0
+            var dispatcher: androidx.activity.OnBackPressedDispatcher? = null
+
+            setFinanceAppContent(
+                appLockEnabled = true,
+                appLockManager = lockManager,
+                appLockFlow = appLockFlow,
+            ) {
+                dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+                BackHandler(enabled = true) { backPresses++ }
+                var counter by rememberSaveable { mutableIntStateOf(0) }
+                Button(onClick = { counter++ }) {
+                    Text("Saved: $counter")
+                }
+            }
+            composeTestRule.runOnUiThread { lockManager.onUnlockSuccess() }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithText("Saved: 0").assertIsDisplayed().performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithText("Saved: 1").assertIsDisplayed()
+
+            // Simulate transient null emission after unlock
+            appLockFlow.value = null
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithText("Saved: 1").assertDoesNotExist()
+            composeTestRule.runOnUiThread { dispatcher?.onBackPressed() }
+            composeTestRule.waitForIdle()
+            assertEquals("Content BackHandler must be blocked during transient null", 0, backPresses)
+
+            // Restore to enabled (still unlocked) and verify saveable state survived
+            appLockFlow.value = true
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithText("Saved: 1").assertIsDisplayed()
         }
     }
 

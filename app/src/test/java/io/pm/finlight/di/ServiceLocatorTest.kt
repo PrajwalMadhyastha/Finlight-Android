@@ -1,5 +1,7 @@
 package io.pm.finlight.di
 
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 import android.app.Application
 import android.content.Context
 import android.os.Build
@@ -2097,10 +2099,13 @@ class ServiceLocatorTest {
         assertNotNull(batchVM)
     }
 
-    private fun simulateProcessBackgroundAndForeground() {
+    private fun simulateProcessBackgroundAndForeground(elapsedMs: Long = 60_000L) {
         val lifecycle = ProcessLifecycleOwner.get().lifecycle as LifecycleRegistry
         lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_START)
         lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        if (elapsedMs > 0L) {
+            ShadowSystemClock.advanceBy(Duration.ofMillis(elapsedMs))
+        }
         lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_START)
     }
 
@@ -2111,12 +2116,15 @@ class ServiceLocatorTest {
         assertSame(manager1, manager2)
 
         manager1.onUnlockSuccess()
-        simulateProcessBackgroundAndForeground()
+        simulateProcessBackgroundAndForeground(elapsedMs = 0L)
+        assertTrue("Should remain unlocked within 60s grace period", manager1.isUnlocked.value)
+
+        simulateProcessBackgroundAndForeground(elapsedMs = 60_000L)
         assertFalse(manager1.isUnlocked.value)
 
         ServiceLocator.reset()
         manager1.onUnlockSuccess()
-        simulateProcessBackgroundAndForeground()
+        simulateProcessBackgroundAndForeground(elapsedMs = 60_000L)
         assertTrue("Observer should be detached after reset()", manager1.isUnlocked.value)
 
         val manager3 = ServiceLocator.provideAppLockManager(application)
