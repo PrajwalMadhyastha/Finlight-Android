@@ -49,6 +49,7 @@ import io.pm.finlight.ui.components.ShareSnapshotSheet
 import io.pm.finlight.ui.components.ReviewMergeBottomSheet
 import io.pm.finlight.ui.components.TransactionList
 import io.pm.finlight.ui.components.pagerTabIndicatorOffset
+import io.pm.finlight.ui.theme.LocalPrivacyMode
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.utils.FormatUtils
@@ -249,6 +250,7 @@ fun MonthlySummaryHeader(
     // --- NEW: Accept privacy mode state ---
     isPrivacyModeEnabled: Boolean,
 ) {
+    val effectivePrivacyMode = isPrivacyModeEnabled || LocalPrivacyMode.current
     val monthFormat = FormatUtils.getFormatter("LLL", Locale.getDefault())
     val monthYearFormat = FormatUtils.getFormatter("LLLL yyyy", Locale.getDefault())
     var showMonthScroller by remember { mutableStateOf(false) }
@@ -323,10 +325,10 @@ fun MonthlySummaryHeader(
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                 )
                                 Text(
-                                    text = if (isPrivacyModeEnabled) MASKED_CURRENCY_TEXT else formatAmountInLakhs(summaryItem.totalSpent.roundToLong()),
+                                    text = if (effectivePrivacyMode) MASKED_CURRENCY_TEXT else formatAmountInLakhs(summaryItem.totalSpent.roundToLong()),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.privacyAmountSemantics(isPrivacyModeEnabled),
+                                    modifier = Modifier.privacyAmountSemantics(effectivePrivacyMode),
                                 )
                             }
                         },
@@ -350,7 +352,7 @@ fun MonthlySummaryHeader(
                 // --- MODIFIED: Use PrivacyAwareText ---
                 PrivacyAwareText(
                     amount = totalSpent,
-                    isPrivacyMode = isPrivacyModeEnabled,
+                    isPrivacyMode = effectivePrivacyMode,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.error,
@@ -361,7 +363,7 @@ fun MonthlySummaryHeader(
                 // --- MODIFIED: Use PrivacyAwareText ---
                 PrivacyAwareText(
                     amount = totalIncome,
-                    isPrivacyMode = isPrivacyModeEnabled,
+                    isPrivacyMode = effectivePrivacyMode,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary,
@@ -377,7 +379,7 @@ fun MonthlySummaryHeader(
                 budget = budget.roundToLong(),
                 modifier = Modifier.padding(horizontal = 16.dp),
                 // --- NEW: Pass state
-                isPrivacyModeEnabled = isPrivacyModeEnabled,
+                isPrivacyModeEnabled = effectivePrivacyMode,
             )
         } else {
             Text(
@@ -410,6 +412,7 @@ fun BudgetProgress(
     // --- NEW: Accept privacy mode state ---
     isPrivacyModeEnabled: Boolean = false,
 ) {
+    val effectivePrivacyMode = isPrivacyModeEnabled || LocalPrivacyMode.current
     val progress = if (budget > 0) (spent.toFloat() / budget.toFloat()) else 0f
 
     val currencyFormat =
@@ -425,7 +428,7 @@ fun BudgetProgress(
             // --- MODIFIED: Use PrivacyAwareText ---
             PrivacyAwareText(
                 amount = spent,
-                isPrivacyMode = isPrivacyModeEnabled,
+                isPrivacyMode = effectivePrivacyMode,
                 prefix = "Spent: ",
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.SemiBold,
@@ -434,7 +437,7 @@ fun BudgetProgress(
             // --- MODIFIED: Use PrivacyAwareText ---
             PrivacyAwareText(
                 amount = budget,
-                isPrivacyMode = isPrivacyModeEnabled,
+                isPrivacyMode = effectivePrivacyMode,
                 prefix = "Budget: ",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

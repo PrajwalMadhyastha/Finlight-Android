@@ -1,6 +1,9 @@
 package io.pm.finlight.ui.screens
 
 import android.os.Build
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
@@ -47,6 +50,23 @@ class PrivacyModeScreensTest {
 
     private val navController: NavController = mockk(relaxed = true)
 
+    private fun createMockBudgetViewModel(
+        overallBudget: Float?,
+        categories: List<BudgetWithSpending> = emptyList(),
+        monthBudgets: List<Pair<Calendar, Float?>> = listOf(Calendar.getInstance() to overallBudget),
+    ): BudgetViewModel =
+        mockk(relaxed = true) {
+            every { budgetsForSelectedMonth } returns MutableStateFlow(categories)
+            every { overallBudgetForSelectedMonth } returns MutableStateFlow(overallBudget)
+            every { totalSpendingForSelectedMonth } returns MutableStateFlow(4000L)
+            every { selectedMonth } returns MutableStateFlow(monthBudgets.first().first)
+            every { monthlySummaries } returns MutableStateFlow(monthBudgets)
+            every { annualOverallSummary } returns MutableStateFlow(BudgetViewModel.AnnualOverallSummary(120000f, 2))
+            every { annualCategorySummaries } returns
+                MutableStateFlow(listOf(BudgetViewModel.AnnualCategorySummary("Food", 36000.0, 1, null, null)))
+            every { selectedPlanningYear } returns MutableStateFlow(2026)
+        }
+
     private fun renderBudgetScreen(
         isPrivacyModeEnabled: Boolean,
         overallBudget: Float?,
@@ -54,18 +74,7 @@ class PrivacyModeScreensTest {
         monthBudgets: List<Pair<Calendar, Float?>> = listOf(Calendar.getInstance() to overallBudget),
         isAnnualScreen: Boolean = false,
     ) {
-        val mockVm: BudgetViewModel =
-            mockk(relaxed = true) {
-                every { budgetsForSelectedMonth } returns MutableStateFlow(categories)
-                every { overallBudgetForSelectedMonth } returns MutableStateFlow(overallBudget)
-                every { totalSpendingForSelectedMonth } returns MutableStateFlow(4000L)
-                every { selectedMonth } returns MutableStateFlow(monthBudgets.first().first)
-                every { monthlySummaries } returns MutableStateFlow(monthBudgets)
-                every { annualOverallSummary } returns MutableStateFlow(BudgetViewModel.AnnualOverallSummary(120000f, 2))
-                every { annualCategorySummaries } returns
-                    MutableStateFlow(listOf(BudgetViewModel.AnnualCategorySummary("Food", 36000.0, 1, null, null)))
-                every { selectedPlanningYear } returns MutableStateFlow(2026)
-            }
+        val mockVm = createMockBudgetViewModel(overallBudget, categories, monthBudgets)
         composeTestRule.setContent {
             PersonalFinanceAppTheme(isPrivacyModeEnabled = isPrivacyModeEnabled) {
                 if (isAnnualScreen) {
@@ -77,10 +86,13 @@ class PrivacyModeScreensTest {
         }
     }
 
-    private fun renderMonthlyHeader(isPrivacyModeEnabled: Boolean) {
+    private fun renderMonthlyHeader(
+        isPrivacyModeEnabled: Boolean,
+        themePrivacyMode: Boolean = isPrivacyModeEnabled,
+    ) {
         val cal = Calendar.getInstance().apply { set(2026, Calendar.NOVEMBER, 1) }
         composeTestRule.setContent {
-            PersonalFinanceAppTheme(isPrivacyModeEnabled = isPrivacyModeEnabled) {
+            PersonalFinanceAppTheme(isPrivacyModeEnabled = themePrivacyMode) {
                 MonthlySummaryHeader(
                     selectedMonth = cal,
                     monthlySummaries = listOf(MonthlySummaryItem(cal, 25000.0)),
@@ -94,8 +106,25 @@ class PrivacyModeScreensTest {
         }
     }
 
+    private fun renderBudgetProgress(
+        themePrivacyMode: Boolean,
+        isPrivacyModeEnabled: Boolean? = null,
+    ) {
+        composeTestRule.setContent {
+            PersonalFinanceAppTheme(isPrivacyModeEnabled = themePrivacyMode) {
+                if (isPrivacyModeEnabled == null) {
+                    BudgetProgress(spent = 4000L, budget = 10000L)
+                } else {
+                    BudgetProgress(spent = 4000L, budget = 10000L, isPrivacyModeEnabled = isPrivacyModeEnabled)
+                }
+            }
+        }
+    }
+
+    private fun sampleMergeTxns() = listOf(sampleTxn(1, "Coffee", 150.0), sampleTxn(2, "Snacks", 250.0))
+
     private fun renderMergeSheet(isPrivacyModeEnabled: Boolean) {
-        val txns = listOf(sampleTxn(1, "Coffee", 150.0), sampleTxn(2, "Snacks", 250.0))
+        val txns = sampleMergeTxns()
         composeTestRule.setContent {
             PersonalFinanceAppTheme(isPrivacyModeEnabled = isPrivacyModeEnabled) {
                 ReviewMergeBottomSheet(
@@ -289,5 +318,75 @@ class PrivacyModeScreensTest {
                 .config
                 .getOrNull(SemanticsProperties.ContentDescription),
         )
+    }
+
+    @Test
+    fun budgetScreen_monthTabsUnmasked_doesNotMutateSharedCurrencyFormatter() {
+        val cal1 = Calendar.getInstance().apply { set(2026, Calendar.SEPTEMBER, 1) }
+        val cal2 = Calendar.getInstance().apply { set(2026, Calendar.OCTOBER, 1) }
+        val cal3 = Calendar.getInstance().apply { set(2026, Calendar.NOVEMBER, 1) }
+        val mockVm =
+            createMockBudgetViewModel(
+                overallBudget = 25000f,
+                monthBudgets = listOf(cal1 to 500f, cal2 to 25000f, cal3 to 150000f),
+            )
+        val txns = sampleMergeTxns()
+        var showMergeSheet by mutableStateOf(false)
+
+        composeTestRule.setContent {
+            PersonalFinanceAppTheme(isPrivacyModeEnabled = false) {
+                if (!showMergeSheet) {
+                    BudgetScreen(navController = navController, viewModel = mockVm)
+                } else {
+                    ReviewMergeBottomSheet(
+                        selectedTransactions = txns,
+                        anchorTransactionId = 1,
+                        categories = emptyList(),
+                        onAnchorSelected = {},
+                        onSaveAnchorDetails = { _, _, _ -> },
+                        onConfirm = {},
+                        onCancel = {},
+                    )
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithContentDescription("Show month selector").performClick()
+        composeTestRule.onNodeWithText("₹500").assertIsDisplayed()
+        composeTestRule.onNodeWithText("₹25K").assertIsDisplayed()
+        composeTestRule.onNodeWithText("₹1.50L").assertIsDisplayed()
+
+        composeTestRule.runOnIdle { showMergeSheet = true }
+
+        composeTestRule.onNodeWithText("Net Result: ₹400.00 (Expense)").assertIsDisplayed()
+    }
+
+    @Test
+    fun transactionListMonthlySummaryHeader_localPrivacyModeOnly_masksAllAmounts() {
+        renderMonthlyHeader(isPrivacyModeEnabled = false, themePrivacyMode = true)
+        composeTestRule.onNodeWithContentDescription("Show month selector").performClick()
+        composeTestRule.onNodeWithText("₹25K").assertDoesNotExist()
+        composeTestRule.onNodeWithText("₹25,000").assertDoesNotExist()
+        composeTestRule.onNodeWithText("₹60,000").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Spent: ₹ ****").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Budget: ₹ ****").assertIsDisplayed()
+        assertEquals(5, composeTestRule.onAllNodesWithContentDescription("Hidden balance", useUnmergedTree = true).fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun budgetProgress_defaultArgUnderLocalPrivacyMode_masksSpentAndBudget() {
+        renderBudgetProgress(themePrivacyMode = true)
+        composeTestRule.onNodeWithText("Spent: ₹ ****").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Budget: ₹ ****").assertIsDisplayed()
+        composeTestRule.onNodeWithText("4,000", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("10,000", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun budgetProgress_privacyModeDisabledEverywhere_showsUnmaskedAmounts() {
+        renderBudgetProgress(themePrivacyMode = false, isPrivacyModeEnabled = false)
+        composeTestRule.onNodeWithText("Spent: ₹4,000").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Budget: ₹10,000").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Hidden balance", useUnmergedTree = true).assertDoesNotExist()
     }
 }
