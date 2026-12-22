@@ -22,17 +22,12 @@ class AppLockManager(
     private val _isUnlocked = MutableStateFlow(false)
     val isUnlocked: StateFlow<Boolean> = _isUnlocked.asStateFlow()
 
-    private val _hasUnlockedOnce = MutableStateFlow(false)
-    val hasUnlockedOnce: StateFlow<Boolean> = _hasUnlockedOnce.asStateFlow()
-
     // Nullable sentinel (null = not backgrounded) avoids collision with 0L unit-test clocks
     @Volatile
     private var backgroundTimestamp: Long? = null
 
     fun onUnlockSuccess() {
         backgroundTimestamp = null
-        // Flip history before unlock so no collector observes isUnlocked == true && hasUnlockedOnce == false
-        _hasUnlockedOnce.value = true
         _isUnlocked.value = true
     }
 

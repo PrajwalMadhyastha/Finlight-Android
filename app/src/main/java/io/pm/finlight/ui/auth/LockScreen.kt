@@ -30,17 +30,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -55,6 +51,7 @@ import io.pm.finlight.utils.findFragmentActivity
 import java.util.concurrent.Executor
 
 private const val TAG = "LockScreen"
+private const val APP_CONTENT_STATE_KEY: String = "finlight_app_content"
 
 val LocalAppContentObscured = staticCompositionLocalOf { false }
 
@@ -75,7 +72,6 @@ fun FinanceAppWithLockScreen(
             appLockManager ?: ServiceLocator.provideAppLockManager(context)
         }
     val isUnlocked by lockManager.isUnlocked.collectAsState()
-    val hasUnlockedOnce by lockManager.hasUnlockedOnce.collectAsState()
 
     val permissionLauncher =
         rememberLauncherForActivityResult(
@@ -122,8 +118,10 @@ fun FinanceAppWithLockScreen(
 
     val isLocked = appLockEnabled == true && canAuthenticate && !isUnlocked
     val shouldObscureContent = isLocked || appLockEnabled == null
-    val shouldComposeContent =
-        hasUnlockedOnce || isUnlocked || appLockEnabled == false || (appLockEnabled == true && !canAuthenticate)
+    // Content (and every Dialog/Popup window it could spawn) is composed only while not obscured, so no
+    // content window can ever stack above the lock window. Saveable state survives in contentStateHolder.
+    val shouldComposeContent = !shouldObscureContent
+    val contentStateHolder = rememberSaveableStateHolder()
 
     val focusManager = LocalFocusManager.current
     LaunchedEffect(shouldObscureContent) {
@@ -134,26 +132,11 @@ fun FinanceAppWithLockScreen(
 
     Box(modifier = modifier) {
         if (shouldComposeContent) {
-            val contentModifier =
-                if (shouldObscureContent) {
-                    Modifier
-                        .fillMaxSize()
-                        .drawWithContent {}
-                        .clearAndSetSemantics {}
-                        .focusProperties { canFocus = false }
-                        .pointerInput(Unit) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
-                                }
-                            }
-                        }
-                } else {
-                    Modifier.fillMaxSize()
-                }
-            Box(modifier = contentModifier) {
-                CompositionLocalProvider(LocalAppContentObscured provides shouldObscureContent) {
-                    content()
+            Box(modifier = Modifier.fillMaxSize()) {
+                contentStateHolder.SaveableStateProvider(APP_CONTENT_STATE_KEY) {
+                    CompositionLocalProvider(LocalAppContentObscured provides shouldObscureContent) {
+                        content()
+                    }
                 }
             }
         }

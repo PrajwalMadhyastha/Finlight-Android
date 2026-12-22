@@ -15,6 +15,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -26,6 +27,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -35,6 +37,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.mockk.every
@@ -48,6 +55,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -73,6 +81,7 @@ class LockScreenTest {
         smsIngestionFlow: MutableStateFlow<Boolean?> = MutableStateFlow(true),
         appLockFlow: MutableStateFlow<Boolean?> = MutableStateFlow(appLockEnabled),
         capturedPermissions: MutableList<List<String>>? = null,
+        restorationTester: StateRestorationTester? = null,
         content: @Composable () -> Unit = { Text("Inside Main App Content") },
     ) {
         val settingsViewModel = mockk<SettingsViewModel>(relaxed = true)
@@ -95,7 +104,7 @@ class LockScreenTest {
                     }
             }
 
-        composeTestRule.setContent {
+        val root: @Composable () -> Unit = {
             CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner) {
                 FinanceAppWithLockScreen(
                     settingsViewModel = settingsViewModel,
@@ -103,6 +112,11 @@ class LockScreenTest {
                     content = content,
                 )
             }
+        }
+        if (restorationTester != null) {
+            restorationTester.setContent(root)
+        } else {
+            composeTestRule.setContent(root)
         }
     }
 
@@ -410,48 +424,172 @@ class LockScreenTest {
         }
     }
 
-    @Test
-    fun financeAppWithLockScreen_coversOpenDialogWithLockDialogWindow() {
+    private fun dialogWindowCount(): Int = composeTestRule.onAllNodes(isDialog(), useUnmergedTree = true).fetchSemanticsNodes().size
+
+    private fun runOnUiAndWait(block: () -> Unit) {
+        composeTestRule.runOnUiThread(block)
+        composeTestRule.waitForIdle()
+    }
+
+    private fun unlockThenLock(
+        lockManager: AppLockManager,
+        whileUnlocked: () -> Unit = {},
+    ) {
+        runOnUiAndWait { lockManager.onUnlockSuccess() }
+        whileUnlocked()
+        runOnUiAndWait { lockManager.lock() }
+    }
+
+    private fun openSaveableDialog(title: String) {
+        composeTestRule.onNodeWithText("Open $title").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText(title).assertIsDisplayed()
+    }
+
+    private fun assertOnlyLockWindowShown(hiddenTitle: String) {
+        composeTestRule.onNodeWithText(hiddenTitle).assertDoesNotExist()
+        assertEquals("Only the lock window may exist while locked", 1, dialogWindowCount())
+        composeTestRule.onNode(
+            hasText("Unlock App") and hasAnyAncestor(isDialog()),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+    }
+
+    private fun assertContentDialogHiddenWhileLockedAndRestored(openBeforeLock: Boolean) {
         withBiometricStatus(BiometricManager.BIOMETRIC_SUCCESS) {
             val lockManager = AppLockManager(autoLockTimeoutMs = 0L) { 0L }
-            var showDialog by mutableStateOf(true)
+            var showDialog by mutableStateOf(openBeforeLock)
+            var deletes = 0
 
             setFinanceAppContent(appLockEnabled = true, appLockManager = lockManager) {
                 if (showDialog) {
-                    AlertDialog(
-                        onDismissRequest = { showDialog = false },
-                        title = { Text("Inner Dialog Title") },
-                        confirmButton = {
-                            Button(onClick = { showDialog = false }) {
-                                Text("OK")
-                            }
-                        },
-                    )
+                    TestContentDialog("Content Dialog", onConfirm = { deletes++ })
                 }
                 Text("Inside Main App Content")
             }
-            composeTestRule.runOnUiThread { lockManager.onUnlockSuccess() }
-            composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithText("Inner Dialog Title").assertIsDisplayed()
+            unlockThenLock(lockManager)
+            if (!openBeforeLock) {
+                runOnUiAndWait { showDialog = true }
+            }
 
-            composeTestRule.runOnUiThread { lockManager.lock() }
-            composeTestRule.waitForIdle()
+            assertOnlyLockWindowShown("Content Dialog")
+            composeTestRule.onNodeWithText("Delete").assertDoesNotExist()
+            assertEquals(0, deletes)
 
-            composeTestRule.onNode(
-                hasText("Unlock App") and hasAnyAncestor(isDialog()),
-                useUnmergedTree = true,
-            ).assertIsDisplayed()
-            assertEquals(2, composeTestRule.onAllNodes(isDialog(), useUnmergedTree = true).fetchSemanticsNodes().size)
+            runOnUiAndWait { lockManager.onUnlockSuccess() }
+            composeTestRule.onNodeWithText("Content Dialog").assertIsDisplayed()
         }
     }
 
     @Test
-    fun financeAppWithLockScreen_preservesContentWhenAppLockEnabledTurnsNullAfterUnlock() {
+    fun financeAppWithLockScreen_removesDialogOpenedBeforeLockAndRestoresItAfterUnlock() {
+        assertContentDialogHiddenWhileLockedAndRestored(openBeforeLock = true)
+    }
+
+    @Test
+    fun financeAppWithLockScreen_hidesDialogOpenedAfterLockUntilUnlock() {
+        assertContentDialogHiddenWhileLockedAndRestored(openBeforeLock = false)
+    }
+
+    @Test
+    fun financeAppWithLockScreen_hidesSaveableDialogRestoredWhileLockedAndRestoresAfterUnlock() {
+        withBiometricStatus(BiometricManager.BIOMETRIC_SUCCESS) {
+            val lockManager = AppLockManager(autoLockTimeoutMs = 0L) { 0L }
+            val restorationTester = StateRestorationTester(composeTestRule)
+            var deletes = 0
+
+            setFinanceAppContent(
+                appLockEnabled = true,
+                appLockManager = lockManager,
+                restorationTester = restorationTester,
+            ) {
+                SaveableDeleteDialog("Delete account?", onConfirm = { deletes++ })
+            }
+            unlockThenLock(lockManager) { openSaveableDialog("Delete account?") }
+
+            // Activity recreation while locked
+            restorationTester.emulateSavedInstanceStateRestore()
+
+            assertOnlyLockWindowShown("Delete account?")
+            assertEquals(0, deletes)
+
+            runOnUiAndWait { lockManager.onUnlockSuccess() }
+            composeTestRule.onNodeWithText("Delete account?").assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun financeAppWithLockScreen_preservesBackStackAndSaveableDialogAcrossRelock() {
+        withBiometricStatus(BiometricManager.BIOMETRIC_SUCCESS) {
+            val lockManager = AppLockManager(autoLockTimeoutMs = 0L) { 0L }
+            val entryViewModels = mutableListOf<EntryScopedViewModel>()
+
+            setFinanceAppContent(appLockEnabled = true, appLockManager = lockManager) {
+                val navController = rememberNavController()
+                NavHost(navController = navController, startDestination = "a") {
+                    composable("a") {
+                        LaunchedEffect(Unit) { navController.navigate("b") }
+                    }
+                    composable("b") {
+                        val entryViewModel: EntryScopedViewModel = viewModel()
+                        SideEffect {
+                            if (entryViewModels.lastOrNull() !== entryViewModel) entryViewModels.add(entryViewModel)
+                        }
+                        Text("Screen B")
+                        SaveableDeleteDialog("Saved Dialog")
+                    }
+                }
+            }
+            unlockThenLock(lockManager) {
+                composeTestRule.onNodeWithText("Screen B").assertExists()
+                openSaveableDialog("Saved Dialog")
+            }
+
+            assertOnlyLockWindowShown("Saved Dialog")
+            composeTestRule.onNodeWithText("Screen B").assertDoesNotExist()
+
+            runOnUiAndWait { lockManager.onUnlockSuccess() }
+            composeTestRule.onNodeWithText("Screen B").assertExists()
+            composeTestRule.onNodeWithText("Saved Dialog").assertIsDisplayed()
+            assertSame(
+                "Back-stack-entry ViewModel must survive the relock remount",
+                entryViewModels.first(),
+                entryViewModels.last(),
+            )
+        }
+    }
+
+    @Test
+    fun financeAppWithLockScreen_preservesSaveableDialogWhenAppLockIsEnabledWhileOpen() {
+        withBiometricStatus(BiometricManager.BIOMETRIC_SUCCESS) {
+            val lockManager = AppLockManager(autoLockTimeoutMs = 0L) { 0L }
+            val appLockFlow = MutableStateFlow<Boolean?>(false)
+
+            setFinanceAppContent(
+                appLockEnabled = false,
+                appLockManager = lockManager,
+                appLockFlow = appLockFlow,
+            ) {
+                SaveableDeleteDialog("Enable Lock Dialog")
+            }
+            openSaveableDialog("Enable Lock Dialog")
+
+            runOnUiAndWait { appLockFlow.value = true }
+            assertOnlyLockWindowShown("Enable Lock Dialog")
+
+            runOnUiAndWait { lockManager.onUnlockSuccess() }
+            composeTestRule.onNodeWithText("Enable Lock Dialog").assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun financeAppWithLockScreen_unmountsContentAndDialogsWhileAppLockStateIsNullAndRestoresAfter() {
         withBiometricStatus(BiometricManager.BIOMETRIC_SUCCESS) {
             val lockManager = AppLockManager(autoLockTimeoutMs = 0L) { 0L }
             val appLockFlow = MutableStateFlow<Boolean?>(true)
             var backPresses = 0
             var dispatcher: androidx.activity.OnBackPressedDispatcher? = null
+            var showDialog by mutableStateOf(false)
 
             setFinanceAppContent(
                 appLockEnabled = true,
@@ -464,17 +602,23 @@ class LockScreenTest {
                 Button(onClick = { counter++ }) {
                     Text("Saved: $counter")
                 }
+                if (showDialog) {
+                    TestContentDialog("Null State Dialog")
+                }
             }
-            composeTestRule.runOnUiThread { lockManager.onUnlockSuccess() }
-            composeTestRule.waitForIdle()
+            runOnUiAndWait { lockManager.onUnlockSuccess() }
             composeTestRule.onNodeWithText("Saved: 0").assertIsDisplayed().performClick()
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithText("Saved: 1").assertIsDisplayed()
+            runOnUiAndWait { showDialog = true }
+            composeTestRule.onNodeWithText("Null State Dialog").assertIsDisplayed()
 
             // Simulate transient null emission after unlock
             appLockFlow.value = null
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithText("Saved: 1").assertDoesNotExist()
+            composeTestRule.onNodeWithText("Null State Dialog").assertDoesNotExist()
+            assertEquals("No content dialog window may exist while lock state is unknown", 0, dialogWindowCount())
             composeTestRule.runOnUiThread { dispatcher?.onBackPressed() }
             composeTestRule.waitForIdle()
             assertEquals("Content BackHandler must be blocked during transient null", 0, backPresses)
@@ -483,6 +627,7 @@ class LockScreenTest {
             appLockFlow.value = true
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithText("Saved: 1").assertIsDisplayed()
+            composeTestRule.onNodeWithText("Null State Dialog").assertIsDisplayed()
         }
     }
 
@@ -554,4 +699,36 @@ class LockScreenTest {
             composeTestRule.onNodeWithText("Unlock App").assertExists()
         }
     }
+
+    @Composable
+    private fun TestContentDialog(
+        title: String,
+        onConfirm: () -> Unit = {},
+    ) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text(title) },
+            confirmButton = {
+                Button(onClick = onConfirm) {
+                    Text("Delete")
+                }
+            },
+        )
+    }
+
+    @Composable
+    private fun SaveableDeleteDialog(
+        title: String,
+        onConfirm: () -> Unit = {},
+    ) {
+        var show by rememberSaveable { mutableStateOf(false) }
+        Button(onClick = { show = true }) {
+            Text("Open $title")
+        }
+        if (show) {
+            TestContentDialog(title, onConfirm)
+        }
+    }
 }
+
+class EntryScopedViewModel : ViewModel()
