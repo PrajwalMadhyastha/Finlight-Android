@@ -159,8 +159,12 @@ class GoalSurplusWorkerTest {
             val (prevYear, prevMonth) = seedSurplusScenario()
 
             val (text, bigText) = runSurplusWorkerAndExtractNotificationTexts()
-            assertTrue("Expected unmasked surplus amount in text: $text", text.contains("3,000"))
-            assertTrue("Expected unmasked surplus amount in bigText: $bigText", bigText.contains("3,000"))
+            assertEquals("You had a surplus last month. Tap to view.", text)
+            assertEquals("You had a surplus last month! Want to put some of it towards 'Trip'?", bigText)
+            listOf("3,000", "3000").forEach { amount ->
+                assertFalse("Must not show the surplus amount in text: $text", text.contains(amount))
+                assertFalse("Must not show the surplus amount in bigText: $bigText", bigText.contains(amount))
+            }
 
             val lastPrompt = settingsRepository.getLastSurplusPrompt().first()
             assertEquals(Pair(prevYear, prevMonth), lastPrompt)
@@ -171,19 +175,6 @@ class GoalSurplusWorkerTest {
                     policy = ExistingWorkPolicy.REPLACE,
                 )
             }
-        }
-
-    @Test
-    fun testDoWorkWithSurplus_whenPrivacyModeEnabled_masksAmountInNotification() =
-        runTest {
-            seedSurplusScenario()
-            settingsRepository.savePrivacyModeEnabled(true)
-
-            val (text, bigText) = runSurplusWorkerAndExtractNotificationTexts()
-            assertTrue("Expected masked currency in text: $text", text.contains("₹ ****"))
-            assertTrue("Expected masked currency in bigText: $bigText", bigText.contains("₹ ****"))
-            assertFalse("Must not leak unmasked amount in text: $text", text.contains("3,000") || text.contains("3000"))
-            assertFalse("Must not leak unmasked amount in bigText: $bigText", bigText.contains("3,000") || bigText.contains("3000"))
         }
 
     @Test

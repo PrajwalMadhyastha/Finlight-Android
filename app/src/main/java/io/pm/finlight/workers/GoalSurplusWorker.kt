@@ -77,14 +77,8 @@ class GoalSurplusWorker(
                                         goalRepository.getAllGoalsWithAccountName().first()
                                             .firstOrNull { it.id == activeGoals.first().id }
 
-                                    val isPrivacyMode = settingsRepository.getPrivacyModeEnabled().first()
                                     SecureLog.d(TAG, "Found surplus and active goals. Sending notification.")
-                                    NotificationHelper.showGoalSurplusNotification(
-                                        applicationContext,
-                                        surplus,
-                                        topGoal,
-                                        isPrivacyMode = isPrivacyMode,
-                                    )
+                                    NotificationHelper.showGoalSurplusNotification(applicationContext, topGoal)
                                 } else {
                                     SecureLog.d(TAG, "Surplus exists but no active goals to allocate to")
                                 }
