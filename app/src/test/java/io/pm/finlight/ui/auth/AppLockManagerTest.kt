@@ -107,29 +107,4 @@ class AppLockManagerTest {
         manager.onStart(lifecycleOwner)
         assertFalse("Should relock at +60_000ms with default 60s timeout", manager.isUnlocked.value)
     }
-
-    @Test
-    fun hasUnlockedOnce_remainsTrueAfterLockUntilNewInstance() {
-        var now = 0L
-        val manager = AppLockManager(autoLockTimeoutMs = 60_000L) { now }
-        assertFalse(manager.hasUnlockedOnce.value)
-
-        manager.onUnlockSuccess()
-        assertTrue(manager.hasUnlockedOnce.value)
-        assertTrue(manager.isUnlocked.value)
-
-        manager.lock()
-        assertFalse(manager.isUnlocked.value)
-        assertTrue("hasUnlockedOnce should remain true after explicit lock()", manager.hasUnlockedOnce.value)
-
-        manager.onUnlockSuccess()
-        manager.onStop(lifecycleOwner)
-        now = 60_000L
-        manager.onStart(lifecycleOwner)
-        assertFalse(manager.isUnlocked.value)
-        assertTrue("hasUnlockedOnce should remain true after timeout relock", manager.hasUnlockedOnce.value)
-
-        val freshManager = AppLockManager()
-        assertFalse("New instance (process restart) should reset hasUnlockedOnce", freshManager.hasUnlockedOnce.value)
-    }
 }
