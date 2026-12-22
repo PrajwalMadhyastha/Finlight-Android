@@ -1,8 +1,10 @@
 package io.pm.finlight.data
 
 import android.app.Application
+import android.net.Uri
 import android.os.Build
 import android.util.Base64
+import android.util.Log
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
@@ -16,6 +18,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.pm.finlight.*
 import io.pm.finlight.data.db.AppDatabase
 import io.pm.finlight.di.ServiceLocator
+import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.data.db.dao.*
 import io.pm.finlight.data.db.entity.AccountAlias
 import io.pm.finlight.data.db.entity.DeletedSmsHash
@@ -41,6 +44,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -2289,5 +2293,79 @@ class DataExportServiceTest : BaseViewModelTest() {
             coVerify { transactionWriteDao.insertAllImages(emptyList()) }
             coVerify { goalContributionDao.insertAll(emptyList()) }
             coVerify { recurringTransactionDao.insertAll(emptyList()) }
+        }
+
+    private inline fun withReleaseLogging(block: () -> Unit) {
+        SecureLog.isDebugProvider = { false }
+        ShadowLog.clear()
+        try {
+            block()
+        } finally {
+            SecureLog.isDebugProvider = { BuildConfig.DEBUG }
+            ShadowLog.clear()
+        }
+    }
+
+    private fun assertSerializationErrorLoggedWithoutMarker(marker: String) {
+        val tagLogs = ShadowLog.getLogsForTag("DataExportService")
+        assertTrue("Expected error log from DataExportService", tagLogs.isNotEmpty())
+        assertTrue(
+            "Expected ERROR log mentioning SerializationException or JsonDecodingException, got: $tagLogs",
+            tagLogs.any {
+                it.type == Log.ERROR &&
+                    (it.msg?.contains("JsonDecodingException") == true || it.msg?.contains("SerializationException") == true)
+            },
+        )
+        assertTrue(
+            "Expected no DEBUG logs when isDebugProvider is false, got: $tagLogs",
+            tagLogs.none { it.type == Log.DEBUG },
+        )
+        val allLogs = ShadowLog.getLogs()
+        assertTrue(
+            "Log message must not contain backup payload marker",
+            allLogs.none { it.msg?.contains(marker) == true },
+        )
+        assertTrue(
+            "Log throwable must not contain backup payload marker",
+            allLogs.none { it.throwable?.stackTraceToString()?.contains(marker) == true },
+        )
+    }
+
+    @Test
+    fun `importDataFromJson does not log backup payload excerpt on malformed JSON in release mode`() =
+        runTest {
+            val marker = "SECRET_MARKER_504_IMPORT"
+            val malformedJson = """{"transactions":[{"description":"$marker","amount":42.5,"date":"not-a-timestamp"}]}"""
+            val tempFile = File.createTempFile("malformed_504_", ".json", context.cacheDir).apply { writeText(malformedJson) }
+            try {
+                withReleaseLogging {
+                    val result = DataExportService.importDataFromJson(context, Uri.fromFile(tempFile))
+                    assertFalse(result)
+                    assertSerializationErrorLoggedWithoutMarker(marker)
+                }
+            } finally {
+                tempFile.delete()
+            }
+        }
+
+    @Test
+    fun `restoreFromBackupSnapshot does not log backup payload excerpt on malformed gzip JSON in release mode`() =
+        runTest {
+            val marker = "SECRET_MARKER_504_SNAPSHOT"
+            val malformedJson = """{"transactions":[{"description":"$marker","amount":42.5,"date":"not-a-timestamp"}]}"""
+            val snapshotFile = DataExportService.getSnapshotFile(context)
+            GZIPOutputStream(FileOutputStream(snapshotFile)).use { gzip ->
+                gzip.write(malformedJson.toByteArray())
+            }
+            try {
+                withReleaseLogging {
+                    val result = DataExportService.restoreFromBackupSnapshot(context)
+                    assertFalse(result)
+                    assertFalse("Corrupted snapshot file must be deleted", snapshotFile.exists())
+                    assertSerializationErrorLoggedWithoutMarker(marker)
+                }
+            } finally {
+                snapshotFile.delete()
+            }
         }
 }

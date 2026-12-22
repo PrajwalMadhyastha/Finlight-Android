@@ -9,7 +9,6 @@ package io.pm.finlight.data
 
 import android.content.Context
 import android.net.Uri
-import android.util.Log
 import io.pm.finlight.TransactionDetails
 import io.pm.finlight.TransactionImage
 import io.pm.finlight.data.db.AppDatabase
@@ -17,6 +16,7 @@ import androidx.room.withTransaction
 import io.pm.finlight.data.model.AppDataBackup
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.utils.FormatUtils
+import io.pm.finlight.utils.SecureLog
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import androidx.datastore.preferences.core.MutablePreferences
@@ -32,6 +32,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromStream
@@ -76,7 +77,7 @@ object DataExportService {
                     safeDelete(tempFile)
                     throw e
                 } catch (e: Exception) {
-                    Log.e("DataExportService", "Failed to create compressed backup snapshot", e)
+                    SecureLog.e("DataExportService", "Failed to create compressed backup snapshot", e)
                     safeDelete(tempFile)
                     false
                 }
@@ -118,11 +119,11 @@ object DataExportService {
             withContext(dispatcherProvider.io) {
                 val snapshotFile = getSnapshotFile(context)
                 if (!snapshotFile.exists()) {
-                    Log.d("DataExportService", "No backup snapshot found. Proceeding with normal startup.")
+                    SecureLog.d("DataExportService", "No backup snapshot found. Proceeding with normal startup.")
                     return@withContext false // No snapshot to restore
                 }
 
-                Log.d("DataExportService", "Backup snapshot found. Starting restore process.")
+                SecureLog.d("DataExportService", "Backup snapshot found. Starting restore process.")
                 try {
                     val backupData = readBackupFromSnapshot(snapshotFile)
                     val success = restoreBackupData(context, backupData)
@@ -130,8 +131,15 @@ object DataExportService {
                     success
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: SerializationException) {
+                    SecureLog.e(
+                        "DataExportService",
+                        "Failed to restore from backup snapshot (${e::class.simpleName})",
+                    )
+                    safeDelete(snapshotFile)
+                    false
                 } catch (e: Exception) {
-                    Log.e("DataExportService", "Failed to restore from backup snapshot", e)
+                    SecureLog.e("DataExportService", "Failed to restore from backup snapshot", e)
                     safeDelete(snapshotFile)
                     false
                 }
@@ -150,13 +158,13 @@ object DataExportService {
         success: Boolean,
     ) {
         if (!success) {
-            Log.e("DataExportService", "Restore failed during data import phase.")
+            SecureLog.e("DataExportService", "Restore failed during data import phase.")
             return
         }
         if (safeDelete(snapshotFile)) {
-            Log.d("DataExportService", "Restore successful. Snapshot file deleted.")
+            SecureLog.d("DataExportService", "Restore successful. Snapshot file deleted.")
         } else {
-            Log.w("DataExportService", "Restore successful, but failed to delete snapshot file.")
+            SecureLog.w("DataExportService", "Restore successful, but failed to delete snapshot file.")
         }
     }
 
@@ -166,7 +174,7 @@ object DataExportService {
         }
         val deleted = file.delete()
         if (!deleted) {
-            Log.w("DataExportService", "Failed to delete file: ${file.path}")
+            SecureLog.w("DataExportService", "Failed to delete file: ${file.path}")
         }
         return deleted
     }
@@ -273,7 +281,7 @@ object DataExportService {
                         null
                     }
                 } catch (e: Exception) {
-                    Log.w("DataExportService", "Failed to encode profile picture", e)
+                    SecureLog.w("DataExportService", "Failed to encode profile picture", e)
                     null
                 }
             } else {
@@ -335,7 +343,7 @@ object DataExportService {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("DataExportService", "Error exporting to JSON stream", e)
+                SecureLog.e("DataExportService", "Error exporting to JSON stream", e)
                 false
             }
         }
@@ -350,7 +358,7 @@ object DataExportService {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("DataExportService", "Error exporting to JSON", e)
+                SecureLog.e("DataExportService", "Error exporting to JSON", e)
                 null
             }
         }
@@ -366,7 +374,7 @@ object DataExportService {
                 try {
                     val inputStream = context.contentResolver.openInputStream(uri)
                     if (inputStream == null) {
-                        Log.e("DataExportService", "Failed to open InputStream from URI.")
+                        SecureLog.e("DataExportService", "Failed to open InputStream from URI.")
                         return@withContext false
                     }
                     val backupData =
@@ -377,8 +385,14 @@ object DataExportService {
                     restoreBackupData(context, backupData)
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: SerializationException) {
+                    SecureLog.e(
+                        "DataExportService",
+                        "Error importing from JSON URI (${e::class.simpleName})",
+                    )
+                    false
                 } catch (e: Exception) {
-                    Log.e("DataExportService", "Error importing from JSON URI", e)
+                    SecureLog.e("DataExportService", "Error importing from JSON URI", e)
                     false
                 }
             }
@@ -402,7 +416,7 @@ object DataExportService {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("DataExportService", "Error restoring backup data into database", e)
+            SecureLog.e("DataExportService", "Error restoring backup data into database", e)
             false
         }
     }
@@ -417,7 +431,7 @@ object DataExportService {
             try {
                 attachmentsDir.canonicalPath + File.separator
             } catch (e: IOException) {
-                Log.w("DataExportService", "Failed to resolve canonical attachments directory", e)
+                SecureLog.w("DataExportService", "Failed to resolve canonical attachments directory", e)
                 return emptyList()
             }
 
@@ -440,7 +454,7 @@ object DataExportService {
                     }
                 }
             } catch (e: IOException) {
-                Log.w("DataExportService", "Skipping malformed transaction image path during restore", e)
+                SecureLog.w("DataExportService", "Skipping malformed transaction image path during restore", e)
                 null
             }
         }
@@ -528,7 +542,7 @@ object DataExportService {
                 restoreProfilePicture(context, prefs, backupData.profilePictureBase64)
             }
         } catch (e: Exception) {
-            Log.e("DataExportService", "Failed to restore user settings preferences", e)
+            SecureLog.e("DataExportService", "Failed to restore user settings preferences", e)
         }
     }
 
@@ -636,7 +650,7 @@ object DataExportService {
             picFile.writeBytes(bytes)
             prefs[stringPreferencesKey("profile_picture_uri")] = picFile.absolutePath
         } catch (e: Exception) {
-            Log.w("DataExportService", "Failed to restore profile picture", e)
+            SecureLog.w("DataExportService", "Failed to restore profile picture", e)
         }
     }
 
@@ -739,7 +753,7 @@ object DataExportService {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("DataExportService", "Error exporting to CSV", e)
+                SecureLog.e("DataExportService", "Error exporting to CSV", e)
                 null
             }
         }
