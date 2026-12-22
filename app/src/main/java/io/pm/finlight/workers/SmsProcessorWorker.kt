@@ -198,8 +198,6 @@ class SmsProcessorWorker(
 
             newTransactionId ?: return Result.success()
 
-            val isPrivacyMode = settingsRepository.getPrivacyModeEnabled().first()
-
             // --- Recurring transaction auto-linking ---
             val savedTxn = transactionRepository.getTransactionSync(newTransactionId.toInt())
 
@@ -233,7 +231,6 @@ class SmsProcessorWorker(
                             senderRule,
                             savedTxn.amount,
                             senderRule.amount,
-                            isPrivacyMode = isPrivacyMode,
                         )
                     }
                 } else {
@@ -284,12 +281,7 @@ class SmsProcessorWorker(
                                 sourceSmsHash = potentialTxn.sourceSmsHash,
                             )
                         }
-                    NotificationHelper.showSuspiciousAmountNotification(
-                        context,
-                        reviewTxn,
-                        potentialTxn.suspicionReason ?: "Amount flagged for review.",
-                        isPrivacyMode = isPrivacyMode,
-                    )
+                    NotificationHelper.showSuspiciousAmountNotification(context, reviewTxn)
                 } else if (settingsRepository.getAutoCaptureNotificationEnabled().first()) {
                     val workScheduler = ServiceLocator.provideWorkScheduler(context)
                     workScheduler.scheduleTransactionNotification(newTransactionId)

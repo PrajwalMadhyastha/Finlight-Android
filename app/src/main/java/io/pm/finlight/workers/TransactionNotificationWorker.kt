@@ -20,7 +20,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withContext
-import java.util.Calendar
 
 class TransactionNotificationWorker(
     private val context: Context,
@@ -55,22 +54,7 @@ class TransactionNotificationWorker(
                     return@withContext Result.failure()
                 }
 
-                // 2. Fetch monthly totals
-                val calendar = Calendar.getInstance().apply { timeInMillis = details.transaction.date }
-                val monthStart =
-                    (calendar.clone() as Calendar).apply {
-                        set(Calendar.DAY_OF_MONTH, 1)
-                    }.timeInMillis
-                val monthEnd =
-                    (calendar.clone() as Calendar).apply {
-                        add(Calendar.MONTH, 1)
-                        set(Calendar.DAY_OF_MONTH, 1)
-                        add(Calendar.DAY_OF_MONTH, -1)
-                    }.timeInMillis
-                val summary = transactionRepository.getFinancialSummaryForRange(monthStart, monthEnd)
-                val monthlyTotal = if (details.transaction.transactionType == TransactionType.INCOME) summary?.totalIncome else summary?.totalExpenses
-
-                // 3. Get visit count and merchant total spent
+                // 2. Get visit count and merchant total spent
                 val (visitCount, merchantTotalSpent) =
                     if (details.transaction.transactionType != TransactionType.INCOME) {
                         val count =
@@ -88,11 +72,10 @@ class TransactionNotificationWorker(
 
                 val isPrivacyMode = settingsRepository.getPrivacyModeEnabled().first()
 
-                // 4. Show the rich notification
+                // 3. Show the rich notification
                 NotificationHelper.showRichTransactionNotification(
                     context = context,
                     details = details,
-                    monthlyTotal = monthlyTotal ?: 0.0,
                     visitCount = visitCount,
                     merchantTotalSpent = merchantTotalSpent,
                     isPrivacyMode = isPrivacyMode,

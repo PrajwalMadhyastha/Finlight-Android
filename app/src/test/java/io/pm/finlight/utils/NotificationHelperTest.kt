@@ -81,6 +81,13 @@ class NotificationHelperTest : BaseViewModelTest() {
         }
     }
 
+    private fun contentText(notification: Notification): String = notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString()
+
+    private fun bigText(notification: Notification): String = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+
+    private fun inboxLines(notification: Notification): List<String> =
+        notification.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES).orEmpty().map { it.toString() }
+
     @Test
     fun `showAutoBackupNotification creates and posts a notification correctly`() {
         // Arrange
@@ -145,13 +152,14 @@ class NotificationHelperTest : BaseViewModelTest() {
         val expectedUri = "app://finlight.pm.io/transaction_detail/$transactionId"
 
         // Act
-        NotificationHelper.showRichTransactionNotification(context, details, 789.0, 3)
+        NotificationHelper.showRichTransactionNotification(context, details, 3)
 
         // Assert
         val notification = shadowNotificationManager.getNotification(transactionId)
         assertNotNull(notification)
         assertEquals("Finlight · Test Account", notification.extras.getString(Notification.EXTRA_TITLE))
-        assertTrue(notification.extras.getString(Notification.EXTRA_TEXT)?.contains("4.56 at Test Coffee") ?: false)
+        assertEquals("New transaction recorded", contentText(notification))
+        assertEquals("New transaction recorded", notification.extras.getCharSequence(Notification.EXTRA_TITLE_BIG).toString())
 
         // Check content intent
         val contentPI = notification.contentIntent
@@ -165,15 +173,11 @@ class NotificationHelperTest : BaseViewModelTest() {
         assertEquals(expectedUri, actionIntent.data.toString())
 
         // Check inbox style lines
-        val inboxLines = notification.extras.getCharSequenceArray(NotificationCompat.EXTRA_TEXT_LINES)
-        assertNotNull(inboxLines)
-        assertEquals(2, inboxLines!!.size)
-        assertTrue(inboxLines[0].toString().contains("₹789.00 spent this month"))
-        assertTrue(inboxLines[1].toString().contains("This is your 3rd visit here."))
+        assertEquals(listOf("This is your 3rd visit here."), inboxLines(notification))
     }
 
     @Test
-    fun `showRichTransactionNotification_withMerchantTotalSpent`() {
+    fun `showRichTransactionNotification_withMerchantTotalSpent_showsNoTotalWhenPrivacyModeDisabled`() {
         val transactionId = 42
         val details =
             TransactionDetails(
@@ -198,20 +202,13 @@ class NotificationHelperTest : BaseViewModelTest() {
         NotificationHelper.showRichTransactionNotification(
             context = context,
             details = details,
-            monthlyTotal = 12450.0,
             visitCount = 3,
             merchantTotalSpent = 1350.0,
         )
 
         val notification = shadowNotificationManager.getNotification(transactionId)
         assertNotNull(notification)
-        val inboxLines = notification.extras.getCharSequenceArray(NotificationCompat.EXTRA_TEXT_LINES)
-        assertNotNull(inboxLines)
-        assertEquals(3, inboxLines!!.size)
-        assertTrue(inboxLines[0].toString().contains("spent this month"))
-        assertTrue(inboxLines[1].toString().contains("This is your 3rd visit here."))
-        assertTrue(inboxLines[2].toString().contains("Total spent here:"))
-        assertTrue(inboxLines[2].toString().contains("1,350"))
+        assertEquals(listOf("This is your 3rd visit here."), inboxLines(notification))
     }
 
     @Test
@@ -238,6 +235,8 @@ class NotificationHelperTest : BaseViewModelTest() {
         val notification = shadowNotificationManager.getNotification(101)
         assertNotNull(notification)
         assertEquals("Recurring Payment Due", notification.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("A recurring payment is due. Tap to confirm.", contentText(notification))
+        assertEquals("A recurring payment is due. Tap to confirm.", bigText(notification))
 
         val contentPI = notification.contentIntent
         val contentIntent = shadowOf(contentPI).savedIntent
@@ -310,6 +309,7 @@ class NotificationHelperTest : BaseViewModelTest() {
         val notification = shadowNotificationManager.getNotification("hash".hashCode())
         assertNotNull(notification)
         assertEquals("New Recurring Pattern Detected", notification.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("We noticed a payment you make regularly. Tap to review.", contentText(notification))
 
         val contentPI = notification.contentIntent
         val contentIntent = shadowOf(contentPI).savedIntent
@@ -335,16 +335,14 @@ class NotificationHelperTest : BaseViewModelTest() {
         val notification = shadowNotificationManager.getNotification(3) // ID for Weekly Summary
         assertNotNull(notification)
         assertEquals("Spends up by 10% this week", notification.extras.getString(Notification.EXTRA_TITLE))
-        assertTrue(notification.extras.getString(Notification.EXTRA_TEXT)?.contains("You spent ₹5,000.00 in total.") == true)
+        assertEquals("Your spending summary is ready. Tap to review.", contentText(notification))
 
         val contentPI = notification.contentIntent
         val contentIntent = shadowOf(contentPI).savedIntent
         assertEquals(expectedUri, contentIntent.data.toString())
 
         // Check inbox style lines for categories
-        val inboxLines = notification.extras.getCharSequenceArray(NotificationCompat.EXTRA_TEXT_LINES)
-        assertNotNull(inboxLines)
-        assertTrue(inboxLines!!.any { it.toString().contains("• Food: ₹2,000.00") })
+        assertEquals(listOf("Top spends:", "• Food", "• Travel"), inboxLines(notification))
     }
 
     @Test
@@ -369,10 +367,8 @@ class NotificationHelperTest : BaseViewModelTest() {
         val contentIntent = shadowOf(contentPI).savedIntent
         assertEquals(expectedUri, contentIntent.data.toString())
 
-        val inboxLines = notification.extras.getCharSequenceArray(NotificationCompat.EXTRA_TEXT_LINES)
-        assertNotNull(inboxLines)
         // Should show "No expenses recorded" since topCategories is empty
-        assertTrue(inboxLines!!.any { it.toString().contains("No expenses recorded for this period.") })
+        assertEquals(listOf("No expenses recorded for this period."), inboxLines(notification))
     }
 
     @Test
@@ -398,7 +394,7 @@ class NotificationHelperTest : BaseViewModelTest() {
         val notification = shadowNotificationManager.getNotification(101)
         assertNotNull(notification)
         assertEquals("Transaction Auto-Saved", notification.extras.getString(Notification.EXTRA_TITLE))
-        assertTrue(notification.extras.getString(Notification.EXTRA_TEXT)?.contains("Saved Uber Ride (₹150.00)") == true)
+        assertEquals("Saved a new transaction. Tap to edit or categorize.", contentText(notification))
 
         val contentPI = notification.contentIntent
         val contentIntent = shadowOf(contentPI).savedIntent
@@ -432,8 +428,8 @@ class NotificationHelperTest : BaseViewModelTest() {
         assertNotNull(notification)
         assertEquals("New Transaction Found", notification.extras.getString(Notification.EXTRA_TITLE))
 
-        val bigText = notification.extras.getString(NotificationCompat.EXTRA_BIG_TEXT)
-        assertTrue(bigText?.contains("Income of ₹50000.00 from Salary detected") == true)
+        assertEquals("Tap to review a new transaction.", contentText(notification))
+        assertEquals("Income detected. Tap to review and categorize.", bigText(notification))
 
         val contentPI = notification.contentIntent
         val contentIntent = shadowOf(contentPI).savedIntent
@@ -471,28 +467,15 @@ class NotificationHelperTest : BaseViewModelTest() {
                 tagNames = null,
             )
 
-        // Test visitCount = 1
-        NotificationHelper.showRichTransactionNotification(context, baseDetails, 789.0, 1)
-        var inboxLines =
-            shadowNotificationManager.getNotification(
-                transactionId,
-            ).extras.getCharSequenceArray(NotificationCompat.EXTRA_TEXT_LINES)
-        assertTrue(inboxLines!![1].toString().contains("This is your first visit here."))
-
-        // Test visitCount = 2
-        NotificationHelper.showRichTransactionNotification(context, baseDetails, 789.0, 2)
-        inboxLines = shadowNotificationManager.getNotification(transactionId).extras.getCharSequenceArray(NotificationCompat.EXTRA_TEXT_LINES)
-        assertTrue(inboxLines!![1].toString().contains("This is your 2nd visit here."))
-
-        // Test visitCount = 5
-        NotificationHelper.showRichTransactionNotification(context, baseDetails, 789.0, 5)
-        inboxLines = shadowNotificationManager.getNotification(transactionId).extras.getCharSequenceArray(NotificationCompat.EXTRA_TEXT_LINES)
-        assertTrue(inboxLines!![1].toString().contains("This is your 5th visit here."))
-
-        // Test visitCount = 0 (Should only have 1 line in inbox style)
-        NotificationHelper.showRichTransactionNotification(context, baseDetails, 789.0, 0)
-        inboxLines = shadowNotificationManager.getNotification(transactionId).extras.getCharSequenceArray(NotificationCompat.EXTRA_TEXT_LINES)
-        assertEquals(1, inboxLines!!.size)
+        mapOf(
+            0 to emptyList(),
+            1 to listOf("This is your first visit here."),
+            2 to listOf("This is your 2nd visit here."),
+            5 to listOf("This is your 5th visit here."),
+        ).forEach { (visitCount, expectedLines) ->
+            NotificationHelper.showRichTransactionNotification(context, baseDetails, visitCount)
+            assertEquals(expectedLines, inboxLines(shadowNotificationManager.getNotification(transactionId)))
+        }
     }
 
     @Test
@@ -521,13 +504,13 @@ class NotificationHelperTest : BaseViewModelTest() {
             )
 
         // Act
-        NotificationHelper.showRichTransactionNotification(context, details, 50000.0, 3)
+        NotificationHelper.showRichTransactionNotification(context, details, 3)
 
         // Assert
         val notification = shadowNotificationManager.getNotification(transactionId)
-        val inboxLines = notification.extras.getCharSequenceArray(NotificationCompat.EXTRA_TEXT_LINES)
-        assertTrue(inboxLines!![0].toString().contains("income this month"))
-        assertEquals(1, inboxLines.size) // No visit count line for income even if visitCount > 0
+        assertEquals("New transaction recorded", contentText(notification))
+        // No visit count line for income even if visitCount > 0, and no monthly total outside privacy mode
+        assertEquals(emptyList<String>(), inboxLines(notification))
     }
 
     @Test
@@ -557,7 +540,7 @@ class NotificationHelperTest : BaseViewModelTest() {
             )
 
         // Act
-        NotificationHelper.showRichTransactionNotification(context, details, 789.0, 0)
+        NotificationHelper.showRichTransactionNotification(context, details, 0)
 
         // Assert
         val notification = shadowNotificationManager.getNotification(transactionId)
@@ -600,8 +583,8 @@ class NotificationHelperTest : BaseViewModelTest() {
 
         // Assert
         val notification = shadowNotificationManager.getNotification(2)
-        val inboxLines = notification.extras.getCharSequenceArray(NotificationCompat.EXTRA_TEXT_LINES)
-        assertTrue(inboxLines!!.any { it.toString().contains("No expenses recorded for this period.") })
+        assertEquals("No expenses recorded for this period.", contentText(notification))
+        assertEquals(listOf("No expenses recorded for this period."), inboxLines(notification))
     }
 
     @Test
@@ -620,12 +603,11 @@ class NotificationHelperTest : BaseViewModelTest() {
             )
 
         // Act
-        NotificationHelper.showRichTransactionNotification(context, details, 789.0, 3)
+        NotificationHelper.showRichTransactionNotification(context, details, 3)
 
         // Assert
         val notification = shadowNotificationManager.getNotification(transactionId)
-        val inboxLines = notification.extras.getCharSequenceArray(NotificationCompat.EXTRA_TEXT_LINES)
-        assertTrue(inboxLines!![1].toString().contains("This is your 3rd visit here."))
+        assertEquals(listOf("This is your 3rd visit here."), inboxLines(notification))
     }
 
     @Test
@@ -654,7 +636,7 @@ class NotificationHelperTest : BaseViewModelTest() {
             )
 
         // Act
-        NotificationHelper.showRichTransactionNotification(context, details, 1.0, 0)
+        NotificationHelper.showRichTransactionNotification(context, details, 0)
 
         // Assert
         val notification = shadowNotificationManager.getNotification(transactionId)
@@ -687,7 +669,7 @@ class NotificationHelperTest : BaseViewModelTest() {
             )
 
         // Act
-        NotificationHelper.showRichTransactionNotification(context, details, 1.0, 0)
+        NotificationHelper.showRichTransactionNotification(context, details, 0)
 
         // Assert
         val notification = shadowNotificationManager.getNotification(transactionId)
@@ -751,7 +733,7 @@ class NotificationHelperTest : BaseViewModelTest() {
                     tagNames = null,
                 )
 
-            NotificationHelper.showRichTransactionNotification(context, details, 1.0, 0)
+            NotificationHelper.showRichTransactionNotification(context, details, 0)
             val notification = shadowNotificationManager.getNotification(transactionId)
             assertNotNull("Icon should not be null for $iconKey", notification.getLargeIcon())
         }
@@ -832,8 +814,15 @@ class NotificationHelperTest : BaseViewModelTest() {
         val notification = shadowNotificationManager.getNotification(201 + 5000)
         assertNotNull(notification)
         assertEquals("Anomaly in Variable Bill", notification.extras.getString(Notification.EXTRA_TITLE))
-        assertEquals("Electricity Bill charged ₹2500.0 (usually ₹1500.0).", notification.extras.getString(Notification.EXTRA_TEXT))
+        assertEquals("A variable bill was higher than usual. Open Finlight to review.", contentText(notification))
         assertEquals(NotificationCompat.PRIORITY_HIGH, notification.priority)
+
+        // Act & Assert: below average
+        NotificationHelper.showVariableBillAnomalyNotification(context, rule, 500.0, 1500.0)
+        assertEquals(
+            "A variable bill was lower than usual. Open Finlight to review.",
+            contentText(shadowNotificationManager.getNotification(201 + 5000)),
+        )
     }
 
     @Test
@@ -849,7 +838,7 @@ class NotificationHelperTest : BaseViewModelTest() {
         val notification = shadowNotificationManager.getNotification(notificationId)
         assertNotNull(notification)
         assertEquals("Recurring Payment Saved", notification.extras.getString(Notification.EXTRA_TITLE))
-        assertTrue(notification.extras.getString(Notification.EXTRA_TEXT)?.contains("Auto-approved: Internet") == true)
+        assertEquals("A recurring payment was auto-approved. Open Finlight to view it.", contentText(notification))
         assertEquals(NotificationCompat.PRIORITY_LOW, notification.priority)
     }
 
@@ -858,20 +847,19 @@ class NotificationHelperTest : BaseViewModelTest() {
         // Arrange
         val transaction = Transaction(id = 305, description = "Unknown Merchant", amount = 50000.0, transactionType = TransactionType.EXPENSE, date = 0L, accountId = 1, categoryId = 1, notes = null)
         val expectedUri = "app://finlight.pm.io/transaction_detail/305"
-        val reason = "Amount is unusually high"
 
         // Act
-        NotificationHelper.showSuspiciousAmountNotification(context, transaction, reason)
+        NotificationHelper.showSuspiciousAmountNotification(context, transaction)
 
         // Assert
         val notification = shadowNotificationManager.getNotification(305)
         assertNotNull(notification)
         assertEquals("⚠️ Suspicious Amount Detected", notification.extras.getString(Notification.EXTRA_TITLE))
-        val text = notification.extras.getString(Notification.EXTRA_TEXT).orEmpty()
-        val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
-        assertTrue("Expected unmasked amount in text: $text", text.contains("50,000"))
-        assertTrue("Expected unmasked amount in bigText: $bigText", bigText.contains("50,000"))
-        assertTrue("Expected original reason in bigText: $bigText", bigText.contains(reason))
+        assertEquals("A transaction amount looks unusual. Tap to verify.", contentText(notification))
+        assertEquals(
+            "⚠️ A captured transaction amount looks unusual.\n\nPlease tap to verify — the transaction has been saved but marked for review.",
+            bigText(notification),
+        )
 
         val contentPI = notification.contentIntent
         val contentIntent = shadowOf(contentPI).savedIntent
@@ -884,7 +872,7 @@ class NotificationHelperTest : BaseViewModelTest() {
     fun `showSuspiciousAmountNotification_whenPermissionDenied_doesNotPost`() {
         shadowOf(context).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
         val transaction = Transaction(id = 306, description = "Test", amount = 100.0, transactionType = TransactionType.EXPENSE, date = 0L, accountId = 1, categoryId = 1, notes = null)
-        NotificationHelper.showSuspiciousAmountNotification(context, transaction, "reason")
+        NotificationHelper.showSuspiciousAmountNotification(context, transaction)
         val notification = shadowNotificationManager.getNotification(306)
         assertTrue(notification == null)
     }
@@ -908,19 +896,12 @@ class NotificationHelperTest : BaseViewModelTest() {
         assertTrue(notification == null)
     }
 
-    private fun assertGoalSurplusUnmasked(
-        expectedAmount: String,
-        expectedBigTextSubstring: String,
-    ): Notification {
-        val notificationId = "surplus_nudge".hashCode()
-        val notification = shadowNotificationManager.getNotification(notificationId)
+    private fun assertGoalSurplusContent(expectedBigText: String): Notification {
+        val notification = shadowNotificationManager.getNotification("surplus_nudge".hashCode())
         assertNotNull(notification)
         assertEquals("Budget Surplus! 🎉", notification.extras.getString(Notification.EXTRA_TITLE))
-        val text = notification.extras.getString(Notification.EXTRA_TEXT).orEmpty()
-        val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
-        assertTrue("Expected unmasked amount in text: $text", text.contains(expectedAmount))
-        assertTrue("Expected unmasked amount in bigText: $bigText", bigText.contains(expectedAmount))
-        assertTrue("Expected '$expectedBigTextSubstring' in bigText: $bigText", bigText.contains(expectedBigTextSubstring))
+        assertEquals("You had a surplus last month. Tap to view.", contentText(notification))
+        assertEquals(expectedBigText, bigText(notification))
         return notification
     }
 
@@ -928,97 +909,17 @@ class NotificationHelperTest : BaseViewModelTest() {
     fun `showGoalSurplusNotification_buildsCorrectly`() {
         // GoalWithAccountName: id, name, targetAmount, savedAmount, targetDate, accountId, accountName, notes, iconEmoji, priority
         val topGoal = io.pm.finlight.GoalWithAccountName(1, "Vacation", 1000.0, 500.0, null, 1, "Savings", null, "🌴", 0)
-        NotificationHelper.showGoalSurplusNotification(context, 200.0, topGoal)
+        NotificationHelper.showGoalSurplusNotification(context, topGoal)
 
-        val notification = assertGoalSurplusUnmasked(expectedAmount = "200", expectedBigTextSubstring = "Vacation")
+        val notification = assertGoalSurplusContent("You had a surplus last month! Want to put some of it towards 'Vacation'?")
         assertNotNull(notification.contentIntent)
     }
 
     @Test
     fun `showGoalSurplusNotification_buildsCorrectly_noActiveGoals`() {
-        NotificationHelper.showGoalSurplusNotification(context, 300.0, null)
+        NotificationHelper.showGoalSurplusNotification(context, null)
 
-        assertGoalSurplusUnmasked(expectedAmount = "300", expectedBigTextSubstring = "staying under budget")
-    }
-
-    private fun assertNotificationAmountsMasked(
-        notification: Notification,
-        forbiddenSubstrings: List<String>,
-        checkBigText: Boolean,
-    ) {
-        val title = notification.extras.getString(Notification.EXTRA_TITLE).orEmpty()
-        val text = notification.extras.getString(Notification.EXTRA_TEXT).orEmpty()
-        val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
-
-        assertTrue("Expected masked currency in text: $text", text.contains("₹ ****"))
-        if (checkBigText) {
-            assertTrue("Expected masked currency in bigText: $bigText", bigText.contains("₹ ****"))
-        }
-
-        val fields = if (checkBigText) listOf(title, text, bigText) else listOf(title, text)
-        forbiddenSubstrings.forEach { forbidden ->
-            fields.forEach { field ->
-                assertFalse("Must not leak '$forbidden' in '$field'", field.contains(forbidden))
-            }
-        }
-    }
-
-    @Test
-    fun `showVariableBillAnomalyNotification_masksAmountsWhenPrivacyModeEnabled`() {
-        val rule = RecurringTransaction(id = 211, description = "Electricity Bill", amount = 1500.0, transactionType = TransactionType.EXPENSE, recurrenceInterval = "Monthly", startDate = 0L, accountId = 1, categoryId = 1)
-
-        NotificationHelper.showVariableBillAnomalyNotification(context, rule, 2500.0, 1500.0, isPrivacyMode = true)
-
-        val notification = shadowNotificationManager.getNotification(211 + 5000)
-        assertNotNull(notification)
-        assertNotificationAmountsMasked(
-            notification = notification,
-            forbiddenSubstrings = listOf("2500", "1500", "2,500", "1,500"),
-            checkBigText = false,
-        )
-        assertEquals("Electricity Bill charged ₹ **** (usually ₹ ****).", notification.extras.getString(Notification.EXTRA_TEXT))
-    }
-
-    @Test
-    fun `showSuspiciousAmountNotification_masksAmountWhenPrivacyModeEnabled`() {
-        val transaction = Transaction(id = 315, description = "Unknown Merchant", amount = 125000.0, transactionType = TransactionType.EXPENSE, date = 0L, accountId = 1, categoryId = 1, notes = null)
-        val parserReason = "Amount (₹125000.00) exceeds the auto-save threshold of ₹100000."
-
-        NotificationHelper.showSuspiciousAmountNotification(context, transaction, parserReason, isPrivacyMode = true)
-
-        val notification = shadowNotificationManager.getNotification(315)
-        assertNotNull(notification)
-        assertNotificationAmountsMasked(
-            notification = notification,
-            forbiddenSubstrings = listOf("125000", "1,25,000", "100000"),
-            checkBigText = true,
-        )
-        val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
-        assertTrue("Expected generic review reason in bigText: $bigText", bigText.contains("Amount flagged for review."))
-    }
-
-    @Test
-    fun `showGoalSurplusNotification_masksAmountWhenPrivacyModeEnabled_withAndWithoutGoal`() {
-        val topGoal = io.pm.finlight.GoalWithAccountName(1, "Vacation", 1000.0, 500.0, null, 1, "Savings", null, "🌴", 0)
-        val notificationId = "surplus_nudge".hashCode()
-
-        NotificationHelper.showGoalSurplusNotification(context, 4321.0, topGoal, isPrivacyMode = true)
-        val withGoal = shadowNotificationManager.getNotification(notificationId)
-        assertNotNull(withGoal)
-        assertNotificationAmountsMasked(
-            notification = withGoal,
-            forbiddenSubstrings = listOf("4,321", "4321"),
-            checkBigText = true,
-        )
-
-        NotificationHelper.showGoalSurplusNotification(context, 4321.0, null, isPrivacyMode = true)
-        val withoutGoal = shadowNotificationManager.getNotification(notificationId)
-        assertNotNull(withoutGoal)
-        assertNotificationAmountsMasked(
-            notification = withoutGoal,
-            forbiddenSubstrings = listOf("4,321", "4321"),
-            checkBigText = true,
-        )
+        assertGoalSurplusContent("You had a surplus last month! Great job staying under budget.")
     }
 
     // --- Goal Milestone Notification Tests ---
@@ -1091,9 +992,7 @@ class NotificationHelperTest : BaseViewModelTest() {
         val notification = shadowNotificationManager.getNotification(42)
         assertNotNull(notification)
         assertEquals("Transaction Auto-Saved", notification.extras.getString(Notification.EXTRA_TITLE))
-        val text = notification.extras.getString(Notification.EXTRA_TEXT)
-        assertTrue(text?.contains("Swiggy") == true)
-        assertTrue(text?.contains("250.00") == true)
+        assertEquals("Saved a new transaction. Tap to edit or categorize.", contentText(notification))
     }
 
     @Test
@@ -1143,9 +1042,8 @@ class NotificationHelperTest : BaseViewModelTest() {
         val notification = shadowNotificationManager.getNotification(55)
         assertNotNull(notification)
         assertEquals("New Transaction Found", notification.extras.getString(Notification.EXTRA_TITLE))
-        val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
-        assertTrue(bigText?.contains("Amazon") == true)
-        assertTrue(bigText?.contains("999.00") == true)
+        assertEquals("Tap to review a new transaction.", contentText(notification))
+        assertEquals("Expense detected. Tap to review and categorize.", bigText(notification))
     }
 
     @Test
@@ -1255,7 +1153,7 @@ class NotificationHelperTest : BaseViewModelTest() {
         val expenseNotification = shadowNotificationManager.getNotification(501)
         assertNotNull(expenseNotification)
         assertEquals("New Transaction Found", expenseNotification.extras.getString(Notification.EXTRA_TITLE))
-        assertTrue(expenseNotification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString().contains("Expense of ₹120.00 from Mystery Merchant detected"))
+        assertEquals("Expense detected. Tap to review and categorize.", bigText(expenseNotification))
 
         val incomeTxn = Transaction(id = 502, description = "Mystery Payer", amount = 2500.0, transactionType = TransactionType.INCOME, date = 0L, accountId = 1, categoryId = 1, notes = null)
         NotificationHelper.showTransactionNotification(context, incomeTxn)
@@ -1263,7 +1161,7 @@ class NotificationHelperTest : BaseViewModelTest() {
         val incomeNotification = shadowNotificationManager.getNotification(502)
         assertNotNull(incomeNotification)
         assertEquals("New Transaction Found", incomeNotification.extras.getString(Notification.EXTRA_TITLE))
-        assertTrue(incomeNotification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString().contains("Income of ₹2500.00 from Mystery Payer detected"))
+        assertEquals("Income detected. Tap to review and categorize.", bigText(incomeNotification))
     }
 
     @Test
@@ -1278,14 +1176,11 @@ class NotificationHelperTest : BaseViewModelTest() {
                 "color",
                 null,
             )
-        NotificationHelper.showRichTransactionNotification(context, details, 1500.0, 1)
+        NotificationHelper.showRichTransactionNotification(context, details, 1)
 
         val notification = shadowNotificationManager.getNotification(601)
         assertNotNull(notification)
-        val lines = notification.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
-        assertNotNull(lines)
-        assertTrue(lines!!.any { it.contains("spent this month") })
-        assertTrue(lines.any { it.contains("first visit here") })
+        assertEquals(listOf("This is your first visit here."), inboxLines(notification))
     }
 
     @Test
@@ -1331,22 +1226,38 @@ class NotificationHelperTest : BaseViewModelTest() {
         }
     }
 
-    @Test
-    fun `all financial notifications enforce VISIBILITY_PRIVATE and redacted publicVersion`() {
-        val txn =
-            Transaction(
-                id = 701,
-                description = "SecretMerchant",
-                amount = 4321.0,
-                transactionType = TransactionType.EXPENSE,
-                date = 0L,
-                accountId = 1,
-                categoryId = 1,
-                notes = null,
-            )
+    private val secretTransaction =
+        Transaction(
+            id = 701,
+            description = SECRET_MERCHANT,
+            amount = SECRET_AMOUNT,
+            transactionType = TransactionType.EXPENSE,
+            date = 0L,
+            accountId = 1,
+            categoryId = 1,
+            notes = null,
+        )
+
+    private val secretRule =
+        RecurringTransaction(
+            id = 702,
+            description = SECRET_MERCHANT,
+            amount = SECRET_AMOUNT,
+            transactionType = TransactionType.EXPENSE,
+            recurrenceInterval = "Monthly",
+            startDate = 0L,
+            accountId = 1,
+            categoryId = 1,
+        )
+
+    /**
+     * One entry per public `show*` function of [NotificationHelper]. Every amount parameter is [SECRET_AMOUNT] and
+     * every merchant name is [SECRET_MERCHANT], so a leak of any of them is found by the same search terms.
+     */
+    private fun notificationPosters(): Map<String, () -> Unit> {
         val details =
             TransactionDetails(
-                transaction = txn,
+                transaction = secretTransaction,
                 images = emptyList(),
                 accountName = "SecretBank",
                 categoryName = "Food",
@@ -1354,32 +1265,21 @@ class NotificationHelperTest : BaseViewModelTest() {
                 categoryColorKey = "red_light",
                 tagNames = null,
             )
-        val rule =
-            RecurringTransaction(
-                id = 702,
-                description = "SecretSubscription",
-                amount = 899.0,
-                transactionType = TransactionType.EXPENSE,
-                recurrenceInterval = "Monthly",
-                startDate = 0L,
-                accountId = 1,
-                categoryId = 1,
-            )
         val potentialTxn =
             PotentialTransaction(
                 sourceSmsId = 703L,
                 smsSender = "BankSender",
-                amount = 150.0,
+                amount = SECRET_AMOUNT,
                 transactionType = "expense",
-                merchantName = "SecretCafe",
-                originalMessage = "SecretCafe",
+                merchantName = SECRET_MERCHANT,
+                originalMessage = SECRET_MERCHANT,
                 date = 0L,
             )
         val pattern =
             RecurringPattern(
                 smsSignature = "secret_sig",
-                description = "SecretGym",
-                amount = 2000.0,
+                description = SECRET_MERCHANT,
+                amount = SECRET_AMOUNT,
                 transactionType = TransactionType.EXPENSE,
                 accountId = 1,
                 categoryId = null,
@@ -1387,57 +1287,135 @@ class NotificationHelperTest : BaseViewModelTest() {
                 firstSeen = 0L,
                 lastSeen = 0L,
             )
-        val calendar = java.util.Calendar.getInstance()
-        val goal = io.pm.finlight.GoalWithAccountName(1, "SecretGoal", 5000.0, 1000.0, null, 1, "Savings", null, "🎯", 0)
+        val travelSettings = TravelModeSettings(true, "Trip", TripType.INTERNATIONAL, 0L, Long.MAX_VALUE, "USD", 83.0f)
+        val categories = listOf(CategorySpending("Food", SECRET_AMOUNT, "red_light", "restaurant"))
+        val goal = io.pm.finlight.GoalWithAccountName(1, "SecretGoal", SECRET_AMOUNT, SECRET_AMOUNT, null, 1, "Savings", null, "🎯", 0)
 
-        NotificationHelper.showAutoBackupNotification(context, 1_700_000_000_000L)
-        assertLockScreenRedacted(NotificationHelper.BACKUP_NOTIFICATION_ID)
-
-        NotificationHelper.showTravelModeSmsNotification(
-            context,
-            potentialTxn,
-            TravelModeSettings(true, "Trip", TripType.INTERNATIONAL, 0L, Long.MAX_VALUE, "USD", 83.0f),
+        return mapOf(
+            "showAutoBackupNotification" to { NotificationHelper.showAutoBackupNotification(context, 1_700_000_000_000L) },
+            "showTravelModeSmsNotification" to {
+                NotificationHelper.showTravelModeSmsNotification(context, potentialTxn, travelSettings)
+            },
+            "showRichTransactionNotification" to {
+                NotificationHelper.showRichTransactionNotification(
+                    context = context,
+                    details = details,
+                    visitCount = 2,
+                    merchantTotalSpent = SECRET_AMOUNT,
+                    isPrivacyMode = false,
+                )
+            },
+            "showRecurringPatternDetectedNotification" to {
+                NotificationHelper.showRecurringPatternDetectedNotification(context, pattern)
+            },
+            "showRecurringTransactionDueNotification" to {
+                NotificationHelper.showRecurringTransactionDueNotification(context, secretRule, 704)
+            },
+            "showVariableBillAnomalyNotification" to {
+                NotificationHelper.showVariableBillAnomalyNotification(context, secretRule, SECRET_AMOUNT, SECRET_AMOUNT)
+            },
+            "showAutoApprovedPaymentNotification" to {
+                NotificationHelper.showAutoApprovedPaymentNotification(context, secretRule)
+            },
+            "showMergeTransactionNotification" to {
+                NotificationHelper.showMergeTransactionNotification(context, secretTransaction, secretTransaction.copy(id = 700))
+            },
+            "showDailyReportNotification" to {
+                NotificationHelper.showDailyReportNotification(context, "Daily Report", SECRET_AMOUNT, categories, 0L)
+            },
+            "showWeeklySummaryNotification" to {
+                NotificationHelper.showWeeklySummaryNotification(context, SECRET_AMOUNT, 10, categories)
+            },
+            "showMonthlySummaryNotification" to {
+                NotificationHelper.showMonthlySummaryNotification(context, java.util.Calendar.getInstance(), SECRET_AMOUNT, -5, categories)
+            },
+            "showAutoSaveConfirmationNotification" to {
+                NotificationHelper.showAutoSaveConfirmationNotification(context, secretTransaction)
+            },
+            "showTransactionNotification" to { NotificationHelper.showTransactionNotification(context, secretTransaction) },
+            "showSuspiciousAmountNotification" to {
+                NotificationHelper.showSuspiciousAmountNotification(context, secretTransaction)
+            },
+            "showGoalSurplusNotification" to { NotificationHelper.showGoalSurplusNotification(context, goal) },
+            "showGoalMilestoneNotification" to { NotificationHelper.showGoalMilestoneNotification(context, "SecretGoal", 50) },
         )
-        assertLockScreenRedacted(703, listOf("USD", "SecretCafe"))
+    }
 
-        NotificationHelper.showRichTransactionNotification(context, details, 9876.0, 2, 4321.0)
-        assertLockScreenRedacted(701, listOf("SecretMerchant", "4,321", "SecretBank"))
+    private fun postSingleNotification(post: () -> Unit): Notification {
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancelAll()
+        post()
+        return shadowNotificationManager.allNotifications.single()
+    }
 
-        NotificationHelper.showRecurringPatternDetectedNotification(context, pattern)
-        assertLockScreenRedacted("secret_sig".hashCode(), listOf("SecretGym"))
+    /** Every text the system can render for the private version: all text extras (including inbox lines) and action titles. */
+    @Suppress("DEPRECATION")
+    private fun renderedTexts(notification: Notification): List<String> {
+        val extraTexts =
+            notification.extras.keySet().flatMap { key ->
+                when (val value = notification.extras.get(key)) {
+                    is CharSequence -> listOf(value.toString())
+                    is Array<*> -> value.filterIsInstance<CharSequence>().map { it.toString() }
+                    else -> emptyList()
+                }
+            }
+        return extraTexts + notification.actions.orEmpty().map { it.title.toString() }
+    }
 
-        NotificationHelper.showRecurringTransactionDueNotification(context, rule, 704)
-        assertLockScreenRedacted(704, listOf("SecretSubscription", "899"))
+    @Test
+    fun `no financial notification exposes amounts or merchant names on a default secure lock screen`() {
+        val posters = notificationPosters()
+        val publicBuilders =
+            NotificationHelper::class.java.declaredMethods
+                .filter { java.lang.reflect.Modifier.isPublic(it.modifiers) }
+                .map { it.name }
+                .filter { it.startsWith("show") && !it.contains('$') }
+                .toSet()
+        assertEquals("Every public show* function needs an entry in notificationPosters()", publicBuilders, posters.keys)
 
-        NotificationHelper.showVariableBillAnomalyNotification(context, rule, 1999.0, 899.0)
-        assertLockScreenRedacted(rule.id + 5000, listOf("SecretSubscription", "1999"))
+        val leaks =
+            posters.mapValues { (_, post) ->
+                val notification = postSingleNotification(post)
+                if (notification.visibility == Notification.VISIBILITY_SECRET) {
+                    emptyList()
+                } else {
+                    renderedTexts(notification).filter { text -> SECRET_TERMS.any { it in text } }
+                }
+            }.filterValues { it.isNotEmpty() }
 
-        NotificationHelper.showAutoApprovedPaymentNotification(context, rule)
-        assertLockScreenRedacted("auto_${rule.id}".hashCode(), listOf("SecretSubscription", "899"))
+        assertTrue(
+            "${leaks.size} builders leak:\n" + leaks.entries.joinToString("\n") { "${it.key}: ${it.value}" },
+            leaks.isEmpty(),
+        )
+    }
 
-        NotificationHelper.showDailyReportNotification(context, "Daily Report", 555.0, emptyList(), 0L)
-        assertLockScreenRedacted(2, listOf("555"))
+    @Test
+    fun `all financial notifications enforce VISIBILITY_PRIVATE and redacted publicVersion`() {
+        val expectedIds =
+            mapOf(
+                "showAutoBackupNotification" to NotificationHelper.BACKUP_NOTIFICATION_ID,
+                "showTravelModeSmsNotification" to 703,
+                "showRichTransactionNotification" to secretTransaction.id,
+                "showRecurringPatternDetectedNotification" to "secret_sig".hashCode(),
+                "showRecurringTransactionDueNotification" to 704,
+                "showVariableBillAnomalyNotification" to secretRule.id + 5000,
+                "showAutoApprovedPaymentNotification" to "auto_${secretRule.id}".hashCode(),
+                "showDailyReportNotification" to 2,
+                "showWeeklySummaryNotification" to 3,
+                "showMonthlySummaryNotification" to 4,
+                "showAutoSaveConfirmationNotification" to secretTransaction.id,
+                "showTransactionNotification" to secretTransaction.id,
+                "showSuspiciousAmountNotification" to secretTransaction.id,
+                "showGoalSurplusNotification" to "surplus_nudge".hashCode(),
+                "showGoalMilestoneNotification" to "milestone_SecretGoal".hashCode(),
+            )
+        // The merge prompt is VISIBILITY_SECRET and has its own test.
+        val privatePosters = notificationPosters() - "showMergeTransactionNotification"
+        assertEquals(expectedIds.keys, privatePosters.keys)
 
-        NotificationHelper.showWeeklySummaryNotification(context, 777.0, 10, emptyList())
-        assertLockScreenRedacted(3, listOf("777"))
-
-        NotificationHelper.showMonthlySummaryNotification(context, calendar, 888.0, -5, emptyList())
-        assertLockScreenRedacted(4, listOf("888"))
-
-        NotificationHelper.showAutoSaveConfirmationNotification(context, txn)
-        assertLockScreenRedacted(701, listOf("SecretMerchant", "4321"))
-
-        NotificationHelper.showTransactionNotification(context, txn)
-        assertLockScreenRedacted(701, listOf("SecretMerchant", "4321"))
-
-        NotificationHelper.showSuspiciousAmountNotification(context, txn, "Too high")
-        assertLockScreenRedacted(701, listOf("SecretMerchant", "4,321"))
-
-        NotificationHelper.showGoalSurplusNotification(context, 1234.0, goal)
-        assertLockScreenRedacted("surplus_nudge".hashCode(), listOf("1,234", "SecretGoal"))
-
-        NotificationHelper.showGoalMilestoneNotification(context, "SecretGoal", 50)
-        assertLockScreenRedacted("milestone_SecretGoal".hashCode(), listOf("SecretGoal", "50%"))
+        privatePosters.forEach { (name, post) ->
+            postSingleNotification(post)
+            assertLockScreenRedacted(expectedIds.getValue(name), SECRET_TERMS + listOf("SecretBank", "SecretGoal", "USD", "50%"))
+        }
     }
 
     @Test
@@ -1466,7 +1444,6 @@ class NotificationHelperTest : BaseViewModelTest() {
         NotificationHelper.showRichTransactionNotification(
             context = context,
             details = expenseDetails,
-            monthlyTotal = 9500.0,
             visitCount = 2,
             merchantTotalSpent = 2900.0,
             isPrivacyMode = true,
@@ -1487,6 +1464,19 @@ class NotificationHelperTest : BaseViewModelTest() {
         assertEquals("This is your 2nd visit here.", inboxLines[1].toString())
         assertEquals("Total spent here: ₹ ****", inboxLines[2].toString())
 
+        NotificationHelper.showRichTransactionNotification(
+            context = context,
+            details = expenseDetails,
+            visitCount = 2,
+            merchantTotalSpent = 0.0,
+            isPrivacyMode = true,
+        )
+        assertEquals(
+            "No merchant total line without a merchant total",
+            listOf("₹ **** spent this month", "This is your 2nd visit here."),
+            inboxLines(shadowNotificationManager.getNotification(801)),
+        )
+
         val incomeDetails =
             expenseDetails.copy(
                 transaction =
@@ -1500,7 +1490,6 @@ class NotificationHelperTest : BaseViewModelTest() {
         NotificationHelper.showRichTransactionNotification(
             context = context,
             details = incomeDetails,
-            monthlyTotal = 75000.0,
             visitCount = 1,
             merchantTotalSpent = 0.0,
             isPrivacyMode = true,
@@ -1508,5 +1497,11 @@ class NotificationHelperTest : BaseViewModelTest() {
         val incomeNotification = shadowNotificationManager.getNotification(802)
         val incomeLines = incomeNotification.extras.getCharSequenceArray(NotificationCompat.EXTRA_TEXT_LINES)
         assertEquals("₹ **** income this month", incomeLines!![0].toString())
+    }
+
+    private companion object {
+        const val SECRET_MERCHANT = "SecretMerchant"
+        const val SECRET_AMOUNT = 4321.0
+        val SECRET_TERMS = listOf(SECRET_MERCHANT, "4321", "4,321")
     }
 }
