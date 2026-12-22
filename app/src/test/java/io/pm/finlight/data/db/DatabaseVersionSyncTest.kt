@@ -1,5 +1,8 @@
 package io.pm.finlight.data.db
 
+import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -48,6 +51,107 @@ class DatabaseVersionSyncTest {
             "AppDatabase must NOT configure fallbackToDestructiveMigration() because it silently wipes user financial data on schema mismatch.",
             content.contains("fallbackToDestructiveMigration"),
         )
+    }
+
+    @Test
+    fun allMigrations_provideRoomPathFromEveryVersionToCurrent() {
+        val dbVersion = getDatabaseVersion()
+        val migrations = allMigrations()
+        val container =
+            RoomDatabase.MigrationContainer().apply {
+                addMigrations(migrations)
+            }
+
+        val gaps =
+            (1 until dbVersion).filter { startVersion ->
+                container.findMigrationPath(startVersion, dbVersion) == null
+            }
+
+        assertTrue(
+            "Missing Room migration path to version $dbVersion for start versions: $gaps. " +
+                "Add the missing migration(s) to AppDatabase.ALL_MIGRATIONS.",
+            gaps.isEmpty(),
+        )
+    }
+
+    @Test
+    fun allMigrations_endAtCurrentDatabaseVersion() {
+        val dbVersion = getDatabaseVersion()
+        val maxEndVersion = allMigrations().maxOf { it.endVersion }
+        assertEquals(
+            "AppDatabase.ALL_MIGRATIONS max endVersion ($maxEndVersion) must match @Database version ($dbVersion).",
+            dbVersion,
+            maxEndVersion,
+        )
+    }
+
+    @Test
+    fun allMigrations_containsEveryDeclaredMigration() {
+        val registered = allMigrations()
+        val registeredPairs = registered.map { it.startVersion to it.endVersion }
+        val duplicatePairs =
+            registeredPairs
+                .groupingBy { it }
+                .eachCount()
+                .filterValues { it > 1 }
+                .keys
+
+        assertTrue(
+            "AppDatabase.ALL_MIGRATIONS contains duplicate (startVersion to endVersion) entries: $duplicatePairs",
+            duplicatePairs.isEmpty(),
+        )
+
+        val declared =
+            AppDatabase::class.java.declaredFields
+                .filter { Migration::class.java.isAssignableFrom(it.type) }
+                .map { field ->
+                    field.isAccessible = true
+                    val migration = field.get(null) as? Migration
+                    assertTrue("Declared migration field '${field.name}' is null.", migration != null)
+                    field.name to migration!!
+                }
+
+        val unregistered =
+            declared.filter { (_, migration) ->
+                registered.none { it === migration }
+            }.map { it.first }
+
+        assertTrue(
+            "Declared migration field(s) missing from AppDatabase.ALL_MIGRATIONS: $unregistered. " +
+                "Register every migration in AppDatabase.ALL_MIGRATIONS.",
+            unregistered.isEmpty(),
+        )
+    }
+
+    @Test
+    fun appDatabase_registersSharedMigrationList() {
+        val content = findFile("src/main/java/io/pm/finlight/data/db/AppDatabase.kt").readText()
+        val addMigrationsCount = Regex(Regex.escape(".addMigrations(")).findAll(content).count()
+
+        assertEquals(
+            "AppDatabase.kt must contain exactly one .addMigrations( call, found $addMigrationsCount.",
+            1,
+            addMigrationsCount,
+        )
+        assertTrue(
+            "AppDatabase.kt must register migrations via .addMigrations(*ALL_MIGRATIONS).",
+            content.contains(".addMigrations(*ALL_MIGRATIONS)"),
+        )
+    }
+
+    private fun allMigrations(): List<Migration> {
+        val raw: Array<Migration> = AppDatabase.ALL_MIGRATIONS
+        return raw.toList().also { list ->
+            list.forEachIndexed { index, migration ->
+                @Suppress("SENSELESS_COMPARISON")
+                if (migration == null) {
+                    fail(
+                        "AppDatabase.ALL_MIGRATIONS[$index] is null. " +
+                            "Declare ALL_MIGRATIONS after all MIGRATION_x_y properties in AppDatabase.Companion.",
+                    )
+                }
+            }
+        }
     }
 
     private fun getDatabaseVersion(): Int {
