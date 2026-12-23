@@ -594,18 +594,27 @@ object NotificationHelper {
         }
     }
 
-    // --- NEW: Smart Transaction Merge ---
+    /**
+     * Prompts the user to merge [newTxn] into [parentTxn], showing their combined total.
+     *
+     * @param isPrivacyMode shows the total as a masked amount.
+     */
     fun showMergeTransactionNotification(
         context: Context,
         newTxn: Transaction,
-        parentTxn: Transaction
+        parentTxn: Transaction,
+        isPrivacyMode: Boolean,
     ) {
         val canShowNotification = canPostNotifications(context)
 
         if (!canShowNotification) return
 
-        val currencyFormat = NumberFormat.getCurrencyInstance(Locale("en", "IN"))
-        val totalAmount = currencyFormat.format(newTxn.amount + parentTxn.amount)
+        val totalAmount =
+            if (isPrivacyMode) {
+                MASKED_CURRENCY
+            } else {
+                NumberFormat.getCurrencyInstance(Locale("en", "IN")).format(newTxn.amount + parentTxn.amount)
+            }
 
         val mergeIntent =
             Intent().apply {

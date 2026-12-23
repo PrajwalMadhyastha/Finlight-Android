@@ -1073,6 +1073,7 @@ class NotificationHelperTest : BaseViewModelTest() {
     private fun postMergeNotification(
         childId: Int = 10,
         parentId: Int = 9,
+        isPrivacyMode: Boolean = false,
     ): Notification {
         val childTxn =
             Transaction(
@@ -1097,7 +1098,7 @@ class NotificationHelperTest : BaseViewModelTest() {
                 notes = null,
             )
 
-        NotificationHelper.showMergeTransactionNotification(context, childTxn, parentTxn)
+        NotificationHelper.showMergeTransactionNotification(context, childTxn, parentTxn, isPrivacyMode)
 
         val notification = shadowNotificationManager.getNotification(childId + 10000)
         assertNotNull("Expected merge notification for childId=$childId", notification)
@@ -1106,43 +1107,73 @@ class NotificationHelperTest : BaseViewModelTest() {
 
     @Test
     fun `showMergeTransactionNotification_bodyTapTriggersMergeBroadcast`() {
-        val n = postMergeNotification()
-        assertNotNull("Content intent should be set", n.contentIntent)
-        val pi = shadowOf(n.contentIntent)
-        assertTrue(pi.isBroadcastIntent)
-        assertEquals("ACTION_MERGE", pi.savedIntent.action)
-        assertEquals("io.pm.finlight.receiver.MergeActionReceiver", pi.savedIntent.component?.className)
-        assertEquals(9, pi.savedIntent.getIntExtra("parentTxnId", -1))
-        assertEquals(10, pi.savedIntent.getIntExtra("childTxnId", -1))
-        assertNull(pi.savedIntent.data)
-        assertEquals(n.actions[0].actionIntent, n.contentIntent)
+        listOf(false, true).forEach { privacy ->
+            val n = postMergeNotification(isPrivacyMode = privacy)
+            assertNotNull("Content intent should be set", n.contentIntent)
+            val pi = shadowOf(n.contentIntent)
+            assertTrue(pi.isBroadcastIntent)
+            assertEquals("ACTION_MERGE", pi.savedIntent.action)
+            assertEquals("io.pm.finlight.receiver.MergeActionReceiver", pi.savedIntent.component?.className)
+            assertEquals(9, pi.savedIntent.getIntExtra("parentTxnId", -1))
+            assertEquals(10, pi.savedIntent.getIntExtra("childTxnId", -1))
+            assertNull(pi.savedIntent.data)
+            assertEquals(n.actions[0].actionIntent, n.contentIntent)
+        }
     }
 
     @Test
     fun `showMergeTransactionNotification_isHiddenFromLockScreen`() {
-        val n = postMergeNotification()
-        assertEquals(Notification.VISIBILITY_SECRET, n.visibility)
-        assertNull(n.publicVersion)
+        listOf(false, true).forEach { privacy ->
+            val n = postMergeNotification(isPrivacyMode = privacy)
+            assertEquals(Notification.VISIBILITY_SECRET, n.visibility)
+            assertNull(n.publicVersion)
+        }
     }
 
     @Test
     fun `showMergeTransactionNotification_buildsCorrectly`() {
-        val notification = postMergeNotification()
-        assertEquals("Merge Transactions?", notification.extras.getString(Notification.EXTRA_TITLE))
+        listOf(false, true).forEach { privacy ->
+            val notification = postMergeNotification(isPrivacyMode = privacy)
+            assertEquals("Merge Transactions?", notification.extras.getString(Notification.EXTRA_TITLE))
 
-        assertEquals(2, notification.actions.size)
-        assertEquals("Merge", notification.actions[0].title)
-        assertEquals("Dismiss", notification.actions[1].title)
+            assertEquals(2, notification.actions.size)
+            assertEquals("Merge", notification.actions[0].title)
+            assertEquals("Dismiss", notification.actions[1].title)
 
-        val mergeShadow = shadowOf(notification.actions[0].actionIntent)
-        assertTrue(mergeShadow.isBroadcastIntent)
-        assertEquals("ACTION_MERGE", mergeShadow.savedIntent.action)
-        assertEquals(100, mergeShadow.requestCode)
+            val mergeShadow = shadowOf(notification.actions[0].actionIntent)
+            assertTrue(mergeShadow.isBroadcastIntent)
+            assertEquals("ACTION_MERGE", mergeShadow.savedIntent.action)
+            assertEquals(100, mergeShadow.requestCode)
 
-        val dismissShadow = shadowOf(notification.actions[1].actionIntent)
-        assertTrue(dismissShadow.isBroadcastIntent)
-        assertEquals("ACTION_DISMISS", dismissShadow.savedIntent.action)
-        assertEquals(101, dismissShadow.requestCode)
+            val dismissShadow = shadowOf(notification.actions[1].actionIntent)
+            assertTrue(dismissShadow.isBroadcastIntent)
+            assertEquals("ACTION_DISMISS", dismissShadow.savedIntent.action)
+            assertEquals(101, dismissShadow.requestCode)
+        }
+    }
+
+    @Test
+    fun `showMergeTransactionNotification_masksTotalWhenPrivacyModeEnabled`() {
+        val notification = postMergeNotification(isPrivacyMode = true)
+        val title = notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+        val text = notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString()
+        val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+
+        assertEquals("Merge Transactions?", title)
+        assertEquals("Another charge at Amazon. Merge for a total of ₹ ****?", text)
+        assertEquals(text, bigText)
+        listOf(title, text, bigText).forEach { shown ->
+            assertFalse("No amount digits expected in \"$shown\"", shown.any(Char::isDigit))
+        }
+    }
+
+    @Test
+    fun `showMergeTransactionNotification_showsTotalWhenPrivacyModeDisabled`() {
+        val notification = postMergeNotification(isPrivacyMode = false)
+        val expected = "Another charge at Amazon. Merge for a total of ₹150.00?"
+
+        assertEquals(expected, notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals(expected, notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
     }
 
     @Test
@@ -1318,7 +1349,7 @@ class NotificationHelperTest : BaseViewModelTest() {
                 NotificationHelper.showAutoApprovedPaymentNotification(context, secretRule)
             },
             "showMergeTransactionNotification" to {
-                NotificationHelper.showMergeTransactionNotification(context, secretTransaction, secretTransaction.copy(id = 700))
+                NotificationHelper.showMergeTransactionNotification(context, secretTransaction, secretTransaction.copy(id = 700), isPrivacyMode = false)
             },
             "showDailyReportNotification" to {
                 NotificationHelper.showDailyReportNotification(context, "Daily Report", SECRET_AMOUNT, categories, 0L)
