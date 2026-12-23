@@ -24,6 +24,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -61,19 +62,49 @@ class FinlightBackupAgentTest {
             ?: throw IllegalStateException("Could not find $relativePath")
     }
 
-    private fun collectFileRules(
+    private fun collectRules(
         parent: Element,
         tagName: String,
+        domain: String,
     ): Set<String> {
         val nodes = parent.getElementsByTagName(tagName)
         return buildSet {
             for (i in 0 until nodes.length) {
                 val el = nodes.item(i) as Element
-                if (el.getAttribute("domain") == "file") {
+                if (el.getAttribute("domain") == domain) {
                     add(el.getAttribute("path"))
                 }
             }
         }
+    }
+
+    /**
+     * Asserts that [block] never backs up the raw (device-bound) database and keeps the legacy
+     * secure prefs and the first-launch state out of backup.
+     */
+    private fun assertDatabaseAndSharedPrefRules(
+        block: Element,
+        label: String,
+    ) {
+        assertTrue("$label must not include the database domain", collectRules(block, "include", "database").isEmpty())
+        val sharedPrefExcludes = collectRules(block, "exclude", "sharedpref")
+        assertTrue("$label must exclude finlight_secure_prefs.xml", sharedPrefExcludes.contains("finlight_secure_prefs.xml"))
+        assertTrue("$label must exclude finlight_internal_state.xml", sharedPrefExcludes.contains("finlight_internal_state.xml"))
+    }
+
+    /** Keys of the helpers registered on the agent's `BackupHelperDispatcher` (a `TreeMap<String, BackupHelper>`). */
+    private fun registeredHelperKeys(agent: FinlightBackupAgent): Set<String> {
+        val dispatcher =
+            android.app.backup.BackupAgentHelper::class.java
+                .getDeclaredField("mDispatcher")
+                .apply { isAccessible = true }
+                .get(agent)
+        val helpers =
+            dispatcher.javaClass
+                .getDeclaredField("mHelpers")
+                .apply { isAccessible = true }
+                .get(dispatcher) as Map<*, *>
+        return helpers.keys.map { it as String }.toSet()
     }
 
     private inline fun withTempStatePfds(block: (ParcelFileDescriptor, ParcelFileDescriptor) -> Unit) {
@@ -126,6 +157,8 @@ class FinlightBackupAgentTest {
 
     @Test
     fun `onCreate logs lifecycle via SecureLog and registers datastore and snapshot helpers`() {
+        assertEquals(setOf("finlight_datastore_prefs", "finlight_files"), registeredHelperKeys(agent))
+
         val logs = ShadowLog.getLogsForTag("FinlightBackup")
         assertTrue(logs.any { it.type == Log.DEBUG && it.msg.contains("DataStore") })
         assertTrue(logs.any { it.type == Log.DEBUG && it.msg.contains("backup_snapshot") })
@@ -341,8 +374,8 @@ class FinlightBackupAgentTest {
                 .parse(xmlFile)
         val root = doc.documentElement
 
-        val includes = collectFileRules(root, "include")
-        val excludes = collectFileRules(root, "exclude")
+        val includes = collectRules(root, "include", "file")
+        val excludes = collectRules(root, "exclude", "file")
 
         assertTrue(includes.contains("."))
         assertFalse(excludes.contains("backup_snapshot.gz"))
@@ -350,6 +383,7 @@ class FinlightBackupAgentTest {
         assertTrue(excludes.contains("finlight_secure.dat"))
         assertTrue(excludes.contains("attachments/"))
         assertTrue(excludes.contains("datastore/finlight_internal_state.preferences_pb"))
+        assertDatabaseAndSharedPrefRules(root, "backup_rules")
     }
 
     @Test
@@ -367,8 +401,8 @@ class FinlightBackupAgentTest {
         val root = doc.documentElement
 
         val cloudBackup = root.getElementsByTagName("cloud-backup").item(0) as Element
-        val cloudIncludes = collectFileRules(cloudBackup, "include")
-        val cloudExcludes = collectFileRules(cloudBackup, "exclude")
+        val cloudIncludes = collectRules(cloudBackup, "include", "file")
+        val cloudExcludes = collectRules(cloudBackup, "exclude", "file")
 
         assertTrue(cloudIncludes.contains("."))
         assertFalse(cloudExcludes.contains("backup_snapshot.gz"))
@@ -376,10 +410,11 @@ class FinlightBackupAgentTest {
         assertTrue(cloudExcludes.contains("finlight_secure.dat"))
         assertTrue(cloudExcludes.contains("datastore/finlight_internal_state.preferences_pb"))
         assertTrue(cloudExcludes.contains("attachments/"))
+        assertDatabaseAndSharedPrefRules(cloudBackup, "cloud-backup")
 
         val deviceTransfer = root.getElementsByTagName("device-transfer").item(0) as Element
-        val transferIncludes = collectFileRules(deviceTransfer, "include")
-        val transferExcludes = collectFileRules(deviceTransfer, "exclude")
+        val transferIncludes = collectRules(deviceTransfer, "include", "file")
+        val transferExcludes = collectRules(deviceTransfer, "exclude", "file")
 
         assertTrue(transferIncludes.contains("."))
         assertFalse(transferExcludes.contains("backup_snapshot.gz"))
@@ -387,5 +422,6 @@ class FinlightBackupAgentTest {
         assertTrue(transferExcludes.contains("finlight_secure.dat"))
         assertTrue(transferExcludes.contains("datastore/finlight_internal_state.preferences_pb"))
         assertFalse(transferExcludes.contains("attachments/"))
+        assertDatabaseAndSharedPrefRules(deviceTransfer, "device-transfer")
     }
 }

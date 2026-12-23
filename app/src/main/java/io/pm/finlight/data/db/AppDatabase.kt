@@ -1181,20 +1181,29 @@ abstract class AppDatabase : RoomDatabase() {
             INSTANCE = database
         }
 
+        @androidx.annotation.VisibleForTesting
+        internal fun resetInstanceForTest() {
+            INSTANCE = null
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
-                val securityManager = SecurityManager(context)
-                val passphrase = securityManager.getPassphrase()
-                val factory = SupportOpenHelperFactory(passphrase)
+                // Re-read inside the lock: callers that queued on the monitor while the first
+                // caller was building must reuse its instance instead of building their own.
+                INSTANCE ?: run {
+                    val securityManager = SecurityManager(context)
+                    val passphrase = securityManager.getPassphrase()
+                    val factory = SupportOpenHelperFactory(passphrase)
 
-                val instance =
-                    Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "finance_database")
-                        .openHelperFactory(factory)
-                        .addMigrations(*ALL_MIGRATIONS)
-                        .addCallback(DatabaseCallback(context))
-                        .build()
-                INSTANCE = instance
-                instance
+                    val instance =
+                        Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "finance_database")
+                            .openHelperFactory(factory)
+                            .addMigrations(*ALL_MIGRATIONS)
+                            .addCallback(DatabaseCallback(context))
+                            .build()
+                    INSTANCE = instance
+                    instance
+                }
             }
         }
 
