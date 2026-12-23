@@ -58,7 +58,6 @@ import androidx.core.net.toUri
 import androidx.navigation.NavController
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.google.gson.Gson
 import io.pm.finlight.PotentialTransaction
 import io.pm.finlight.Tag
 import io.pm.finlight.TransactionDetails
@@ -69,10 +68,10 @@ import io.pm.finlight.ui.components.GlassPanel
 import io.pm.finlight.ui.components.TransactionTypeToggle
 import io.pm.finlight.ui.components.maskSmsBodyForPrivacy
 import io.pm.finlight.ui.theme.LocalPrivacyMode
+import io.pm.finlight.utils.PotentialTransactionNavArg
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import java.io.File
-import java.net.URLEncoder
 
 @Composable
 fun TransactionPropertiesCard(
@@ -425,8 +424,7 @@ fun navigateToRuleCreation(
                     originalMessage = smsMessage.body,
                     sourceSmsHash = details.transaction.sourceSmsHash,
                 )
-            val json = Gson().toJson(potentialTxn)
-            val encodedJson = URLEncoder.encode(json, "UTF-8")
+            val encodedJson = PotentialTransactionNavArg.encode(potentialTxn)
             navController.navigate("rule_creation_screen?potentialTransactionJson=$encodedJson")
         } else {
             Toast.makeText(context, "Original SMS not found.", Toast.LENGTH_SHORT).show()

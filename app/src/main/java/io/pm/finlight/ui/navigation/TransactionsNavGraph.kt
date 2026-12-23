@@ -1,15 +1,19 @@
 package io.pm.finlight.ui.navigation
 
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavType
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import androidx.navigation.navDeepLink
-import com.google.gson.Gson
+import androidx.navigation.navOptions
 import io.pm.finlight.PotentialTransaction
 import io.pm.finlight.TransactionViewModel
 import io.pm.finlight.di.FinlightViewModelFactory
@@ -30,7 +34,7 @@ import io.pm.finlight.ui.viewmodel.GoalViewModel
 import io.pm.finlight.ui.viewmodel.IncomeViewModel
 import io.pm.finlight.ui.viewmodel.SearchViewModel
 import io.pm.finlight.ui.viewmodel.SettingsViewModel
-import java.net.URLDecoder
+import io.pm.finlight.utils.PotentialTransactionNavArg
 
 fun NavGraphBuilder.transactionsNavGraph(navController: NavController) {
     composable(
@@ -134,7 +138,10 @@ fun NavGraphBuilder.transactionsNavGraph(navController: NavController) {
         route = "approve_transaction_screen?potentialTxnJson={potentialTxnJson}",
         arguments =
             listOf(
-                navArgument("potentialTxnJson") { type = NavType.StringType },
+                navArgument("potentialTxnJson") {
+                    type = NavType.StringType
+                    nullable = true
+                },
             ),
         deepLinks =
             listOf(
@@ -145,17 +152,21 @@ fun NavGraphBuilder.transactionsNavGraph(navController: NavController) {
         popEnterTransition = standardPopEnterTransition,
         popExitTransition = standardPopExitTransition,
     ) { backStackEntry ->
-        val json = backStackEntry.arguments?.getString("potentialTxnJson")
-        val potentialTxn = Gson().fromJson(URLDecoder.decode(json, "UTF-8"), PotentialTransaction::class.java)
-        val transactionViewModel: TransactionViewModel = resolveActivityViewModel()
-        val settingsViewModel: SettingsViewModel = resolveActivityViewModel()
-
-        ApproveTransactionScreen(
+        WithPotentialTransactionArg(
             navController = navController,
-            transactionViewModel = transactionViewModel,
-            settingsViewModel = settingsViewModel,
-            potentialTxn = potentialTxn,
-        )
+            backStackEntry = backStackEntry,
+            navArgument = backStackEntry.arguments?.getString("potentialTxnJson"),
+        ) { potentialTxn ->
+            val transactionViewModel: TransactionViewModel = resolveActivityViewModel()
+            val settingsViewModel: SettingsViewModel = resolveActivityViewModel()
+
+            ApproveTransactionScreen(
+                navController = navController,
+                transactionViewModel = transactionViewModel,
+                settingsViewModel = settingsViewModel,
+                potentialTxn = potentialTxn,
+            )
+        }
     }
 
     composable(
@@ -194,7 +205,7 @@ fun NavGraphBuilder.transactionsNavGraph(navController: NavController) {
             viewModel = transactionViewModel,
             goalViewModel = goalViewModel,
             isCsvEdit = arguments.getBoolean("isCsvEdit"),
-            initialDataJson = arguments.getString("initialDataJson")?.let { URLDecoder.decode(it, "UTF-8") },
+            initialDataJson = arguments.getString("initialDataJson"),
             initialTransactionType = arguments.getString("transactionType"),
         )
     }
@@ -240,28 +251,50 @@ fun NavGraphBuilder.transactionsNavGraph(navController: NavController) {
 
     composable(
         route = "link_transaction_screen/{potentialTransactionJson}",
-        arguments = listOf(navArgument("potentialTransactionJson") { type = NavType.StringType }),
+        arguments =
+            listOf(
+                navArgument("potentialTransactionJson") {
+                    type = NavType.StringType
+                    nullable = true
+                },
+            ),
         enterTransition = standardEnterTransition,
         exitTransition = standardExitTransition,
         popEnterTransition = standardPopEnterTransition,
         popExitTransition = standardPopExitTransition,
     ) { backStackEntry ->
-        val json = backStackEntry.arguments?.getString("potentialTransactionJson") ?: ""
-        LinkTransactionScreen(navController = navController, potentialTransactionJson = json)
+        WithPotentialTransactionArg(
+            navController = navController,
+            backStackEntry = backStackEntry,
+            navArgument = backStackEntry.arguments?.getString("potentialTransactionJson"),
+        ) { potentialTxn ->
+            LinkTransactionScreen(navController = navController, potentialTxn = potentialTxn)
+        }
     }
 
     // Legacy recurring link route (superseded by confirm_pending_transaction, retained for deep-link compatibility)
     composable(
         route = "link_recurring_transaction/{potentialTransactionJson}",
-        arguments = listOf(navArgument("potentialTransactionJson") { type = NavType.StringType }),
+        arguments =
+            listOf(
+                navArgument("potentialTransactionJson") {
+                    type = NavType.StringType
+                    nullable = true
+                },
+            ),
         deepLinks = listOf(navDeepLink { uriPattern = "app://finlight.pm.io/link_recurring/{potentialTransactionJson}" }),
         enterTransition = standardEnterTransition,
         exitTransition = standardExitTransition,
         popEnterTransition = standardPopEnterTransition,
         popExitTransition = standardPopExitTransition,
     ) { backStackEntry ->
-        val json = backStackEntry.arguments?.getString("potentialTransactionJson") ?: ""
-        LinkRecurringTransactionScreen(navController = navController, potentialTransactionJson = json)
+        WithPotentialTransactionArg(
+            navController = navController,
+            backStackEntry = backStackEntry,
+            navArgument = backStackEntry.arguments?.getString("potentialTransactionJson"),
+        ) { potentialTxn ->
+            LinkRecurringTransactionScreen(navController = navController, potentialTxn = potentialTxn)
+        }
     }
 
     composable(
@@ -313,6 +346,41 @@ fun NavGraphBuilder.transactionsNavGraph(navController: NavController) {
         LaunchedEffect(Unit) {
             navController.navigate(BottomNavItem.Dashboard.route) {
                 popUpTo(BottomNavItem.Dashboard.route) { inclusive = true }
+            }
+        }
+    }
+}
+
+/**
+ * Decodes a [PotentialTransaction] navigation argument once and composes [content] only for a valid payload.
+ * A rejected payload (malformed, null, empty or missing required fields, e.g. from an external deep link) never
+ * opens the screen: the entry is popped when a previous entry exists, otherwise (another app's task, stack is
+ * `[graph, this entry]`) the graph start destination replaces it. Nothing is logged.
+ */
+@Composable
+private fun WithPotentialTransactionArg(
+    navController: NavController,
+    backStackEntry: NavBackStackEntry,
+    navArgument: String?,
+    content: @Composable (PotentialTransaction) -> Unit,
+) {
+    val potentialTxn = remember(navArgument) { PotentialTransactionNavArg.decode(navArgument) }
+    if (potentialTxn != null) {
+        content(potentialTxn)
+    } else {
+        LaunchedEffect(backStackEntry.id) {
+            // Idempotent: act only while the rejected entry is still on top, so a re-entered composable
+            // (exit transition, lock-screen remount) never pops an unrelated entry.
+            if (navController.currentBackStackEntry?.id != backStackEntry.id) return@LaunchedEffect
+            if (navController.previousBackStackEntry == null) {
+                val graph = navController.graph
+                navController.navigate(
+                    graph.findStartDestination().id,
+                    null,
+                    navOptions { popUpTo(graph.id) { inclusive = true } },
+                )
+            } else {
+                navController.popBackStack(backStackEntry.destination.id, inclusive = true)
             }
         }
     }
