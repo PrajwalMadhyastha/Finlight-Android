@@ -214,7 +214,8 @@ class SmsProcessorWorker(
                     )
 
                 if (recentTxn != null) {
-                    NotificationHelper.showMergeTransactionNotification(context, savedTxn, recentTxn)
+                    val isPrivacyMode = settingsRepository.getPrivacyModeEnabled().first()
+                    NotificationHelper.showMergeTransactionNotification(context, savedTxn, recentTxn, isPrivacyMode)
                 }
 
                 val senderRule = recurringTransactionRepository.getRuleBySmsSenderId(sender)

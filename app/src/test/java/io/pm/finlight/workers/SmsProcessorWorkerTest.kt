@@ -269,6 +269,7 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
         every { mockSettingsRepo.getHomeCurrency() } returns flowOf("INR")
         every { mockSettingsRepo.getAutoCaptureNotificationEnabled() } returns flowOf(false)
         every { mockSettingsRepo.getSmsIngestionEnabled() } returns flowOf(true)
+        every { mockSettingsRepo.getPrivacyModeEnabled() } returns flowOf(false)
 
         every { mockWorkScheduler.scheduleTransactionNotification(any()) } just runs
 
@@ -607,23 +608,28 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
             coVerify { mockRecurringRepo.updateLastRunDate(7, 100L) }
         }
 
+    private suspend fun runMergeScenario(isPrivacyMode: Boolean) {
+        val savedTxn = Transaction(id = 10, description = "Amazon", amount = 100.0, transactionType = TransactionType.EXPENSE, date = 100L, accountId = 1, categoryId = 1, notes = null)
+        val recentTxn = Transaction(id = 9, description = "Amazon", amount = 50.0, transactionType = TransactionType.EXPENSE, date = 50L, accountId = 1, categoryId = 1, notes = null)
+
+        every { mockSettingsRepo.getPrivacyModeEnabled() } returns flowOf(isPrivacyMode)
+        coEvery { mockTransactionRepo.getTransactionSync(any()) } returns savedTxn
+        coEvery { mockTransactionRepo.findRecentTransactionForMerge(any(), any(), any(), any(), any()) } returns recentTxn
+        every { NotificationHelper.showMergeTransactionNotification(any(), any(), any(), any()) } just runs
+
+        val txn = createPotentialTransaction(smsSender = "AMZ", amount = 100.0, merchantName = "Amazon", originalMessage = "Bill", sourceSmsHash = "hash300")
+        coEvery { SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any()) } returns ParseResult.Success(txn)
+
+        buildWorker("AMZ", "Bill").doWork()
+
+        verify(exactly = 1) { NotificationHelper.showMergeTransactionNotification(context, savedTxn, recentTxn, isPrivacyMode) }
+    }
+
     @Test
-    fun `auto-detects mergeable transaction and triggers notification`() =
-        runTest {
-            val savedTxn = Transaction(id = 10, description = "Amazon", amount = 100.0, transactionType = TransactionType.EXPENSE, date = 100L, accountId = 1, categoryId = 1, notes = null)
-            val recentTxn = Transaction(id = 9, description = "Amazon", amount = 50.0, transactionType = TransactionType.EXPENSE, date = 50L, accountId = 1, categoryId = 1, notes = null)
+    fun `merge prompt receives privacy mode true when enabled`() = runTest { runMergeScenario(isPrivacyMode = true) }
 
-            coEvery { mockTransactionRepo.getTransactionSync(any()) } returns savedTxn
-            coEvery { mockTransactionRepo.findRecentTransactionForMerge(any(), any(), any(), any(), any()) } returns recentTxn
-            every { NotificationHelper.showMergeTransactionNotification(any(), any(), any()) } just runs
-
-            val txn = createPotentialTransaction(smsSender = "AMZ", amount = 100.0, merchantName = "Amazon", originalMessage = "Bill", sourceSmsHash = "hash300")
-            coEvery { SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any()) } returns ParseResult.Success(txn)
-
-            buildWorker("AMZ", "Bill").doWork()
-
-            verify(exactly = 1) { NotificationHelper.showMergeTransactionNotification(context, savedTxn, recentTxn) }
-        }
+    @Test
+    fun `merge prompt receives privacy mode false when disabled`() = runTest { runMergeScenario(isPrivacyMode = false) }
 
     @Test
     fun `ner entities log outputs only entity type keys and no sensitive entity values`() =
@@ -1084,7 +1090,8 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
             val result = buildWorker("AM-HDFCBK", "Spent 50").doWork()
 
             assertEquals(ListenableWorker.Result.success(), result)
-            verify(exactly = 0) { NotificationHelper.showMergeTransactionNotification(any(), any(), any()) }
+            verify(exactly = 0) { NotificationHelper.showMergeTransactionNotification(any(), any(), any(), any()) }
+            verify(exactly = 0) { mockSettingsRepo.getPrivacyModeEnabled() }
             coVerify(exactly = 0) { mockRecurringRepo.getRuleBySmsSenderId(any()) }
         }
 
