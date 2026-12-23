@@ -24,11 +24,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
-import com.google.gson.Gson
 import io.pm.finlight.*
-import io.pm.finlight.ui.components.GlassPanel
 import io.pm.finlight.di.FinlightViewModelFactory
-import java.net.URLEncoder
+import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.utils.PotentialTransactionNavArg
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -263,8 +262,7 @@ private fun CreateRuleButton(
                     originalMessage = sms.body,
                     date = sms.date,
                 )
-            val json = Gson().toJson(potentialTxn)
-            val encodedJson = URLEncoder.encode(json, "UTF-8")
+            val encodedJson = PotentialTransactionNavArg.encode(potentialTxn)
             navController.navigate("rule_creation_screen?potentialTransactionJson=$encodedJson")
         },
         modifier = Modifier.fillMaxWidth(),

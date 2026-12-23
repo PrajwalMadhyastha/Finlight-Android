@@ -5,6 +5,7 @@
 // =================================================================================
 package io.pm.finlight.ui.screens
 
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -31,7 +32,6 @@ import io.pm.finlight.ui.components.GlassPanel
 import io.pm.finlight.ui.components.HelpActionIcon
 import io.pm.finlight.ui.viewmodel.SettingsViewModel
 import kotlinx.coroutines.launch
-import java.net.URLEncoder
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -167,7 +167,7 @@ fun CsvValidationScreen(
                             val gson = Gson()
                             // Serialize the Map, not the List.
                             val rowDataJson = gson.toJson(rowDataMap)
-                            val encodedJson = URLEncoder.encode(rowDataJson, "UTF-8")
+                            val encodedJson = Uri.encode(rowDataJson)
                             navController.navigate(
                                 "add_transaction?isCsvEdit=true&csvLineNumber=${row.lineNumber}&initialDataJson=$encodedJson",
                             )
