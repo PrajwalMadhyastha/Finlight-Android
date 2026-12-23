@@ -39,6 +39,7 @@ import io.pm.finlight.ui.navigation.matchDeepLinkArgs
 import io.pm.finlight.ui.navigation.percentAndPlusPotentialTransaction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -806,7 +807,7 @@ class NotificationHelperTest : BaseViewModelTest() {
         val rule = RecurringTransaction(id = 201, description = "Electricity Bill", amount = 1500.0, transactionType = TransactionType.EXPENSE, recurrenceInterval = "Monthly", startDate = 0L, accountId = 1, categoryId = 1)
 
         // Act
-        NotificationHelper.showVariableBillAnomalyNotification(context, rule, 2500.0, 1500.0)
+        NotificationHelper.showVariableBillAnomalyNotification(context, rule, 901, 2500.0, 1500.0)
 
         // Assert
         val notification = shadowNotificationManager.getNotification(201 + 5000)
@@ -814,9 +815,10 @@ class NotificationHelperTest : BaseViewModelTest() {
         assertEquals("Anomaly in Variable Bill", notification.extras.getString(Notification.EXTRA_TITLE))
         assertEquals("A variable bill was higher than usual. Open Finlight to review.", contentText(notification))
         assertEquals(NotificationCompat.PRIORITY_HIGH, notification.priority)
+        assertTransactionDetailContentIntent(notification, 901)
 
         // Act & Assert: below average
-        NotificationHelper.showVariableBillAnomalyNotification(context, rule, 500.0, 1500.0)
+        NotificationHelper.showVariableBillAnomalyNotification(context, rule, 901, 500.0, 1500.0)
         assertEquals(
             "A variable bill was lower than usual. Open Finlight to review.",
             contentText(shadowNotificationManager.getNotification(201 + 5000)),
@@ -829,7 +831,7 @@ class NotificationHelperTest : BaseViewModelTest() {
         val rule = RecurringTransaction(id = 202, description = "Internet", amount = 999.0, transactionType = TransactionType.EXPENSE, recurrenceInterval = "Monthly", startDate = 0L, accountId = 1, categoryId = 1)
 
         // Act
-        NotificationHelper.showAutoApprovedPaymentNotification(context, rule)
+        NotificationHelper.showAutoApprovedPaymentNotification(context, rule, 902)
 
         // Assert
         val notificationId = "auto_${rule.id}".hashCode()
@@ -838,6 +840,43 @@ class NotificationHelperTest : BaseViewModelTest() {
         assertEquals("Recurring Payment Saved", notification.extras.getString(Notification.EXTRA_TITLE))
         assertEquals("A recurring payment was auto-approved. Open Finlight to view it.", contentText(notification))
         assertEquals(NotificationCompat.PRIORITY_LOW, notification.priority)
+        assertTransactionDetailContentIntent(notification, 902)
+    }
+
+    @Test
+    fun `showAutoApprovedPaymentNotification_usesPerTransactionRequestCodes`() {
+        // Arrange
+        val firstRule = RecurringTransaction(id = 203, description = "Rent", amount = 20000.0, transactionType = TransactionType.EXPENSE, recurrenceInterval = "Monthly", startDate = 0L, accountId = 1, categoryId = 1)
+        val secondRule = firstRule.copy(id = 204, description = "Gym")
+
+        // Act
+        NotificationHelper.showAutoApprovedPaymentNotification(context, firstRule, 911)
+        NotificationHelper.showAutoApprovedPaymentNotification(context, secondRule, 912)
+
+        // Assert
+        val first = shadowNotificationManager.getNotification("auto_${firstRule.id}".hashCode())
+        val second = shadowNotificationManager.getNotification("auto_${secondRule.id}".hashCode())
+        val firstPending = assertTransactionDetailContentIntent(first, 911)
+        val secondPending = assertTransactionDetailContentIntent(second, 912)
+        assertNotEquals(firstPending.requestCode, secondPending.requestCode)
+        assertNotEquals(firstPending.savedIntent.data, secondPending.savedIntent.data)
+    }
+
+    /**
+     * Asserts the notification opens the transaction detail screen of [transactionId] with the id as request code,
+     * and returns the content PendingIntent's shadow for further checks.
+     */
+    private fun assertTransactionDetailContentIntent(
+        notification: Notification?,
+        transactionId: Int,
+    ): ShadowPendingIntent {
+        assertNotNull(notification)
+        val contentPending = notification!!.contentIntent
+        assertNotNull("Notification must have a contentIntent", contentPending)
+        val shadowPending = shadowOf(contentPending)
+        assertEquals("app://finlight.pm.io/transaction_detail/$transactionId", shadowPending.savedIntent.data.toString())
+        assertEquals(transactionId, shadowPending.requestCode)
+        return shadowPending
     }
 
     @Test
@@ -879,7 +918,7 @@ class NotificationHelperTest : BaseViewModelTest() {
     fun `showVariableBillAnomalyNotification_whenPermissionDenied_doesNotPost`() {
         shadowOf(context).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
         val rule = RecurringTransaction(id = 205, description = "Test", amount = 100.0, transactionType = TransactionType.EXPENSE, recurrenceInterval = "Monthly", startDate = 0L, accountId = 1, categoryId = 1)
-        NotificationHelper.showVariableBillAnomalyNotification(context, rule, 150.0, 100.0)
+        NotificationHelper.showVariableBillAnomalyNotification(context, rule, 907, 150.0, 100.0)
         val notification = shadowNotificationManager.getNotification(205 + 5000)
         assertTrue(notification == null)
     }
@@ -888,7 +927,7 @@ class NotificationHelperTest : BaseViewModelTest() {
     fun `showAutoApprovedPaymentNotification_whenPermissionDenied_doesNotPost`() {
         shadowOf(context).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
         val rule = RecurringTransaction(id = 206, description = "Test", amount = 100.0, transactionType = TransactionType.EXPENSE, recurrenceInterval = "Monthly", startDate = 0L, accountId = 1, categoryId = 1)
-        NotificationHelper.showAutoApprovedPaymentNotification(context, rule)
+        NotificationHelper.showAutoApprovedPaymentNotification(context, rule, 908)
         val notificationId = "auto_${rule.id}".hashCode()
         val notification = shadowNotificationManager.getNotification(notificationId)
         assertTrue(notification == null)
@@ -1341,10 +1380,10 @@ class NotificationHelperTest : BaseViewModelTest() {
                 NotificationHelper.showRecurringTransactionDueNotification(context, secretRule, 704)
             },
             "showVariableBillAnomalyNotification" to {
-                NotificationHelper.showVariableBillAnomalyNotification(context, secretRule, SECRET_AMOUNT, SECRET_AMOUNT)
+                NotificationHelper.showVariableBillAnomalyNotification(context, secretRule, 705, SECRET_AMOUNT, SECRET_AMOUNT)
             },
             "showAutoApprovedPaymentNotification" to {
-                NotificationHelper.showAutoApprovedPaymentNotification(context, secretRule)
+                NotificationHelper.showAutoApprovedPaymentNotification(context, secretRule, 706)
             },
             "showMergeTransactionNotification" to {
                 NotificationHelper.showMergeTransactionNotification(context, secretTransaction, secretTransaction.copy(id = 700), isPrivacyMode = false)

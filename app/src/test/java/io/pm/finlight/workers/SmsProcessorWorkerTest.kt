@@ -300,7 +300,7 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
         mockkObject(NotificationHelper)
         every { NotificationHelper.showSuspiciousAmountNotification(any(), any()) } just runs
         every { NotificationHelper.showTravelModeSmsNotification(any(), any(), any()) } just runs
-        every { NotificationHelper.showVariableBillAnomalyNotification(any(), any(), any(), any()) } just runs
+        every { NotificationHelper.showVariableBillAnomalyNotification(any(), any(), any(), any(), any()) } just runs
 
         Shadows.shadowOf(context as Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
 
@@ -561,7 +561,7 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
 
             coVerify { mockTransactionRepo.updateRecurringRuleId(10, 5) }
             coVerify { mockRecurringRepo.updateLastRunDate(5, 100L) }
-            verify(exactly = 0) { NotificationHelper.showVariableBillAnomalyNotification(any(), any(), any(), any()) }
+            verify(exactly = 0) { NotificationHelper.showVariableBillAnomalyNotification(any(), any(), any(), any(), any()) }
         }
 
     private fun stubVariableBillAnomalyScenario(sourceSmsHash: String): RecurringTransaction {
@@ -585,7 +585,7 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
 
             coVerify { mockTransactionRepo.updateRecurringRuleId(10, 5) }
             coVerify { mockRecurringRepo.updateLastRunDate(5, 100L) }
-            verify(exactly = 1) { NotificationHelper.showVariableBillAnomalyNotification(context, rule, 1500.0, 1000.0) }
+            verify(exactly = 1) { NotificationHelper.showVariableBillAnomalyNotification(context, rule, 10, 1500.0, 1000.0) }
         }
 
     @Test
@@ -1165,7 +1165,7 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
         }
         verify(exactly = 0) { MlModelFactory.getClassifier(any()) }
         coVerify(exactly = 0) { mockTransactionRepo.insertTransactionWithTags(any(), any()) }
-        verify(exactly = 0) { NotificationHelper.showVariableBillAnomalyNotification(any(), any(), any(), any()) }
+        verify(exactly = 0) { NotificationHelper.showVariableBillAnomalyNotification(any(), any(), any(), any(), any()) }
         verify(exactly = 0) { NotificationHelper.showSuspiciousAmountNotification(any(), any()) }
     }
 

@@ -221,21 +221,7 @@ object NotificationHelper {
             return
         }
 
-        val intent =
-            Intent(
-                Intent.ACTION_VIEW,
-                "$DEEP_LINK_URI_EDIT/${details.transaction.id}".toUri(),
-            ).apply {
-                `package` = context.packageName
-            }
-        val pendingIntent: PendingIntent? =
-            TaskStackBuilder.create(context).run {
-                addNextIntentWithParentStack(intent)
-                getPendingIntent(
-                    details.transaction.id,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-            }
+        val pendingIntent = transactionDetailPendingIntent(context, details.transaction.id)
 
         val title = "Finlight · ${details.accountName}"
         val contentText =
@@ -485,6 +471,7 @@ object NotificationHelper {
     fun showVariableBillAnomalyNotification(
         context: Context,
         rule: RecurringTransaction,
+        transactionId: Int,
         actualAmount: Double,
         averageAmount: Double,
     ) {
@@ -500,6 +487,7 @@ object NotificationHelper {
                 .setContentTitle("Anomaly in Variable Bill")
                 .setContentText("A variable bill was $direction than usual. Open Finlight to review.")
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(transactionDetailPendingIntent(context, transactionId))
                 .setAutoCancel(true)
                 .withLockScreenRedaction(context, MainApplication.TRANSACTION_CHANNEL_ID)
         NotificationManagerCompat.from(context).notify(rule.id + 5000, builder.build())
@@ -512,6 +500,7 @@ object NotificationHelper {
     fun showAutoApprovedPaymentNotification(
         context: Context,
         rule: RecurringTransaction,
+        transactionId: Int,
     ) {
         val canShowNotification = canPostNotifications(context)
 
@@ -523,11 +512,33 @@ object NotificationHelper {
                 .setContentTitle("Recurring Payment Saved")
                 .setContentText("A recurring payment was auto-approved. Open Finlight to view it.")
                 .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setContentIntent(transactionDetailPendingIntent(context, transactionId))
                 .setAutoCancel(true)
                 .withLockScreenRedaction(context, MainApplication.TRANSACTION_CHANNEL_ID)
 
         with(NotificationManagerCompat.from(context)) {
             notify("auto_${rule.id}".hashCode(), builder.build())
+        }
+    }
+
+    /**
+     * Opens the transaction detail screen of [transactionId] on top of its parent back stack.
+     * The transaction id is the request code, so each transaction gets its own PendingIntent.
+     */
+    private fun transactionDetailPendingIntent(
+        context: Context,
+        transactionId: Int,
+    ): PendingIntent? {
+        val intent =
+            Intent(Intent.ACTION_VIEW, "$DEEP_LINK_URI_EDIT/$transactionId".toUri()).apply {
+                `package` = context.packageName
+            }
+        return TaskStackBuilder.create(context).run {
+            addNextIntentWithParentStack(intent)
+            getPendingIntent(
+                transactionId,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
         }
     }
 
@@ -797,21 +808,7 @@ object NotificationHelper {
             return
         }
 
-        val detailUri = "$DEEP_LINK_URI_EDIT/${transaction.id}".toUri()
-
-        val intent =
-            Intent(Intent.ACTION_VIEW, detailUri).apply {
-                `package` = context.packageName
-            }
-
-        val pendingIntent: PendingIntent? =
-            TaskStackBuilder.create(context).run {
-                addNextIntentWithParentStack(intent)
-                getPendingIntent(
-                    transaction.id,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-            }
+        val pendingIntent = transactionDetailPendingIntent(context, transaction.id)
 
         val typeText = transaction.transactionType.name.lowercase().replaceFirstChar { it.uppercase() }
         val bigText = "$typeText detected. Tap to review and categorize."
@@ -853,22 +850,7 @@ object NotificationHelper {
 
         if (!canShowNotification) return
 
-        val detailIntent =
-            Intent(
-                Intent.ACTION_VIEW,
-                "$DEEP_LINK_URI_EDIT/${transaction.id}".toUri(),
-            ).apply {
-                `package` = context.packageName
-            }
-
-        val pendingIntent: PendingIntent? =
-            TaskStackBuilder.create(context).run {
-                addNextIntentWithParentStack(detailIntent)
-                getPendingIntent(
-                    transaction.id,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-            }
+        val pendingIntent = transactionDetailPendingIntent(context, transaction.id)
 
         val bigText =
             "⚠️ A captured transaction amount looks unusual.\n\nPlease tap to verify — the transaction has been saved but marked for review."
