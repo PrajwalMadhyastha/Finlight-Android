@@ -30,7 +30,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
-import com.google.gson.Gson
 import io.pm.finlight.PotentialTransaction
 import io.pm.finlight.Transaction
 import io.pm.finlight.di.FinlightViewModelFactory
@@ -40,7 +39,6 @@ import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.ui.viewmodel.LinkRecurringTransactionViewModel
 import io.pm.finlight.utils.FormatUtils
-import java.net.URLDecoder
 import java.util.*
 
 // Helper function to determine if a color is 'dark' based on luminance.
@@ -50,13 +48,8 @@ private fun Color.isDark() = (red * 0.299 + green * 0.587 + blue * 0.114) < 0.5
 @Composable
 fun LinkRecurringTransactionScreen(
     navController: NavController,
-    potentialTransactionJson: String,
+    potentialTxn: PotentialTransaction,
 ) {
-    val potentialTxn =
-        remember(potentialTransactionJson) {
-            Gson().fromJson(URLDecoder.decode(potentialTransactionJson, "UTF-8"), PotentialTransaction::class.java)
-        }
-
     val application = LocalContext.current.applicationContext as Application
     val factory = FinlightViewModelFactory.createLinkRecurringTransactionFactory(application, potentialTxn)
     val viewModel: LinkRecurringTransactionViewModel = viewModel(factory = factory)

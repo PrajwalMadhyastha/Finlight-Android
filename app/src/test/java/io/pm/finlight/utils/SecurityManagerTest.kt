@@ -3,6 +3,7 @@ package io.pm.finlight.security
 import android.app.Application
 import android.content.Context
 import android.os.Build
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.pm.finlight.BaseViewModelTest
@@ -14,6 +15,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -22,8 +24,15 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.IOException
+import java.security.InvalidAlgorithmParameterException
 import java.security.KeyStore
+import java.security.KeyStoreException
+import java.security.ProviderException
 import java.security.Security
+import java.security.UnrecoverableKeyException
+import javax.crypto.AEADBadTagException
+import javax.crypto.IllegalBlockSizeException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
@@ -33,6 +42,10 @@ class SecurityManagerTest : BaseViewModelTest() {
     private lateinit var context: Application
     private lateinit var securityManager: SecurityManager
     private lateinit var testKeyStore: KeyStore
+    private val recordedDelays = mutableListOf<Long>()
+    private val miss: () -> SecretKey? = { null }
+
+    private fun failWith(e: Exception): () -> SecretKey? = { throw e }
 
     companion object {
         @JvmStatic
@@ -46,6 +59,7 @@ class SecurityManagerTest : BaseViewModelTest() {
     override fun setup() {
         super.setup()
         context = ApplicationProvider.getApplicationContext()
+        recordedDelays.clear()
 
         // Clean up files and prefs before each test
         File(context.filesDir, "finlight_secure.dat").delete()
@@ -64,6 +78,8 @@ class SecurityManagerTest : BaseViewModelTest() {
         onGenerateSecretKey: (() -> SecretKey)? = null,
         onGenerateRandomPassphrase: (() -> ByteArray)? = null,
         customStorageFile: File? = null,
+        keyStoreLoadFailures: MutableList<Exception> = mutableListOf(),
+        lookupScript: MutableList<() -> SecretKey?> = mutableListOf(),
     ): SecurityManager {
         return object : SecurityManager(customContext) {
             override val keyStoreProvider: String = "BC"
@@ -72,10 +88,18 @@ class SecurityManagerTest : BaseViewModelTest() {
                 KeyStore.PasswordProtection("test_password".toCharArray())
 
             override fun getKeyStore(): KeyStore {
+                if (keyStoreLoadFailures.isNotEmpty()) throw keyStoreLoadFailures.removeAt(0)
                 return testKeyStore
             }
 
             override fun getStorageFile(): File = customStorageFile ?: super.getStorageFile()
+
+            override fun loadExistingSecretKey(): SecretKey? =
+                if (lookupScript.isEmpty()) super.loadExistingSecretKey() else lookupScript.removeAt(0).invoke()
+
+            override fun sleepBeforeRetry(millis: Long) {
+                recordedDelays += millis
+            }
 
             override fun generateRandomPassphrase(): ByteArray =
                 onGenerateRandomPassphrase?.invoke() ?: super.generateRandomPassphrase()
@@ -471,5 +495,139 @@ class SecurityManagerTest : BaseViewModelTest() {
             "Generated passphrase buffer must be zeroized if encryption or persistence fails",
             failingBuffer.all { it == 0.toByte() },
         )
+    }
+
+    private fun seedPassphraseAndDatabase(): ByteArray {
+        val original = createTestSecurityManager().getPassphrase()
+        val dbFile = context.getDatabasePath("finance_database")
+        dbFile.parentFile?.mkdirs()
+        dbFile.writeText("existing_encrypted_database")
+        return original
+    }
+
+    private fun assertSecureStorageIntact(expectedDelays: List<Long>) {
+        assertTrue("Database must be kept", context.getDatabasePath("finance_database").exists())
+        assertTrue("Secure passphrase file must be kept", File(context.filesDir, "finlight_secure.dat").exists())
+        assertTrue("Keystore key entry must be kept", testKeyStore.containsAlias(SecurityManager.KEY_ALIAS))
+        assertEquals(expectedDelays, recordedDelays)
+    }
+
+    private fun assertSelfHealed(
+        original: ByteArray,
+        result: ByteArray,
+        expectedDelays: List<Long>,
+    ) {
+        assertFalse("A new passphrase must be generated", original.contentEquals(result))
+        assertFalse("Unopenable database must be deleted", context.getDatabasePath("finance_database").exists())
+        assertTrue("Secure passphrase file must be re-created", File(context.filesDir, "finlight_secure.dat").exists())
+        assertEquals(expectedDelays, recordedDelays)
+    }
+
+    private inline fun <reified T : Exception> assertGetPassphraseThrows(manager: SecurityManager): T =
+        assertThrows(T::class.java) { manager.getPassphrase() }
+
+    @Test
+    fun `transient keystore failure followed by success returns the original passphrase and keeps all data`() {
+        val original = seedPassphraseAndDatabase()
+        val manager = createTestSecurityManager(keyStoreLoadFailures = mutableListOf(ProviderException("busy")))
+
+        val result = manager.getPassphrase()
+
+        assertArrayEquals(original, result)
+        assertSecureStorageIntact(listOf(100L))
+    }
+
+    @Test
+    fun `persistent transient keystore failure rethrows the final exception and leaves file, key and database untouched`() {
+        val original = seedPassphraseAndDatabase()
+        val k1 = KeyStoreException("k1")
+        val k2 = KeyStoreException("k2")
+        val k3 = KeyStoreException("k3")
+        val manager = createTestSecurityManager(lookupScript = mutableListOf(failWith(k1), failWith(k2), failWith(k3)))
+
+        val thrown = assertGetPassphraseThrows<KeyStoreException>(manager)
+
+        assertSame(k3, thrown)
+        assertSecureStorageIntact(listOf(100L, 200L))
+        assertArrayEquals(original, manager.getPassphrase())
+    }
+
+    @Test
+    fun `mixed transient exceptions ending in a missing alias rethrows and keeps all data`() {
+        seedPassphraseAndDatabase()
+        val p1 = ProviderException("p1")
+        val p2 = ProviderException("p2")
+        val manager = createTestSecurityManager(lookupScript = mutableListOf(failWith(p1), failWith(p2), miss))
+
+        val thrown = assertGetPassphraseThrows<ProviderException>(manager)
+
+        assertSame(p2, thrown)
+        assertSecureStorageIntact(listOf(100L, 200L))
+    }
+
+    @Test
+    fun `missing alias around a transient exception rethrows and keeps all data`() {
+        seedPassphraseAndDatabase()
+        val p = ProviderException("p")
+        val manager = createTestSecurityManager(lookupScript = mutableListOf(miss, failWith(p), miss))
+
+        val thrown = assertGetPassphraseThrows<ProviderException>(manager)
+
+        assertSame(p, thrown)
+        assertSecureStorageIntact(listOf(100L, 200L))
+    }
+
+    @Test
+    fun `transient missing alias followed by the real key returns the original passphrase and does not replace the key`() {
+        val original = seedPassphraseAndDatabase()
+        val storedKey = testKeyStore.getKey(SecurityManager.KEY_ALIAS, "test_password".toCharArray()).encoded
+        val manager = createTestSecurityManager(lookupScript = mutableListOf(miss))
+
+        val result = manager.getPassphrase()
+
+        assertArrayEquals(original, result)
+        assertSecureStorageIntact(listOf(100L))
+        assertArrayEquals(storedKey, testKeyStore.getKey(SecurityManager.KEY_ALIAS, "test_password".toCharArray()).encoded)
+    }
+
+    @Test
+    fun `isPermanentKeyFailure classifies only proof-of-unusable-key exceptions`() {
+        listOf(
+            AEADBadTagException(),
+            KeyPermanentlyInvalidatedException(),
+            InvalidAlgorithmParameterException(),
+        ).forEach { assertTrue("${it.javaClass.simpleName} is permanent", SecurityManager.isPermanentKeyFailure(it)) }
+        listOf(
+            ProviderException(),
+            KeyStoreException(),
+            UnrecoverableKeyException(),
+            IllegalBlockSizeException(),
+            IOException(),
+        ).forEach { assertFalse("${it.javaClass.simpleName} is not permanent", SecurityManager.isPermanentKeyFailure(it)) }
+    }
+
+    @Test
+    fun `permanently invalidated key still self-heals`() {
+        val original = seedPassphraseAndDatabase()
+        val manager =
+            createTestSecurityManager(lookupScript = mutableListOf(failWith(KeyPermanentlyInvalidatedException())))
+
+        assertSelfHealed(original, manager.getPassphrase(), emptyList())
+    }
+
+    @Test
+    fun `missing key entry still self-heals`() {
+        val original = seedPassphraseAndDatabase()
+        testKeyStore.deleteEntry(SecurityManager.KEY_ALIAS)
+
+        assertSelfHealed(original, createTestSecurityManager().getPassphrase(), listOf(100L, 200L))
+    }
+
+    @Test
+    fun `mismatched key with an existing alias self-heals without retry`() {
+        val original = seedPassphraseAndDatabase()
+        writeForeignEncryptedData()
+
+        assertSelfHealed(original, createTestSecurityManager().getPassphrase(), emptyList())
     }
 }

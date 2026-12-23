@@ -13,6 +13,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.spyk
 import io.mockk.unmockkAll
@@ -338,5 +339,29 @@ class MergeActionReceiverTest : BaseViewModelTest() {
             coEvery { smsRepository.getSmsDetailsById(555) } throws SQLiteException("sms read failed")
 
             assertActionFailureHandled("ACTION_MERGE", parentTxnId = 1357, childTxnId = 2468, "1357", "2468")
+        }
+
+    private fun assertProviderFailureHandled(stubFailure: () -> Unit) {
+        SecureLog.isDebugProvider = { false }
+        mockkObject(ServiceLocator)
+        stubFailure()
+
+        assertActionFailureHandled("ACTION_MERGE", parentTxnId = 1357, childTxnId = 2468, "1357", "2468")
+    }
+
+    @Test
+    fun `ACTION_MERGE catches exception from provideTransactionRepository, logs via SecureLog, and finishes pendingResult`() =
+        runTest {
+            assertProviderFailureHandled {
+                every { ServiceLocator.provideTransactionRepository(any()) } throws IllegalStateException("keystore unavailable")
+            }
+        }
+
+    @Test
+    fun `ACTION_MERGE catches exception from provideMergeTransactionsUseCase, logs via SecureLog, and finishes pendingResult`() =
+        runTest {
+            assertProviderFailureHandled {
+                every { ServiceLocator.provideMergeTransactionsUseCase(any(), any()) } throws IllegalStateException("keystore unavailable")
+            }
         }
 }

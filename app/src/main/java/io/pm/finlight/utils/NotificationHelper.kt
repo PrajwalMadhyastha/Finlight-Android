@@ -29,10 +29,8 @@ import androidx.core.app.TaskStackBuilder
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.createBitmap
 import androidx.core.net.toUri
-import com.google.gson.Gson
 import io.pm.finlight.*
 import io.pm.finlight.data.model.TimePeriod
-import java.net.URLEncoder
 import java.text.NumberFormat
 import java.util.Calendar
 import java.util.Date
@@ -147,7 +145,7 @@ object NotificationHelper {
         val contentText = "Was this transaction in $foreignCurrencyCode or $homeCurrencySymbol?"
 
         val foreignTxn = potentialTxn.copy(isForeignCurrency = true)
-        val foreignJson = URLEncoder.encode(Gson().toJson(foreignTxn), "UTF-8")
+        val foreignJson = PotentialTransactionNavArg.encode(foreignTxn)
         val foreignIntent =
             Intent(
                 Intent.ACTION_VIEW,
@@ -165,7 +163,7 @@ object NotificationHelper {
             }
 
         val homeTxn = potentialTxn.copy(isForeignCurrency = false)
-        val homeJson = URLEncoder.encode(Gson().toJson(homeTxn), "UTF-8")
+        val homeJson = PotentialTransactionNavArg.encode(homeTxn)
         val homeIntent =
             Intent(
                 Intent.ACTION_VIEW,

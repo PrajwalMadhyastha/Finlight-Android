@@ -8,6 +8,7 @@
 package io.pm.finlight.utils
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Application
 import android.app.Notification
 import android.app.NotificationChannel
@@ -30,6 +31,12 @@ import io.pm.finlight.RecurringPattern
 import io.pm.finlight.TransactionDetails
 import io.pm.finlight.TravelModeSettings
 import io.pm.finlight.TripType
+import io.pm.finlight.ui.navigation.APPROVE_ARG
+import io.pm.finlight.ui.navigation.APPROVE_DEEP_LINK
+import io.pm.finlight.ui.navigation.APPROVE_ROUTE
+import io.pm.finlight.ui.navigation.buildFinlightTestNavGraph
+import io.pm.finlight.ui.navigation.matchDeepLinkArgs
+import io.pm.finlight.ui.navigation.percentAndPlusPotentialTransaction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -42,11 +49,11 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowNotificationManager
 import org.robolectric.shadows.ShadowPendingIntent
-import java.net.URLDecoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@SuppressLint("RestrictedApi")
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [Build.VERSION_CODES.UPSIDE_DOWN_CAKE], application = TestApplication::class)
 class NotificationHelperTest : BaseViewModelTest() {
@@ -249,10 +256,10 @@ class NotificationHelperTest : BaseViewModelTest() {
 
     @Test
     fun `showTravelModeSmsNotification_buildsCorrectlyWithTwoActions`() {
-        // Arrange
-        val potentialTxn =
-            PotentialTransaction(789L, "TravelSender", 50.0, "expense", "Uber", "Uber ride", date = System.currentTimeMillis())
+        // Arrange: % and + in the SMS body and merchant must survive Navigation's single decode.
+        val potentialTxn = percentAndPlusPotentialTransaction()
         val travelSettings = TravelModeSettings(true, "US Trip", TripType.INTERNATIONAL, 0L, Long.MAX_VALUE, "USD", 83.5f)
+        val approveDest = buildFinlightTestNavGraph(context).second.findNode(APPROVE_ROUTE)!!
 
         // Act
         NotificationHelper.showTravelModeSmsNotification(context, potentialTxn, travelSettings)
@@ -263,27 +270,18 @@ class NotificationHelperTest : BaseViewModelTest() {
         assertEquals("Transaction while traveling?", notification.extras.getString(Notification.EXTRA_TITLE))
         assertEquals(2, notification.actions.size)
 
-        // Action 1: Foreign Currency
-        val foreignAction = notification.actions.find { it.title == "It was in USD" }
-        assertNotNull(foreignAction)
-        val foreignPI = foreignAction!!.actionIntent
-        val foreignIntent = shadowOf(foreignPI).savedIntent
-        val foreignUri = foreignIntent.data.toString()
-        assertTrue(foreignUri.startsWith("app://finlight.pm.io/approve_transaction_screen?potentialTxnJson="))
-        val foreignJson = URLDecoder.decode(foreignUri.substringAfter("potentialTxnJson="), "UTF-8")
-        val foreignTxn = Gson().fromJson(foreignJson, PotentialTransaction::class.java)
-        assertEquals(true, foreignTxn.isForeignCurrency)
-
-        // Action 2: Home Currency
-        val homeAction = notification.actions.find { it.title == "It was in ₹" }
-        assertNotNull(homeAction)
-        val homePI = homeAction!!.actionIntent
-        val homeIntent = shadowOf(homePI).savedIntent
-        val homeUri = homeIntent.data.toString()
-        assertTrue(homeUri.startsWith("app://finlight.pm.io/approve_transaction_screen?potentialTxnJson="))
-        val homeJson = URLDecoder.decode(homeUri.substringAfter("potentialTxnJson="), "UTF-8")
-        val homeTxn = Gson().fromJson(homeJson, PotentialTransaction::class.java)
-        assertEquals(false, homeTxn.isForeignCurrency)
+        listOf(
+            "It was in USD" to potentialTxn.copy(isForeignCurrency = true),
+            "It was in ₹" to potentialTxn.copy(isForeignCurrency = false),
+        ).forEach { (title, expectedTxn) ->
+            val action = notification.actions.find { it.title == title }
+            assertNotNull(action)
+            val uri = shadowOf(action!!.actionIntent).savedIntent.data.toString()
+            assertTrue(uri.startsWith(APPROVE_DEEP_LINK))
+            val navArg = approveDest.matchDeepLinkArgs(uri)!!.getString(APPROVE_ARG)
+            assertEquals(Gson().toJson(expectedTxn), navArg)
+            assertEquals(expectedTxn, PotentialTransactionNavArg.decode(navArg))
+        }
     }
 
     @Test

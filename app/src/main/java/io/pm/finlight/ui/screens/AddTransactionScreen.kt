@@ -65,7 +65,6 @@ import io.pm.finlight.ui.viewmodel.GoalViewModel
 import io.pm.finlight.utils.CategoryIconHelper
 import io.pm.finlight.utils.FormatUtils
 import kotlinx.coroutines.delay
-import java.net.URLDecoder
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
@@ -75,7 +74,7 @@ private fun Color.isDark() = (red * 0.299 + green * 0.587 + blue * 0.114) < 0.5
 private fun parseCsvInitialData(json: String): Map<String, String>? =
     runCatching {
         val typeToken = object : TypeToken<Map<String, String>>() {}.type
-        Gson().fromJson<Map<String, String>>(URLDecoder.decode(json, "UTF-8"), typeToken)
+        Gson().fromJson<Map<String, String>>(json, typeToken)
     }.getOrNull()
 
 @OptIn(ExperimentalMaterial3Api::class)
