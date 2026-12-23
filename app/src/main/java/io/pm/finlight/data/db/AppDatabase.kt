@@ -24,6 +24,7 @@ import io.pm.finlight.data.db.entity.GoalTransactionLink
 import io.pm.finlight.data.db.entity.MergeRecord
 import io.pm.finlight.data.db.entity.Trip
 import io.pm.finlight.security.SecurityManager
+import io.pm.finlight.security.SqlCipherLibraryLoader
 import io.pm.finlight.utils.CategoryIconHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -1191,6 +1192,8 @@ abstract class AppDatabase : RoomDatabase() {
                 // Re-read inside the lock: callers that queued on the monitor while the first
                 // caller was building must reuse its instance instead of building their own.
                 INSTANCE ?: run {
+                    // Load libsqlcipher.so here too: a restricted-mode backup process never runs MainApplication.onCreate.
+                    SqlCipherLibraryLoader.ensureLoaded()
                     val securityManager = SecurityManager(context)
                     val passphrase = securityManager.getPassphrase()
                     val factory = SupportOpenHelperFactory(passphrase)
