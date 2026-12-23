@@ -24,12 +24,14 @@ class MergeActionReceiver : BroadcastReceiver() {
         val notificationId = childTxnId + 10000
 
         val dispatcherProvider = ServiceLocator.provideDispatcherProvider(context)
-        val transactionRepository = ServiceLocator.provideTransactionRepository(context)
-        val mergeTransactionsUseCase = ServiceLocator.provideMergeTransactionsUseCase(context)
 
         val pendingResult = goAsync()
         CoroutineScope(dispatcherProvider.io).launch {
             try {
+                // Resolved here (off the main thread, inside the guard): on a cold process these
+                // open the database, which reads the passphrase file and the Android Keystore.
+                val transactionRepository = ServiceLocator.provideTransactionRepository(context)
+                val mergeTransactionsUseCase = ServiceLocator.provideMergeTransactionsUseCase(context)
                 if (action == "ACTION_MERGE" && parentTxnId != -1 && childTxnId != -1) {
                     val childTxn = transactionRepository.getTransactionSync(childTxnId)
                     var childSmsBody: String? = null
