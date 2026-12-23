@@ -42,9 +42,21 @@ fun SplashScreen(
 
     LaunchedEffect(key1 = true) {
         val isFirstLaunch = !settingsViewModel.isFirstLaunchComplete.first()
+        if (isFirstLaunch) {
+            statusText = "Checking for restored data..."
+            val outcome = withContext(ioDispatcher) { DataExportService.importSnapshotOnFirstLaunch(context) }
+            if (outcome == DataExportService.FirstLaunchSnapshotOutcome.RESTORED) {
+                statusText = "Data restored successfully!"
+                delay(1500)
+            }
+            // DataExportService has already persisted completion for these outcomes; this write is an idempotent duplicate.
+            if (outcome.completesFirstLaunch) settingsViewModel.setFirstLaunchComplete()
+        }
+
+        // Completed-launch re-import (unchanged): a snapshot exists but the database has no transactions.
         val snapshotFile = DataExportService.getSnapshotFile(context)
         val shouldCheckRestore =
-            isFirstLaunch ||
+            !isFirstLaunch &&
                 withContext(ioDispatcher) {
                     snapshotFile.exists() &&
                         AppDatabase.getInstance(context).transactionQueryDao().getAllTransactionsSimple().first().isEmpty()

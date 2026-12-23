@@ -199,6 +199,7 @@ class DatabaseHealthCheckerTest {
             context.internalSettingsDataStore.edit { prefs ->
                 // Inject string where boolean is expected
                 prefs[stringPreferencesKey("is_first_launch_complete")] = "not_a_boolean"
+                prefs[stringPreferencesKey("snapshot_import_attempted")] = "not_a_boolean"
             }
 
             val checkBefore = DatabaseHealthChecker.checkHealth(dbRule.db, context)
@@ -208,6 +209,7 @@ class DatabaseHealthCheckerTest {
             assertTrue(checkBefore.issuesDescription.any { it.contains("sms_ingestion_enabled") })
             assertTrue(checkBefore.issuesDescription.any { it.contains("overall_budget_2026_10") })
             assertTrue(checkBefore.issuesDescription.any { it.contains("is_first_launch_complete") })
+            assertTrue(checkBefore.issuesDescription.any { it.contains("snapshot_import_attempted") })
 
             val repairResult = DatabaseHealthChecker.repair(dbRule.db, context)
             assertTrue(repairResult.success)

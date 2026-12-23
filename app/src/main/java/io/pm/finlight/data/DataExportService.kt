@@ -9,6 +9,7 @@ package io.pm.finlight.data
 
 import android.content.Context
 import android.net.Uri
+import androidx.annotation.VisibleForTesting
 import io.pm.finlight.TransactionDetails
 import io.pm.finlight.TransactionImage
 import io.pm.finlight.data.db.AppDatabase
@@ -29,6 +30,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import android.util.Base64
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -62,6 +64,46 @@ object DataExportService {
             coerceInputValues = true
         }
 
+    /** Prefix of restored snapshots that could not be imported and were preserved instead of deleted. */
+    const val UNIMPORTED_SNAPSHOT_PREFIX = "backup_snapshot_unimported_"
+
+    /** Result of [importSnapshotOnFirstLaunch]; [completesFirstLaunch] tells SplashScreen whether first launch is over. */
+    enum class FirstLaunchSnapshotOutcome(val completesFirstLaunch: Boolean) {
+        /** Nothing awaits import: no snapshot, first launch already complete, or an undecodable snapshot was deleted. */
+        NO_SNAPSHOT(true),
+
+        /** Import succeeded; the snapshot was deleted. */
+        RESTORED(true),
+
+        /** The snapshot is kept and protected; a first-launch check in a later process decides. */
+        RETRY_LATER(false),
+
+        /** The restored payload could not be imported safely and was preserved as backup_snapshot_unimported_<ms>.gz. */
+        SET_ASIDE(true),
+
+        /** The set-aside rename failed; the snapshot is kept and protected and the next first-launch check tries again. */
+        SET_ASIDE_FAILED(false),
+    }
+
+    /**
+     * True once a first-launch import attempt has finished with a failure in this process; the one automatic retry must
+     * happen in a later process. Read and written only while holding [snapshotMutex].
+     */
+    private var importFailedInThisProcess = false
+
+    /** Test seam for the set-aside rename only (commitTempSnapshot keeps calling File.renameTo directly). */
+    private val defaultSnapshotRenamer: (from: File, to: File) -> Boolean = { from, to -> from.renameTo(to) }
+
+    @VisibleForTesting
+    internal var snapshotRenamer: (from: File, to: File) -> Boolean = defaultSnapshotRenamer
+
+    /** Restores [importFailedInThisProcess] and the default [snapshotRenamer]; simulates a new process in tests. */
+    @VisibleForTesting
+    internal fun resetProcessStateForTest() {
+        importFailedInThisProcess = false
+        snapshotRenamer = defaultSnapshotRenamer
+    }
+
     fun getSnapshotFile(context: Context): File = File(context.filesDir, SNAPSHOT_FILE_NAME)
 
     suspend fun createBackupSnapshot(context: Context): Boolean {
@@ -71,6 +113,10 @@ object DataExportService {
                 val snapshotFile = getSnapshotFile(context)
                 val tempFile = File(context.filesDir, "$SNAPSHOT_FILE_NAME.tmp")
                 try {
+                    if (isRestorePending(context)) {
+                        SecureLog.i("DataExportService", "Restored snapshot is awaiting import; skipping snapshot refresh.")
+                        return@withContext false
+                    }
                     writeBackupDataToTemp(context, tempFile)
                     commitTempSnapshot(tempFile, snapshotFile)
                 } catch (e: CancellationException) {
@@ -117,34 +163,182 @@ object DataExportService {
         return snapshotMutex.withLock {
             val dispatcherProvider = ServiceLocator.provideDispatcherProvider(context)
             withContext(dispatcherProvider.io) {
-                val snapshotFile = getSnapshotFile(context)
-                if (!snapshotFile.exists()) {
-                    SecureLog.d("DataExportService", "No backup snapshot found. Proceeding with normal startup.")
-                    return@withContext false // No snapshot to restore
-                }
-
-                SecureLog.d("DataExportService", "Backup snapshot found. Starting restore process.")
-                try {
-                    val backupData = readBackupFromSnapshot(snapshotFile)
-                    val success = restoreBackupData(context, backupData)
-                    handleSnapshotPostRestore(snapshotFile, success)
-                    success
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: SerializationException) {
-                    SecureLog.e(
-                        "DataExportService",
-                        "Failed to restore from backup snapshot (${e::class.simpleName})",
-                    )
-                    safeDelete(snapshotFile)
-                    false
-                } catch (e: Exception) {
-                    SecureLog.e("DataExportService", "Failed to restore from backup snapshot", e)
-                    safeDelete(snapshotFile)
-                    false
-                }
+                restoreSnapshotLocked(context)
             }
         }
+    }
+
+    /** Imports backup_snapshot.gz and, on success, durably ends the pending restore. Caller must hold [snapshotMutex]. */
+    private suspend fun restoreSnapshotLocked(context: Context): Boolean {
+        val snapshotFile = getSnapshotFile(context)
+        if (!snapshotFile.exists()) {
+            SecureLog.d("DataExportService", "No backup snapshot found. Proceeding with normal startup.")
+            return false // No snapshot to restore
+        }
+
+        SecureLog.d("DataExportService", "Backup snapshot found. Starting restore process.")
+        return try {
+            val backupData = readBackupFromSnapshot(snapshotFile)
+            val success = restoreBackupData(context, backupData)
+            handleSnapshotPostRestore(snapshotFile, success)
+            if (success) endPendingRestore(context)
+            success
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SerializationException) {
+            SecureLog.e(
+                "DataExportService",
+                "Failed to restore from backup snapshot (${e::class.simpleName})",
+            )
+            safeDelete(snapshotFile)
+            false
+        } catch (e: Exception) {
+            SecureLog.e("DataExportService", "Failed to restore from backup snapshot", e)
+            safeDelete(snapshotFile)
+            false
+        }
+    }
+
+    /**
+     * True while a restored backup_snapshot.gz is waiting for SplashScreen to import it: the file exists and first launch
+     * has not completed. Caller must hold [snapshotMutex].
+     */
+    private suspend fun isRestorePending(context: Context): Boolean =
+        getSnapshotFile(context).exists() &&
+            !ServiceLocator.provideFirstLaunchSettingsRepository(context).getIsFirstLaunchComplete().first()
+
+    /**
+     * Runs the first-launch snapshot import policy. Called by SplashScreen only while first launch is incomplete.
+     * Holds [snapshotMutex] for the whole policy and, once it has the lock, finishes even if the caller is cancelled:
+     * an overlapping call waits for the running import to finish and then decides from the state it left.
+     */
+    suspend fun importSnapshotOnFirstLaunch(
+        context: Context,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): FirstLaunchSnapshotOutcome {
+        val appContext = context.applicationContext // the import may outlive the activity that started it
+        return snapshotMutex.withLock {
+            withContext(NonCancellable + ServiceLocator.provideDispatcherProvider(appContext).io) {
+                runFirstLaunchImport(appContext, nowMillis)
+            }
+        }
+    }
+
+    /** The first-launch import policy steps. Caller must hold [snapshotMutex]. Never throws an Exception. */
+    private suspend fun runFirstLaunchImport(
+        context: Context,
+        nowMillis: Long,
+    ): FirstLaunchSnapshotOutcome {
+        return try {
+            when {
+                !isRestorePending(context) -> {
+                    endPendingRestore(context)
+                    FirstLaunchSnapshotOutcome.NO_SNAPSHOT
+                }
+                importFailedInThisProcess -> FirstLaunchSnapshotOutcome.RETRY_LATER
+                else -> importPendingSnapshot(context, nowMillis)
+            }
+        } catch (e: Exception) {
+            // No CancellationException rethrow: under NonCancellable the caller's cancellation cannot arrive here.
+            SecureLog.e("DataExportService", "First-launch snapshot check failed", e)
+            FirstLaunchSnapshotOutcome.RETRY_LATER
+        }
+    }
+
+    /** Policy steps 3-7 for a pending snapshot. Caller must hold [snapshotMutex]. */
+    private suspend fun importPendingSnapshot(
+        context: Context,
+        nowMillis: Long,
+    ): FirstLaunchSnapshotOutcome {
+        val priorAttempt = ServiceLocator.provideFirstLaunchSettingsRepository(context).getSnapshotImportAttempted().first()
+        if (priorAttempt && hasTransactions(context)) {
+            return setAsideOutcome(context, nowMillis)
+        }
+        if (!markImportAttemptStarted(context)) {
+            return FirstLaunchSnapshotOutcome.RETRY_LATER
+        }
+        if (restoreSnapshotLocked(context)) {
+            return FirstLaunchSnapshotOutcome.RESTORED
+        }
+        if (!getSnapshotFile(context).exists()) {
+            endPendingRestore(context)
+            return FirstLaunchSnapshotOutcome.NO_SNAPSHOT
+        }
+        importFailedInThisProcess = true
+        return if (priorAttempt) setAsideOutcome(context, nowMillis) else FirstLaunchSnapshotOutcome.RETRY_LATER
+    }
+
+    private suspend fun hasTransactions(context: Context): Boolean =
+        AppDatabase.getInstance(context).transactionQueryDao().getAllTransactionsSimple().first().isNotEmpty()
+
+    private suspend fun setAsideOutcome(
+        context: Context,
+        nowMillis: Long,
+    ): FirstLaunchSnapshotOutcome =
+        if (setAsideUnimportedSnapshot(context, nowMillis)) {
+            FirstLaunchSnapshotOutcome.SET_ASIDE
+        } else {
+            FirstLaunchSnapshotOutcome.SET_ASIDE_FAILED
+        }
+
+    /** Persists the attempt record before an import. Returns false (logged, no throw) when it cannot be written. */
+    private suspend fun markImportAttemptStarted(context: Context): Boolean =
+        try {
+            ServiceLocator.provideFirstLaunchSettingsRepository(context).setSnapshotImportAttempted(true)
+            true
+        } catch (e: Exception) {
+            SecureLog.w("DataExportService", "Failed to record snapshot import attempt", e)
+            false
+        }
+
+    /**
+     * Persists that the pending restore is over: first-launch completion, then, only if that succeeded, the attempt
+     * record clear. Runs in NonCancellable, each write in its own try. Never throws an Exception.
+     */
+    private suspend fun endPendingRestore(context: Context) {
+        withContext(NonCancellable) {
+            val repository = ServiceLocator.provideFirstLaunchSettingsRepository(context)
+            try {
+                repository.setFirstLaunchComplete()
+            } catch (e: Exception) {
+                SecureLog.w("DataExportService", "Failed to persist first-launch completion", e)
+                return@withContext
+            }
+            try {
+                repository.setSnapshotImportAttempted(false)
+            } catch (e: Exception) {
+                SecureLog.w("DataExportService", "Failed to clear snapshot import marker", e)
+            }
+        }
+    }
+
+    /**
+     * Renames backup_snapshot.gz to the first free "$UNIMPORTED_SNAPSHOT_PREFIX<nowMillis>[_n].gz" in filesDir, then ends
+     * the pending restore. Returns true when the rename succeeded, false when backup_snapshot.gz and the marker were left
+     * untouched. Caller must hold [snapshotMutex]. Never throws an Exception.
+     */
+    private suspend fun setAsideUnimportedSnapshot(
+        context: Context,
+        nowMillis: Long,
+    ): Boolean {
+        val target =
+            generateSequence(0) { it + 1 }
+                .map { index ->
+                    val suffix = if (index == 0) "" else "_$index"
+                    File(context.filesDir, "$UNIMPORTED_SNAPSHOT_PREFIX$nowMillis$suffix.gz")
+                }
+                .first { !it.exists() }
+        val renamed =
+            try {
+                snapshotRenamer(getSnapshotFile(context), target)
+            } catch (e: Exception) {
+                SecureLog.e("DataExportService", "Failed to set aside unimported snapshot", e)
+                false
+            }
+        if (!renamed) return false
+        SecureLog.i("DataExportService", "Restored snapshot could not be imported; preserved it under a new name.")
+        endPendingRestore(context)
+        return true
     }
 
     private fun readBackupFromSnapshot(snapshotFile: File): AppDataBackup {
