@@ -98,6 +98,34 @@ class FinlightBackupAgentTest {
         }
     }
 
+    /**
+     * Arranges [DataExportService.createBackupSnapshot] to throw [error], runs [invokeBackup] and asserts the
+     * agent contains the failure: no throwable escapes, the system backup step still runs, and neither the
+     * backup timestamp nor the success notification is produced.
+     */
+    private fun assertSystemBackupRunsAfterSnapshotError(
+        label: String,
+        error: Throwable,
+        invokeBackup: () -> Unit,
+    ) {
+        coEvery { DataExportService.createBackupSnapshot(any()) } throws error
+        coEvery { mockBackupSettingsRepository.getAutoBackupNotificationEnabled() } returns flowOf(true)
+        mockkObject(NotificationHelper)
+        every { NotificationHelper.showAutoBackupNotification(any(), any()) } just runs
+
+        invokeBackup()
+
+        val errorLogs = ShadowLog.getLogsForTag("FinlightBackup").filter { it.type == Log.ERROR }
+        assertTrue(
+            "Snapshot failure must be logged with the original error",
+            errorLogs.any { it.msg == "$label: Failed to create backup snapshot" && it.throwable?.javaClass == error.javaClass },
+        )
+        // A null output/state makes the super backup throw a caught NPE; this log proves the system step ran.
+        assertTrue(errorLogs.any { it.msg.contains("$label: System backup helper failed") })
+        coVerify(exactly = 0) { mockBackupSettingsRepository.saveLastBackupTimestamp(any()) }
+        verify(exactly = 0) { NotificationHelper.showAutoBackupNotification(any(), any()) }
+    }
+
     @Before
     fun setup() {
         Dispatchers.setMain(testDispatcher)
@@ -195,6 +223,27 @@ class FinlightBackupAgentTest {
             )
             unmockkObject(NotificationHelper)
         }
+
+    @Test
+    fun `onFullBackup still runs system backup and skips success markers when snapshot throws UnsatisfiedLinkError`() =
+        assertSystemBackupRunsAfterSnapshotError(
+            label = "onFullBackup",
+            error = UnsatisfiedLinkError("No implementation found for nativeOpen"),
+        ) { agent.onFullBackup(null) }
+
+    @Test
+    fun `onBackup still runs system backup when snapshot throws a LinkageError`() =
+        assertSystemBackupRunsAfterSnapshotError(
+            label = "onBackup",
+            error = ExceptionInInitializerError(),
+        ) { agent.onBackup(null, null, null) }
+
+    @Test
+    fun `onFullBackup treats a snapshot RuntimeException as failure and still runs system backup`() =
+        assertSystemBackupRunsAfterSnapshotError(
+            label = "onFullBackup",
+            error = IllegalStateException("snapshot failed"),
+        ) { agent.onFullBackup(null) }
 
     @Test
     fun `performBackupWithSnapshot continues to super backup when saveLastBackupTimestamp throws`() =

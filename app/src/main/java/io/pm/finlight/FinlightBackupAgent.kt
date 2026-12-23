@@ -79,8 +79,10 @@ class FinlightBackupAgent : BackupAgentHelper() {
                     } ?: false
                 }
             } catch (e: Exception) {
-                SecureLog.e(TAG, "$label: Failed to create backup snapshot", e)
-                false
+                logSnapshotFailure(label, e)
+            } catch (e: LinkageError) {
+                // e.g. UnsatisfiedLinkError from a native library: settings must still back up below
+                logSnapshotFailure(label, e)
             }
         if (!snapshotOk) {
             SecureLog.e(TAG, "$label: Snapshot creation failed or timed out.")
@@ -123,6 +125,14 @@ class FinlightBackupAgent : BackupAgentHelper() {
         }
 
         SecureLog.d(TAG, "$label: Backup process finished.")
+    }
+
+    private fun logSnapshotFailure(
+        label: String,
+        error: Throwable,
+    ): Boolean {
+        SecureLog.e(TAG, "$label: Failed to create backup snapshot", error)
+        return false
     }
 
     override fun onRestore(
