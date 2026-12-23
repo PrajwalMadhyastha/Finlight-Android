@@ -14,6 +14,10 @@ import io.pm.finlight.data.DataExportService
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.utils.NotificationHelper
 import io.pm.finlight.utils.SecureLog
+import io.pm.finlight.utils.arrangePendingRestore
+import io.pm.finlight.utils.assertSnapshotBytes
+import io.pm.finlight.utils.clearPendingRestore
+import io.pm.finlight.utils.stubEmptyBackupExport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flow
@@ -180,6 +184,7 @@ class FinlightBackupAgentTest {
         ShadowLog.clear()
         ServiceLocator.reset()
         unmockkAll()
+        clearPendingRestore(context)
         Dispatchers.resetMain()
     }
 
@@ -335,6 +340,27 @@ class FinlightBackupAgentTest {
             assertTrue("Unexpected error logs: $errLogs", errLogs.isEmpty())
             verify(exactly = 1) { NotificationHelper.showAutoBackupNotification(any(), any()) }
             unmockkObject(NotificationHelper)
+        }
+
+    @Test
+    fun `backup keeps the waiting snapshot intact and still runs the transport`() =
+        runTest {
+            arrangePendingRestore(context)
+            stubEmptyBackupExport()
+            coEvery { mockBackupSettingsRepository.getAutoBackupNotificationEnabled() } returns flowOf(true)
+            mockkObject(NotificationHelper)
+            every { NotificationHelper.showAutoBackupNotification(any(), any()) } just runs
+
+            withTempStatePfds { oldPfd, newPfd ->
+                agent.onBackup(oldPfd, mockk<BackupDataOutput>(relaxed = true), newPfd)
+            }
+
+            assertSnapshotBytes(context)
+            val errorLogs = ShadowLog.getLogsForTag("FinlightBackup").filter { it.type == Log.ERROR }
+            assertFalse(errorLogs.any { it.msg.contains("onBackup: System backup helper failed") })
+            assertEquals(1, errorLogs.count { it.msg.contains("onBackup: Snapshot creation failed or timed out.") })
+            coVerify(exactly = 0) { mockBackupSettingsRepository.saveLastBackupTimestamp(any()) }
+            verify(exactly = 0) { NotificationHelper.showAutoBackupNotification(any(), any()) }
         }
 
     @Test

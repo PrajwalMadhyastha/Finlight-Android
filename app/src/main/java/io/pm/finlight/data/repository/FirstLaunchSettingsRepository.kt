@@ -24,6 +24,7 @@ class FirstLaunchSettingsRepository(
     companion object {
         private val KEY_HAS_SEEN_ONBOARDING = booleanPreferencesKey("has_seen_onboarding")
         private val KEY_IS_FIRST_LAUNCH_COMPLETE = booleanPreferencesKey("is_first_launch_complete")
+        private val KEY_SNAPSHOT_IMPORT_ATTEMPTED = booleanPreferencesKey("snapshot_import_attempted")
     }
 
     override fun getHasSeenOnboarding(): Flow<Boolean> {
@@ -65,6 +66,31 @@ class FirstLaunchSettingsRepository(
     override suspend fun setFirstLaunchComplete() {
         internalDataStore.edit { preferences ->
             preferences[KEY_IS_FIRST_LAUNCH_COMPLETE] = true
+        }
+    }
+
+    /**
+     * Fails toward `true` on a wrong type or a read error: `true` only makes the first-launch import run its
+     * transactions pre-check, so an unreadable marker can never let an import clear existing transactions.
+     */
+    override fun getSnapshotImportAttempted(): Flow<Boolean> {
+        return internalDataStore.data
+            .map { preferences ->
+                try {
+                    preferences[KEY_SNAPSHOT_IMPORT_ATTEMPTED] ?: false
+                } catch (_: ClassCastException) {
+                    true
+                }
+            }
+            .catch {
+                emit(true)
+            }
+            .distinctUntilChanged()
+    }
+
+    override suspend fun setSnapshotImportAttempted(attempted: Boolean) {
+        internalDataStore.edit { preferences ->
+            preferences[KEY_SNAPSHOT_IMPORT_ATTEMPTED] = attempted
         }
     }
 }

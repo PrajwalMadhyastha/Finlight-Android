@@ -87,6 +87,7 @@ object DatabaseHealthChecker : IDatabaseHealthChecker {
     val REGISTERED_INTERNAL_KEYS: List<Preferences.Key<*>> =
         listOf(
             booleanPreferencesKey("is_first_launch_complete"),
+            booleanPreferencesKey("snapshot_import_attempted"),
         )
 
     private val FINANCE_KEY_EXPECTED_TYPES: Map<String, Class<*>> =
@@ -132,6 +133,7 @@ object DatabaseHealthChecker : IDatabaseHealthChecker {
     private val INTERNAL_KEY_EXPECTED_TYPES: Map<String, Class<*>> =
         mapOf(
             "is_first_launch_complete" to java.lang.Boolean::class.java,
+            "snapshot_import_attempted" to java.lang.Boolean::class.java,
         )
 
     override suspend fun checkHealth(

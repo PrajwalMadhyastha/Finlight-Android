@@ -18,6 +18,8 @@ class BackupCoverageGuardTest {
         private val INTERNAL_KEYS =
             mapOf(
                 "is_first_launch_complete" to "Internal lifecycle flag tracking first-launch restore completion",
+                "snapshot_import_attempted" to
+                    "Internal marker: a first-launch import of the restored snapshot was attempted and the pending restore has not durably ended",
                 "has_seen_onboarding" to "Device-local onboarding completion state",
                 "last_backup_timestamp" to "Device-local timestamp of the last backup run",
                 "ignore_rules_checksum" to "Internal cache checksum for ignore rules sync",
