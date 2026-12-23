@@ -230,6 +230,7 @@ class SmsProcessorWorker(
                         NotificationHelper.showVariableBillAnomalyNotification(
                             context,
                             senderRule,
+                            savedTxn.id,
                             savedTxn.amount,
                             senderRule.amount,
                         )

@@ -57,7 +57,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        shortcutAction = intent?.action
+        shortcutAction =
+            ShortcutActionRestoration.resolveInitialShortcutAction(
+                intentAction = intent?.action,
+                intentFlags = intent?.flags ?: 0,
+                hasSavedState = savedInstanceState != null,
+                savedPendingAction = savedInstanceState?.getString(ShortcutActionRestoration.KEY_PENDING_SHORTCUT_ACTION),
+            )
 
         enableEdgeToEdge()
 
@@ -107,6 +113,12 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // Persist only the pending (not yet consumed) shortcut so a restored activity never replays a consumed one.
+        outState.putString(ShortcutActionRestoration.KEY_PENDING_SHORTCUT_ACTION, shortcutAction)
     }
 
     override fun onResume() {
