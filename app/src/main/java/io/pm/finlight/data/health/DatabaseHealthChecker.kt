@@ -130,6 +130,14 @@ object DatabaseHealthChecker : IDatabaseHealthChecker {
             "has_seen_onboarding" to java.lang.Boolean::class.java,
         )
 
+    // Security settings whose reader fails closed (SecuritySettingsRepository, #519). Self-repair writes
+    // `true` for a wrong-typed value instead of removing it, because an absent key reads as off.
+    private val FAIL_CLOSED_FINANCE_KEYS: List<Preferences.Key<Boolean>> =
+        listOf(
+            booleanPreferencesKey("app_lock_enabled"),
+            booleanPreferencesKey("privacy_mode_enabled"),
+        )
+
     private val INTERNAL_KEY_EXPECTED_TYPES: Map<String, Class<*>> =
         mapOf(
             "is_first_launch_complete" to java.lang.Boolean::class.java,
@@ -450,7 +458,12 @@ object DatabaseHealthChecker : IDatabaseHealthChecker {
                         financeDataStore.edit { prefs ->
                             for (key in uniqueFinanceKeysToRepair) {
                                 try {
-                                    prefs.remove(key)
+                                    val failClosedKey = FAIL_CLOSED_FINANCE_KEYS.find { it.name == key.name }
+                                    if (failClosedKey != null) {
+                                        prefs[failClosedKey] = true
+                                    } else {
+                                        prefs.remove(key)
+                                    }
                                     repairedPreferences++
                                 } catch (_: Exception) {
                                 }
