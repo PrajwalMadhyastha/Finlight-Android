@@ -13,6 +13,7 @@ import io.pm.finlight.core.*
 import io.pm.finlight.data.db.AppDatabase
 import io.pm.finlight.data.db.entity.MergeType
 import io.pm.finlight.domain.usecase.ManageReimbursementUseCase
+import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
 import io.pm.finlight.domain.usecase.ReimbursedNetIncomeMergeException
 import io.pm.finlight.utils.TestDispatcherProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -497,5 +498,62 @@ class TransactionViewModelIntegrationTest : BaseViewModelTest() {
                 "Child must be re-inserted",
                 db.transactionQueryDao().getAllTransactionsSimple().first().find { it.description == "Extra Expense" },
             )
+        }
+
+    // ── Issue #539: a child with linked reimbursements is never merged away ──
+
+    /** Seeds a reimbursed expense (100 - 30 = 70) as the child and a plain 50.0 expense as the anchor. */
+    private suspend fun seedReimbursedChildAndAnchor(): Pair<Int, Int> {
+        val childId = seedReimbursedAnchor(expenseAmount = 100.0, reimbursedAmount = 30.0)
+        val anchorId = insertTransaction("Anchor", 50.0, TransactionType.EXPENSE)
+        return anchorId to childId
+    }
+
+    private suspend fun assertReimbursedChildMergeRefused(
+        anchorId: Int,
+        childId: Int,
+    ) {
+        val child = transactionRepository.getTransactionSync(childId)
+        assertNotNull("Reimbursed child must survive a refused merge", child)
+        assertEquals(70.0, child!!.amount, 0.001)
+        assertFalse("Refused merge must not flag the child as merged", child.mergeDismissed)
+        assertEquals(
+            "Reimbursement must stay linked to the child",
+            1,
+            db.transactionReimbursementDao().getReimbursementsCountSync(childId),
+        )
+        val all = db.transactionQueryDao().getAllTransactionsSimple().first()
+        val existingIds = all.map { it.id }.toSet()
+        all.mapNotNull { it.parentReimbursementId }.forEach { parentId ->
+            assertTrue("parentReimbursementId=$parentId points at a deleted transaction", parentId in existingIds)
+        }
+        val anchor = transactionRepository.getTransactionSync(anchorId)!!
+        assertEquals(50.0, anchor.amount, 0.001)
+        assertNull("Anchor notes must be unchanged", anchor.notes)
+        assertTrue("No merge record may be written", db.mergeRecordDao().getAll().isEmpty())
+    }
+
+    @Test
+    fun `integration manualMerge refuses a child with linked reimbursements and writes nothing`() =
+        runTest {
+            val (anchorId, childId) = seedReimbursedChildAndAnchor()
+
+            assertFailsWith<ReimbursedChildMergeException> {
+                mergeTransactionsUseCase.manualMerge(anchorId, listOf(childId))
+            }
+
+            assertReimbursedChildMergeRefused(anchorId, childId)
+        }
+
+    @Test
+    fun `integration autoMerge refuses a child with linked reimbursements and writes nothing`() =
+        runTest {
+            val (anchorId, childId) = seedReimbursedChildAndAnchor()
+
+            assertFailsWith<ReimbursedChildMergeException> {
+                mergeTransactionsUseCase(anchorId, childId)
+            }
+
+            assertReimbursedChildMergeRefused(anchorId, childId)
         }
 }

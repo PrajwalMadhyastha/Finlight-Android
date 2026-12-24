@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationManagerCompat
 import io.pm.finlight.di.ServiceLocator
+import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
+import io.pm.finlight.utils.NotificationHelper
 import io.pm.finlight.utils.SecureLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -52,6 +54,11 @@ class MergeActionReceiver : BroadcastReceiver() {
                     cancel(notificationId)
                     if (childTxnId != -1) cancel(childTxnId)
                 }
+            } catch (e: ReimbursedChildMergeException) {
+                // Thrown before the cancels above: the prompt is replaced by the refusal notice, and the
+                // transaction's own notification (childTxnId) stays because the transaction was not merged.
+                SecureLog.w(TAG, "Merge refused: transaction has linked reimbursements")
+                NotificationHelper.showReimbursedMergeRefusedNotification(context, childTxnId)
             } catch (t: Throwable) {
                 SecureLog.e(TAG, "Failed to handle merge notification action", t)
             } finally {

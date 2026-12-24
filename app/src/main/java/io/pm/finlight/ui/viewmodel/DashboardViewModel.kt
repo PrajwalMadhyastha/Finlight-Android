@@ -30,6 +30,7 @@ import io.pm.finlight.utils.DispatcherProvider
 import io.pm.finlight.utils.FormatUtils
 import io.pm.finlight.utils.TimeProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -37,7 +38,9 @@ import java.util.Locale
 import kotlin.math.roundToLong
 
 import io.pm.finlight.domain.usecase.MergeTransactionsUseCase
+import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
 import io.pm.finlight.domain.usecase.ReimbursedNetIncomeMergeException
+import io.pm.finlight.ui.viewmodel.delegate.REIMBURSED_CHILD_MERGE_MESSAGE
 import io.pm.finlight.utils.SecureLog
 
 data class ConsistencyStats(val goodDays: Int, val badDays: Int, val noSpendDays: Int, val noDataDays: Int)
@@ -106,6 +109,12 @@ class DashboardViewModel(
     val upcomingPayments: StateFlow<List<RecurringTransaction>>
 
     val privacyModeEnabled: StateFlow<Boolean>
+
+    // Buffered so a send from executeMerge never suspends waiting for the screen to collect.
+    private val _uiEvent = Channel<String>(Channel.UNLIMITED)
+
+    /** One-off user messages (e.g. why a merge suggestion was refused), shown by the screen as a Toast. */
+    val uiEvent: Flow<String> = _uiEvent.receiveAsFlow()
 
     // --- NEW: Smart Transaction Merge ---
     val mergeSuggestion: StateFlow<Pair<TransactionDetails, List<TransactionDetails>>?>
@@ -524,6 +533,8 @@ class DashboardViewModel(
         viewModelScope.launch {
             try {
                 mergeTransactionsUseCase.manualMerge(parentTxnId, childTxnIds)
+            } catch (e: ReimbursedChildMergeException) {
+                _uiEvent.send(REIMBURSED_CHILD_MERGE_MESSAGE)
             } catch (e: ReimbursedNetIncomeMergeException) {
                 SecureLog.w("DashboardViewModel", "Merge suggestion rejected: anchor has linked reimbursements")
             }
