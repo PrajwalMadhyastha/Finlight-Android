@@ -8,7 +8,6 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -22,12 +21,14 @@ import io.pm.finlight.Account
 import io.pm.finlight.AccountWithBalance
 import io.pm.finlight.CreditCardMetrics
 import io.pm.finlight.TestApplication
+import io.pm.finlight.ui.assertContentDescriptionCount
+import io.pm.finlight.ui.assertContentDescriptions
+import io.pm.finlight.ui.components.HIDDEN_BALANCE_DESCRIPTION
 import io.pm.finlight.ui.components.rememberSafeBankLogoPainter
 import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
 import io.pm.finlight.ui.viewmodel.AccountViewModel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -245,7 +246,13 @@ class AccountListScreenTest {
         composeTestRule.onNodeWithContentDescription("Unbilled: hidden balance / hidden balance").assertIsDisplayed()
         composeTestRule.onNodeWithText("Unbilled: ₹ **** • 7d left").assertIsDisplayed()
         composeTestRule.onNodeWithText("Balance: ₹ ****").assertIsDisplayed()
-        assertEquals(4, composeTestRule.onAllNodesWithContentDescription("Hidden balance", useUnmergedTree = true).fetchSemanticsNodes().size)
+        composeTestRule.assertContentDescriptionCount(HIDDEN_BALANCE_DESCRIPTION, 0)
+        composeTestRule.assertContentDescriptions(
+            "Unbilled: hidden balance • 7d left",
+            "Balance: hidden balance",
+            "Personal spend: hidden balance",
+            useUnmergedTree = true,
+        )
         composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Amex Gold"))
         composeTestRule.onNodeWithText("Limit: ₹ ****").assertIsDisplayed()
         composeTestRule.onNodeWithText("₹25,000.00", substring = true).assertDoesNotExist()

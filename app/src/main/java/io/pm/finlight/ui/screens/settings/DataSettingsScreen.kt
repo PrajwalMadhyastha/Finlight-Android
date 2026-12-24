@@ -302,7 +302,9 @@ fun DataSettingsScreen(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "Photo receipts attached to transactions are not included in backups.",
+                            text =
+                                "Receipt photos are not included in Google cloud backup or JSON export. " +
+                                    "They are copied only during phone-to-phone transfer.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

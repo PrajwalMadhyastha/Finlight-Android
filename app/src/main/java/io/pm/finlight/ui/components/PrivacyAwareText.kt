@@ -37,22 +37,31 @@ fun formatPrivacyAwareCurrency(
 /** Accessibility label announced instead of a masked amount while Privacy Mode is enabled. */
 const val HIDDEN_BALANCE_DESCRIPTION = "Hidden balance"
 
-private val SMS_NUMBER_REGEX = Regex("""\d[\d,]*(?:\.\d+)?""")
+// \p{Nd} (any Unicode decimal digit) keeps masking identical on the JVM and on Android's ICU regex,
+// so native-digit text (e.g. Devanagari "३५०.००") is masked like ASCII digits.
+private val SMS_NUMBER_REGEX = Regex("""\p{Nd}[\p{Nd},]*(?:\.\p{Nd}+)?""")
 
 /**
  * Applies the Privacy Mode accessibility label to a text node when [isPrivacyMode] is on.
  *
  * With no [text], the whole node is announced as [HIDDEN_BALANCE_DESCRIPTION]. For a compound
- * sentence, pass the rendered [text]: every [MASKED_CURRENCY_TEXT] token in it is announced as
- * "hidden balance" so the surrounding words stay intelligible to TalkBack.
+ * sentence, pass the rendered [text]: every [MASKED_CURRENCY_TEXT] token, then every remaining
+ * [MASKED_NUMBER_TEXT] token, in it is announced as "hidden balance" so the surrounding words stay
+ * intelligible to TalkBack.
  */
 fun Modifier.privacyAmountSemantics(
     isPrivacyMode: Boolean,
     text: String? = null,
 ): Modifier {
     if (!isPrivacyMode) return this
-    val description = text?.replace(MASKED_CURRENCY_TEXT, HIDDEN_BALANCE_DESCRIPTION.lowercase()) ?: HIDDEN_BALANCE_DESCRIPTION
+    val description = text?.let(::announceMaskedTokens) ?: HIDDEN_BALANCE_DESCRIPTION
     return semantics { contentDescription = description }
+}
+
+// The currency token contains the number token, so it must be replaced first.
+private fun announceMaskedTokens(text: String): String {
+    val spoken = HIDDEN_BALANCE_DESCRIPTION.lowercase()
+    return text.replace(MASKED_CURRENCY_TEXT, spoken).replace(MASKED_NUMBER_TEXT, spoken)
 }
 
 /**
@@ -131,7 +140,8 @@ fun PrivacyAwareText(
 
     Text(
         text = textToShow,
-        modifier = modifier.privacyAmountSemantics(isPrivacyMode),
+        // Surrounding words ("Limit: ", " left") are announced around "hidden balance"; a bare amount stays "Hidden balance".
+        modifier = modifier.privacyAmountSemantics(isPrivacyMode, textToShow.takeIf { prefix.isNotBlank() || suffix.isNotBlank() }),
         color = color,
         fontWeight = fontWeight,
         textAlign = textAlign,

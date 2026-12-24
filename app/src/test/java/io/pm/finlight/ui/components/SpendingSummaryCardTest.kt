@@ -3,15 +3,14 @@ package io.pm.finlight.ui.components
 import android.os.Build
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.pm.finlight.TestApplication
 import io.pm.finlight.ui.MASKED_CURRENCY
+import io.pm.finlight.ui.assertContentDescriptionCount
 import io.pm.finlight.ui.assertTextCount
 import io.pm.finlight.ui.assertTextsAbsent
 import io.pm.finlight.ui.setThemedContent
-import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -58,10 +57,8 @@ class SpendingSummaryCardTest {
         composeTestRule.assertTextsAbsent("60,000", "50,000", "25,000", "20,000")
         composeTestRule.assertTextCount(MASKED_CURRENCY, 2)
         composeTestRule.assertTextCount("Avg: $MASKED_CURRENCY/mo", 2)
-        assertEquals(
-            4,
-            composeTestRule.onAllNodesWithContentDescription("Hidden balance").fetchSemanticsNodes().size,
-        )
+        composeTestRule.assertContentDescriptionCount(HIDDEN_BALANCE_DESCRIPTION, 2)
+        composeTestRule.assertContentDescriptionCount("Avg: hidden balance/mo", 2)
         composeTestRule.onNodeWithText("Totals & Averages exclude selected outliers").assertIsDisplayed()
     }
 

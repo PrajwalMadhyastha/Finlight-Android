@@ -1,7 +1,11 @@
 package io.pm.finlight.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import io.pm.finlight.Transaction
@@ -10,6 +14,7 @@ import io.pm.finlight.TransactionType
 import io.pm.finlight.ui.screens.transactiondetail.TransactionSpotlightHeader
 import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import java.util.Date
 
 /** The placeholder rendered by privacy-aware amounts when Privacy Mode is enabled. */
@@ -45,6 +50,41 @@ fun ComposeContentTestRule.assertTextsAbsent(vararg texts: String) {
     texts.forEach { text ->
         onNodeWithText(text, substring = true, useUnmergedTree = true).assertDoesNotExist()
     }
+}
+
+/**
+ * Asserts that every [expected] content description is announced by at least one node (exact match).
+ * Use it for Privacy Mode labels such as "Limit: hidden balance" instead of repeating per-label lookups.
+ */
+fun ComposeContentTestRule.assertContentDescriptions(
+    vararg expected: String,
+    useUnmergedTree: Boolean = false,
+) {
+    expected.forEach { description ->
+        val count =
+            onAllNodesWithContentDescription(description, useUnmergedTree = useUnmergedTree)
+                .fetchSemanticsNodes()
+                .size
+        assertTrue("Expected a node announcing \"$description\"", count > 0)
+    }
+}
+
+/** Asserts that exactly [expected] nodes announce [description] (exact match, unmerged tree). */
+fun ComposeContentTestRule.assertContentDescriptionCount(
+    description: String,
+    expected: Int,
+) {
+    onAllNodesWithContentDescription(description, useUnmergedTree = true).assertCountEquals(expected)
+}
+
+/** Asserts that no content description in the composition matches [leaks] (e.g. a raw digit or a mask token). */
+fun ComposeContentTestRule.assertNoContentDescriptionMatches(leaks: Regex) {
+    val leaking =
+        onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ContentDescription), useUnmergedTree = true)
+            .fetchSemanticsNodes()
+            .flatMap { it.config[SemanticsProperties.ContentDescription] }
+            .filter { leaks.containsMatchIn(it) }
+    assertTrue("Content descriptions must not match $leaks: $leaking", leaking.isEmpty())
 }
 
 /** Shared sample transaction for Privacy Mode UI tests. */
