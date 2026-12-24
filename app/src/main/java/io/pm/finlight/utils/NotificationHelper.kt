@@ -674,6 +674,33 @@ object NotificationHelper {
         }
     }
 
+    /**
+     * Replaces the merge prompt for [childTxnId] with a notice that the merge was refused because the
+     * transaction has linked reimbursements. Carries no amount or merchant text.
+     */
+    fun showReimbursedMergeRefusedNotification(
+        context: Context,
+        childTxnId: Int,
+    ) {
+        if (!canPostNotifications(context)) return
+
+        val contentText = "This transaction has linked reimbursements. Unlink them first, then merge it from the app."
+        val builder =
+            NotificationCompat.Builder(context, MainApplication.TRANSACTION_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification_logo)
+                .setContentTitle("Can't merge")
+                .setContentText(contentText)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(contentText))
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setAutoCancel(true)
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+
+        with(NotificationManagerCompat.from(context)) {
+            // Same id as the merge prompt, so this notice replaces it.
+            notify(childTxnId + 10000, builder.build())
+        }
+    }
+
     fun showDailyReportNotification(
         context: Context,
         // --- UPDATED: Receive the intelligent title directly

@@ -1214,6 +1214,39 @@ class NotificationHelperTest : BaseViewModelTest() {
     }
 
     @Test
+    fun `showReimbursedMergeRefusedNotification_replacesMergePrompt`() {
+        val childId = 10
+        postMergeNotification(childId = childId)
+
+        NotificationHelper.showReimbursedMergeRefusedNotification(context, childId)
+
+        val notification = shadowNotificationManager.getNotification(childId + 10000)
+        assertNotNull(notification)
+        assertEquals(1, shadowNotificationManager.allNotifications.size)
+        val title = notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+        assertEquals("Can't merge", title)
+        val expected = "This transaction has linked reimbursements. Unlink them first, then merge it from the app."
+        assertEquals(expected, contentText(notification))
+        assertEquals(expected, bigText(notification))
+        assertTrue("Refusal notice has no actions", notification.actions.isNullOrEmpty())
+        assertNull(notification.contentIntent)
+        assertEquals(Notification.VISIBILITY_SECRET, notification.visibility)
+        assertEquals(MainApplication.TRANSACTION_CHANNEL_ID, notification.channelId)
+        listOf(title, expected).forEach { shown ->
+            assertFalse("No digits or currency expected in \"$shown\"", shown.any { it.isDigit() || it == '₹' })
+        }
+    }
+
+    @Test
+    fun `showReimbursedMergeRefusedNotification_skipsWhenNotificationsNotAllowed`() {
+        shadowOf(context).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+
+        NotificationHelper.showReimbursedMergeRefusedNotification(context, 11)
+
+        assertNull(shadowNotificationManager.getNotification(11 + 10000))
+    }
+
+    @Test
     fun `showTransactionNotification_buildsAndPostsCorrectlyForExpenseAndIncome`() {
         val expenseTxn = Transaction(id = 501, description = "Mystery Merchant", amount = 120.0, transactionType = TransactionType.EXPENSE, date = 0L, accountId = 1, categoryId = 1, notes = null)
         NotificationHelper.showTransactionNotification(context, expenseTxn)
@@ -1388,6 +1421,9 @@ class NotificationHelperTest : BaseViewModelTest() {
             "showMergeTransactionNotification" to {
                 NotificationHelper.showMergeTransactionNotification(context, secretTransaction, secretTransaction.copy(id = 700), isPrivacyMode = false)
             },
+            "showReimbursedMergeRefusedNotification" to {
+                NotificationHelper.showReimbursedMergeRefusedNotification(context, secretTransaction.id)
+            },
             "showDailyReportNotification" to {
                 NotificationHelper.showDailyReportNotification(context, "Daily Report", SECRET_AMOUNT, categories, 0L)
             },
@@ -1476,8 +1512,9 @@ class NotificationHelperTest : BaseViewModelTest() {
                 "showGoalSurplusNotification" to "surplus_nudge".hashCode(),
                 "showGoalMilestoneNotification" to "milestone_SecretGoal".hashCode(),
             )
-        // The merge prompt is VISIBILITY_SECRET and has its own test.
-        val privatePosters = notificationPosters() - "showMergeTransactionNotification"
+        // The merge prompt and its refusal notice are VISIBILITY_SECRET and have their own tests.
+        val privatePosters =
+            notificationPosters() - "showMergeTransactionNotification" - "showReimbursedMergeRefusedNotification"
         assertEquals(expectedIds.keys, privatePosters.keys)
 
         privatePosters.forEach { (name, post) ->

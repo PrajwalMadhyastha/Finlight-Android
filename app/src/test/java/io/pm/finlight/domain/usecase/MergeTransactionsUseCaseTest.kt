@@ -462,9 +462,17 @@ class MergeTransactionsUseCaseTest : BaseViewModelTest() {
 
         assertFailsWith<ReimbursedNetIncomeMergeException> { useCase.manualMerge(anchor.id, listOf(child.id)) }
 
+        verifyNothingWritten()
+    }
+
+    /** Asserts a rejected merge made no write at all (shared by the #519 and #539 rejection tests). */
+    private suspend fun verifyNothingWritten() {
+        verify(mergeRecordDao, never()).insert(any())
+        verify(transactionWriteDao, never()).updateMergeDismissed(any(), any())
+        verify(transactionWriteDao, never()).clearTagsForTransaction(any())
         verify(transactionWriteDao, never()).updateAmount(any(), any())
         verify(transactionWriteDao, never()).delete(any())
-        verify(mergeRecordDao, never()).insert(any())
+        verify(deletedSmsHashDao, never()).insert(any())
     }
 
     @Test
@@ -495,6 +503,55 @@ class MergeTransactionsUseCaseTest : BaseViewModelTest() {
 
             verify(transactionWriteDao).updateAmount(1, 30.0)
             verify(transactionWriteDao, never()).updateTransactionType(any(), any())
+        }
+
+    // ── Issue #539: a child with linked reimbursements is never merged away ──
+
+    /** Stubs [transactions] as existing rows and gives [reimbursedChild] one linked reimbursement. */
+    private suspend fun stubReimbursedChild(
+        reimbursedChild: Transaction,
+        vararg transactions: Transaction,
+    ) {
+        (transactions.toList() + reimbursedChild).forEach {
+            `when`(transactionQueryDao.getTransactionByIdSync(it.id)).thenReturn(it)
+        }
+        `when`(transactionReimbursementDao.getReimbursementsCountSync(reimbursedChild.id)).thenReturn(1)
+    }
+
+    @Test
+    fun `manualMerge rejects when any child has linked reimbursements before any write`() =
+        runTest {
+            stubReimbursedChild(
+                typedTransaction(3, 20.0, TransactionType.EXPENSE),
+                typedTransaction(1, 100.0, TransactionType.EXPENSE),
+                typedTransaction(2, 10.0, TransactionType.EXPENSE),
+            )
+
+            assertFailsWith<ReimbursedChildMergeException> { useCase.manualMerge(1, listOf(2, 3)) }
+
+            verifyNothingWritten()
+        }
+
+    @Test
+    fun `manualMerge reports the child refusal before the reimbursed net-income refusal`() =
+        runTest {
+            // Anchor reimbursed and the result is net income (#519), but the reimbursed child (#539) wins.
+            stubReimbursedChild(typedTransaction(2, 5.0, TransactionType.EXPENSE), typedTransaction(1, 100.0, TransactionType.INCOME))
+            `when`(transactionReimbursementDao.getReimbursementsCountSync(1)).thenReturn(1)
+
+            assertFailsWith<ReimbursedChildMergeException> { useCase.manualMerge(1, listOf(2)) }
+
+            verifyNothingWritten()
+        }
+
+    @Test
+    fun `autoMerge rejects a child with linked reimbursements before any write`() =
+        runTest {
+            stubReimbursedChild(typedTransaction(2, 30.0, TransactionType.EXPENSE), typedTransaction(1, 50.0, TransactionType.EXPENSE))
+
+            assertFailsWith<ReimbursedChildMergeException> { useCase(parentTxnId = 1, childTxnId = 2) }
+
+            verifyNothingWritten()
         }
 
     private fun manualRecord(

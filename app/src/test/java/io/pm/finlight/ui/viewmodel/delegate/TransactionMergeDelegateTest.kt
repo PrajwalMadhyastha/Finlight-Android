@@ -5,6 +5,7 @@ import io.pm.finlight.TransactionDetails
 import io.pm.finlight.TransactionType
 import io.pm.finlight.data.model.MergedTransactionItem
 import io.pm.finlight.domain.usecase.MergeTransactionsUseCase
+import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
 import io.pm.finlight.domain.usecase.ReimbursedNetIncomeMergeException
 import io.pm.finlight.utils.TestDispatcherProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -134,28 +135,36 @@ class TransactionMergeDelegateTest {
             assertFalse(delegate.showReviewMergeSheet.value)
         }
 
+    /** Makes the merge throw [error], confirms it, and asserts [expectedMessage] with the sheet open and selection kept. */
+    private suspend fun assertRejectionKeepsSheetOpen(
+        error: Exception,
+        expectedMessage: String,
+    ) {
+        whenever(mergeTransactionsUseCase.manualMerge(2, listOf(1))).thenThrow(error)
+
+        val (eventMsg, cleared) = openSheetAndConfirmMerge()
+
+        assertEquals(expectedMessage, eventMsg)
+        assertFalse(cleared)
+        assertTrue(delegate.showReviewMergeSheet.value)
+    }
+
     @Test
     fun `confirmManualMerge reports reimbursed net income rejection and keeps sheet open`() =
         runTest(testDispatcher) {
-            whenever(mergeTransactionsUseCase.manualMerge(2, listOf(1))).thenThrow(ReimbursedNetIncomeMergeException())
+            assertRejectionKeepsSheetOpen(ReimbursedNetIncomeMergeException(), REIMBURSED_NET_INCOME_MERGE_MESSAGE)
+        }
 
-            val (eventMsg, cleared) = openSheetAndConfirmMerge()
-
-            assertEquals(REIMBURSED_NET_INCOME_MERGE_MESSAGE, eventMsg)
-            assertFalse(cleared)
-            assertTrue(delegate.showReviewMergeSheet.value)
+    @Test
+    fun `confirmManualMerge reports reimbursed child rejection and keeps sheet open`() =
+        runTest(testDispatcher) {
+            assertRejectionKeepsSheetOpen(ReimbursedChildMergeException(), REIMBURSED_CHILD_MERGE_MESSAGE)
         }
 
     @Test
     fun `confirmManualMerge reports generic failure when merge throws`() =
         runTest(testDispatcher) {
-            whenever(mergeTransactionsUseCase.manualMerge(2, listOf(1))).thenThrow(IllegalStateException("db failure"))
-
-            val (eventMsg, cleared) = openSheetAndConfirmMerge()
-
-            assertEquals("Failed to merge transactions.", eventMsg)
-            assertFalse(cleared)
-            assertTrue(delegate.showReviewMergeSheet.value)
+            assertRejectionKeepsSheetOpen(IllegalStateException("db failure"), "Failed to merge transactions.")
         }
 
     @Test
