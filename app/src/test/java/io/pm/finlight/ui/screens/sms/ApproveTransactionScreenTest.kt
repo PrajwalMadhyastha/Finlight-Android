@@ -6,19 +6,17 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.navigation.NavController
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import io.mockk.every
 import io.mockk.mockk
 import io.pm.finlight.Category
 import io.pm.finlight.PotentialTransaction
-import io.pm.finlight.Tag
 import io.pm.finlight.TestApplication
 import io.pm.finlight.TransactionViewModel
 import io.pm.finlight.TravelModeSettings
 import io.pm.finlight.TripType
 import io.pm.finlight.ui.assertTextsAbsent
 import io.pm.finlight.ui.setThemedContent
+import io.pm.finlight.ui.stubApproveTransactionFlows
 import io.pm.finlight.ui.viewmodel.SettingsViewModel
-import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -50,10 +48,7 @@ class ApproveTransactionScreenTest {
             )
         val fakeCategories = listOf(Category(id = 1, name = "Food & Dining", iconKey = "food", colorKey = "orange"))
 
-        every { transactionViewModel.allCategories } returns MutableStateFlow(fakeCategories)
-        every { transactionViewModel.allTags } returns MutableStateFlow(emptyList<Tag>())
-        every { transactionViewModel.selectedTags } returns MutableStateFlow(emptySet<Tag>())
-        every { transactionViewModel.travelModeSettings } returns MutableStateFlow(travelModeSettings)
+        stubApproveTransactionFlows(transactionViewModel, fakeCategories, travelModeSettings)
 
         composeTestRule.setThemedContent(isPrivacyModeEnabled) {
             ApproveTransactionScreen(

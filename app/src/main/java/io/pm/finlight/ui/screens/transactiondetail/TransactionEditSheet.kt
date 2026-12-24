@@ -23,6 +23,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +52,7 @@ import io.pm.finlight.ui.components.pickers.AccountPickerBottomSheet
 import io.pm.finlight.ui.components.pickers.CategoryPickerBottomSheet
 import io.pm.finlight.ui.components.pickers.TagPickerBottomSheet
 import io.pm.finlight.ui.components.rememberInlineTextToolbar
+import io.pm.finlight.ui.components.rememberMerchantSheetQuery
 import io.pm.finlight.ui.viewmodel.AccountViewModel
 import kotlinx.coroutines.delay
 
@@ -88,6 +90,10 @@ fun TransactionEditBottomSheet(
 ) {
     if (sheetContent == null) return
 
+    // Held here, outside the ModalBottomSheet popup, so the query survives an App Lock relock (issue #525).
+    val merchantQuery =
+        if (sheetContent is SheetContent.Merchant) rememberMerchantSheetQuery(viewModel, details.transaction.description) else null
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -108,6 +114,7 @@ fun TransactionEditBottomSheet(
             onDismiss = onDismiss,
             onAddNewAccount = onAddNewAccount,
             onAddNewCategory = onAddNewCategory,
+            merchantQuery = merchantQuery,
         )
     }
 }
@@ -125,6 +132,7 @@ fun TransactionEditSheetContent(
     onDismiss: () -> Unit,
     onAddNewAccount: () -> Unit,
     onAddNewCategory: () -> Unit,
+    merchantQuery: MutableState<TextFieldValue>?,
     modifier: Modifier = Modifier,
 ) {
     val transactionId = details.transaction.id
@@ -132,23 +140,26 @@ fun TransactionEditSheetContent(
 
     when (sheetContent) {
         is SheetContent.Merchant -> {
-            MerchantPredictionSheet(
-                viewModel = viewModel,
-                initialDescription = details.transaction.description,
-                onQueryChanged = {},
-                onPredictionSelected = { prediction ->
-                    viewModel.updateTransactionDescription(transactionId, prediction.description)
-                    prediction.categoryId?.let { catId ->
-                        viewModel.updateTransactionCategory(transactionId, catId)
-                    }
-                    onDismiss()
-                },
-                onManualSave = { newDescription ->
-                    viewModel.updateTransactionDescription(transactionId, newDescription)
-                    onDismiss()
-                },
-                onDismiss = onDismiss,
-            )
+            merchantQuery?.let { query ->
+                MerchantPredictionSheet(
+                    viewModel = viewModel,
+                    query = query.value,
+                    onQueryValueChange = { query.value = it },
+                    onQueryChanged = {},
+                    onPredictionSelected = { prediction ->
+                        viewModel.updateTransactionDescription(transactionId, prediction.description)
+                        prediction.categoryId?.let { catId ->
+                            viewModel.updateTransactionCategory(transactionId, catId)
+                        }
+                        onDismiss()
+                    },
+                    onManualSave = { newDescription ->
+                        viewModel.updateTransactionDescription(transactionId, newDescription)
+                        onDismiss()
+                    },
+                    onDismiss = onDismiss,
+                )
+            }
         }
         is SheetContent.Amount -> {
             EditTextFieldSheet(

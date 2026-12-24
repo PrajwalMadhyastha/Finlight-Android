@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import io.pm.finlight.MonthlySummaryItem
 import io.pm.finlight.TransactionViewModel
+import io.pm.finlight.ui.auth.RouteExitEffect
 import io.pm.finlight.ui.components.AuroraProgressBar
 import io.pm.finlight.ui.components.FilterBottomSheet
 import io.pm.finlight.ui.components.MASKED_CURRENCY_TEXT
@@ -95,11 +96,7 @@ fun TransactionListScreen(
 
     val context = LocalContext.current
 
-    DisposableEffect(Unit) {
-        onDispose {
-            viewModel.clearSelectionMode()
-        }
-    }
+    RouteExitEffect { viewModel.clearSelectionMode() }
 
     Column(
         modifier = Modifier.fillMaxSize(),

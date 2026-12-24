@@ -5,11 +5,9 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResultRegistry
-import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
@@ -19,7 +17,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -41,7 +38,6 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.core.app.ActivityOptionsCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -64,7 +60,6 @@ import io.pm.finlight.SecuritySettingsRepository
 import io.pm.finlight.TestApplication
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.ui.ShortcutActionEffect
-import io.pm.finlight.ui.viewmodel.SettingsViewModel
 import io.pm.finlight.utils.throwingPreferencesDataStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -102,36 +97,10 @@ class LockScreenTest {
         launchedRequests: MutableList<Pair<Int, ActivityResultContract<*, *>>>? = null,
         content: @Composable () -> Unit = { Text("Inside Main App Content") },
     ): ActivityResultRegistry {
-        val settingsViewModel = mockk<SettingsViewModel>(relaxed = true)
-        every { settingsViewModel.appLockEnabled } returns appLockFlow
-        every { settingsViewModel.isSmsIngestionEnabled } returns smsIngestionFlow
-
-        val registry =
-            object : ActivityResultRegistry() {
-                override fun <I, O> onLaunch(
-                    requestCode: Int,
-                    contract: ActivityResultContract<I, O>,
-                    input: I,
-                    options: ActivityOptionsCompat?,
-                ) {
-                    val permissions = (input as? Array<*>)?.filterIsInstance<String>().orEmpty()
-                    capturedPermissions?.add(permissions)
-                    launchedRequests?.add(requestCode to contract)
-                }
-            }
-        val registryOwner =
-            object : ActivityResultRegistryOwner {
-                override val activityResultRegistry = registry
-            }
-
+        val settingsViewModel = lockScreenSettingsMock(appLockFlow, smsIngestionFlow)
+        val registry = capturingActivityResultRegistry(launchedRequests, capturedPermissions)
         val root: @Composable () -> Unit = {
-            CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner) {
-                FinanceAppWithLockScreen(
-                    settingsViewModel = settingsViewModel,
-                    appLockManager = appLockManager,
-                    content = content,
-                )
-            }
+            LockedAppRoot(settingsViewModel, appLockManager, registry, content)
         }
         if (restorationTester != null) {
             restorationTester.setContent(root)
@@ -139,21 +108,6 @@ class LockScreenTest {
             composeTestRule.setContent(root)
         }
         return registry
-    }
-
-    private fun withBiometricStatus(
-        status: Int,
-        block: () -> Unit,
-    ) {
-        val mockBiometricManager = mockk<BiometricManager>()
-        every { mockBiometricManager.canAuthenticate(any()) } returns status
-        mockkStatic(BiometricManager::class)
-        every { BiometricManager.from(any()) } returns mockBiometricManager
-        try {
-            block()
-        } finally {
-            unmockkStatic(BiometricManager::class)
-        }
     }
 
     private fun runPermissionRequestCase(
@@ -434,7 +388,7 @@ class LockScreenTest {
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithText("Inside Main App Content").assertIsDisplayed()
 
-            backgroundAndReturn(lockManager, owner) { now = 59_999L }
+            composeTestRule.backgroundAndReturn(lockManager, owner) { now = 59_999L }
 
             composeTestRule.onNodeWithText("Inside Main App Content").assertIsDisplayed()
             composeTestRule.onNodeWithText("Unlock App").assertDoesNotExist()
@@ -468,30 +422,13 @@ class LockScreenTest {
 
     private fun dialogWindowCount(): Int = composeTestRule.onAllNodes(isDialog(), useUnmergedTree = true).fetchSemanticsNodes().size
 
-    private fun runOnUiAndWait(block: () -> Unit) {
-        composeTestRule.runOnUiThread(block)
-        composeTestRule.waitForIdle()
-    }
-
-    private fun backgroundAndReturn(
-        lockManager: AppLockManager,
-        owner: LifecycleOwner,
-        advanceClock: () -> Unit,
-    ) {
-        runOnUiAndWait {
-            lockManager.onStop(owner)
-            advanceClock()
-            lockManager.onStart(owner)
-        }
-    }
-
     private fun unlockThenLock(
         lockManager: AppLockManager,
         whileUnlocked: () -> Unit = {},
     ) {
-        runOnUiAndWait { lockManager.onUnlockSuccess() }
+        composeTestRule.runOnUiAndWait { lockManager.onUnlockSuccess() }
         whileUnlocked()
-        runOnUiAndWait { lockManager.lock() }
+        composeTestRule.runOnUiAndWait { lockManager.lock() }
     }
 
     private fun openSaveableDialog(title: String) {
@@ -523,14 +460,14 @@ class LockScreenTest {
             }
             unlockThenLock(lockManager)
             if (!openBeforeLock) {
-                runOnUiAndWait { showDialog = true }
+                composeTestRule.runOnUiAndWait { showDialog = true }
             }
 
             assertOnlyLockWindowShown("Content Dialog")
             composeTestRule.onNodeWithText("Delete").assertDoesNotExist()
             assertEquals(0, deletes)
 
-            runOnUiAndWait { lockManager.onUnlockSuccess() }
+            composeTestRule.runOnUiAndWait { lockManager.onUnlockSuccess() }
             composeTestRule.onNodeWithText("Content Dialog").assertIsDisplayed()
         }
     }
@@ -567,7 +504,7 @@ class LockScreenTest {
             assertOnlyLockWindowShown("Delete account?")
             assertEquals(0, deletes)
 
-            runOnUiAndWait { lockManager.onUnlockSuccess() }
+            composeTestRule.runOnUiAndWait { lockManager.onUnlockSuccess() }
             composeTestRule.onNodeWithText("Delete account?").assertIsDisplayed()
         }
     }
@@ -607,7 +544,7 @@ class LockScreenTest {
             assertOnlyLockWindowShown("Saved Dialog")
             composeTestRule.onNodeWithText("Screen B").assertDoesNotExist()
 
-            runOnUiAndWait { lockManager.onUnlockSuccess() }
+            composeTestRule.runOnUiAndWait { lockManager.onUnlockSuccess() }
             assertEquals(
                 "Relock must keep the current route",
                 "b",
@@ -638,10 +575,10 @@ class LockScreenTest {
             }
             openSaveableDialog("Enable Lock Dialog")
 
-            runOnUiAndWait { appLockFlow.value = true }
+            composeTestRule.runOnUiAndWait { appLockFlow.value = true }
             assertOnlyLockWindowShown("Enable Lock Dialog")
 
-            runOnUiAndWait { lockManager.onUnlockSuccess() }
+            composeTestRule.runOnUiAndWait { lockManager.onUnlockSuccess() }
             composeTestRule.onNodeWithText("Enable Lock Dialog").assertIsDisplayed()
         }
     }
@@ -670,11 +607,11 @@ class LockScreenTest {
                     TestContentDialog("Null State Dialog")
                 }
             }
-            runOnUiAndWait { lockManager.onUnlockSuccess() }
+            composeTestRule.runOnUiAndWait { lockManager.onUnlockSuccess() }
             composeTestRule.onNodeWithText("Saved: 0").assertIsDisplayed().performClick()
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithText("Saved: 1").assertIsDisplayed()
-            runOnUiAndWait { showDialog = true }
+            composeTestRule.runOnUiAndWait { showDialog = true }
             composeTestRule.onNodeWithText("Null State Dialog").assertIsDisplayed()
 
             // Simulate transient null emission after unlock
@@ -698,9 +635,7 @@ class LockScreenTest {
     @Test
     fun financeAppWithLockScreen_preservesUnlockStateAcrossCompositionRecreation() {
         withBiometricStatus(BiometricManager.BIOMETRIC_SUCCESS) {
-            val settingsViewModel = mockk<SettingsViewModel>(relaxed = true)
-            every { settingsViewModel.appLockEnabled } returns MutableStateFlow(true)
-            every { settingsViewModel.isSmsIngestionEnabled } returns MutableStateFlow(false)
+            val settingsViewModel = lockScreenSettingsMock(MutableStateFlow(true), MutableStateFlow(false))
             var generation by mutableIntStateOf(0)
 
             composeTestRule.setContent {
@@ -746,10 +681,10 @@ class LockScreenTest {
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithText("Inside Main App Content").assertExists()
 
-            backgroundAndReturn(lockManager, owner) { now = 4_999L }
+            composeTestRule.backgroundAndReturn(lockManager, owner) { now = 4_999L }
             composeTestRule.onNodeWithText("Inside Main App Content").assertExists()
 
-            backgroundAndReturn(lockManager, owner) { now = 10_000L }
+            composeTestRule.backgroundAndReturn(lockManager, owner) { now = 10_000L }
             composeTestRule.onNodeWithText("Unlock App").assertExists()
         }
     }
@@ -771,19 +706,19 @@ class LockScreenTest {
             composeTestRule.waitForIdle()
             assertTrue("Shortcut must not be consumed on a locked cold start", navs.isEmpty())
 
-            runOnUiAndWait { lockManager.onUnlockSuccess() }
+            composeTestRule.runOnUiAndWait { lockManager.onUnlockSuccess() }
             assertEquals(listOf("add_transaction?transactionType=expense"), navs)
 
-            runOnUiAndWait { lockManager.lock() }
-            runOnUiAndWait { pending = MainActivity.ACTION_SEARCH }
+            composeTestRule.runOnUiAndWait { lockManager.lock() }
+            composeTestRule.runOnUiAndWait { pending = MainActivity.ACTION_SEARCH }
             assertEquals("Shortcut must not be consumed after relock", 1, navs.size)
-            runOnUiAndWait { lockManager.onUnlockSuccess() }
+            composeTestRule.runOnUiAndWait { lockManager.onUnlockSuccess() }
             assertEquals(listOf("add_transaction?transactionType=expense", "search_screen"), navs)
 
-            runOnUiAndWait { appLockFlow.value = null }
-            runOnUiAndWait { pending = MainActivity.ACTION_ADD_INCOME }
+            composeTestRule.runOnUiAndWait { appLockFlow.value = null }
+            composeTestRule.runOnUiAndWait { pending = MainActivity.ACTION_ADD_INCOME }
             assertEquals("Shortcut must not be consumed while App Lock state is null", 2, navs.size)
-            runOnUiAndWait { appLockFlow.value = true }
+            composeTestRule.runOnUiAndWait { appLockFlow.value = true }
             assertEquals("add_transaction?transactionType=income", navs.last())
             assertEquals(3, navs.size)
 
@@ -806,15 +741,15 @@ class LockScreenTest {
                     modifier = Modifier.testTag("lockFocusField").onFocusChanged { focusEvents += it.isFocused },
                 )
             }
-            runOnUiAndWait { lockManager.onUnlockSuccess() }
+            composeTestRule.runOnUiAndWait { lockManager.onUnlockSuccess() }
             composeTestRule.onNodeWithTag("lockFocusField").performClick()
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithTag("lockFocusField").assertIsFocused()
 
-            runOnUiAndWait { lockManager.lock() }
+            composeTestRule.runOnUiAndWait { lockManager.lock() }
             assertEquals("Relock must drop content focus", false, focusEvents.last())
 
-            runOnUiAndWait { lockManager.onUnlockSuccess() }
+            composeTestRule.runOnUiAndWait { lockManager.onUnlockSuccess() }
             composeTestRule.onNodeWithTag("lockFocusField").assertIsNotFocused()
         }
     }
@@ -854,22 +789,22 @@ class LockScreenTest {
                         Text("Picked: $picked")
                     }
                 }
-            runOnUiAndWait { lockManager.onUnlockSuccess() }
+            composeTestRule.runOnUiAndWait { lockManager.onUnlockSuccess() }
             composeTestRule.onNodeWithText("Count: 0").performClick()
             composeTestRule.onNodeWithText("Pick").performClick()
             composeTestRule.waitForIdle()
             val requestCode = launches.single { it.second is ActivityResultContracts.GetContent }.first
 
-            backgroundAndReturn(lockManager, owner) { now = elapsedMs }
+            composeTestRule.backgroundAndReturn(lockManager, owner) { now = elapsedMs }
             if (expectRelock) {
                 composeTestRule.onNodeWithText("Unlock App").assertExists()
             } else {
                 composeTestRule.onNodeWithText("Unlock App").assertDoesNotExist()
             }
 
-            runOnUiAndWait { registry.dispatchResult(requestCode, Uri.parse(pickedUri)) }
+            composeTestRule.runOnUiAndWait { registry.dispatchResult(requestCode, Uri.parse(pickedUri)) }
             if (expectRelock) {
-                runOnUiAndWait { lockManager.onUnlockSuccess() }
+                composeTestRule.runOnUiAndWait { lockManager.onUnlockSuccess() }
             }
 
             composeTestRule.onNodeWithText("Count: 1").assertExists()
