@@ -54,6 +54,7 @@ import io.pm.finlight.Tag
 import io.pm.finlight.data.model.SpendingAnalysisItem
 import io.pm.finlight.ui.components.GlassPanel
 import io.pm.finlight.ui.components.PrivacyAwareText
+import io.pm.finlight.ui.navigation.ReportDrilldownRoutes
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.di.FinlightViewModelFactory
@@ -61,7 +62,6 @@ import io.pm.finlight.ui.viewmodel.AnalysisDimension
 import io.pm.finlight.ui.viewmodel.AnalysisTimePeriod
 import io.pm.finlight.ui.viewmodel.AnalysisUiState
 import io.pm.finlight.ui.viewmodel.AnalysisViewModel
-import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.ZoneId
@@ -204,7 +204,6 @@ fun AnalysisScreen(navController: NavController) {
                         AnalysisItemRow(
                             item = item,
                             onClick = {
-                                val encodedName = URLEncoder.encode(item.dimensionName, "UTF-8")
                                 val (start, end) =
                                     viewModel.run {
                                         val (s, e) =
@@ -216,7 +215,13 @@ fun AnalysisScreen(navController: NavController) {
                                         s to e
                                     }
                                 navController.navigate(
-                                    "analysis_detail_screen/${uiState.selectedDimension.name}/${item.dimensionId}/$start/$end?title=$encodedName",
+                                    ReportDrilldownRoutes.analysisDetail(
+                                        uiState.selectedDimension,
+                                        item.dimensionId,
+                                        start,
+                                        end,
+                                        item.dimensionName,
+                                    ),
                                 )
                             },
                         )
