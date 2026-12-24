@@ -2,33 +2,43 @@ package io.pm.finlight.ui.auth
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.core.app.ActivityOptionsCompat
@@ -39,6 +49,7 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -48,8 +59,10 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
+import io.pm.finlight.MainActivity
 import io.pm.finlight.TestApplication
 import io.pm.finlight.di.ServiceLocator
+import io.pm.finlight.ui.ShortcutActionEffect
 import io.pm.finlight.ui.viewmodel.SettingsViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
@@ -82,26 +95,29 @@ class LockScreenTest {
         appLockFlow: MutableStateFlow<Boolean?> = MutableStateFlow(appLockEnabled),
         capturedPermissions: MutableList<List<String>>? = null,
         restorationTester: StateRestorationTester? = null,
+        launchedRequests: MutableList<Pair<Int, ActivityResultContract<*, *>>>? = null,
         content: @Composable () -> Unit = { Text("Inside Main App Content") },
-    ) {
+    ): ActivityResultRegistry {
         val settingsViewModel = mockk<SettingsViewModel>(relaxed = true)
         every { settingsViewModel.appLockEnabled } returns appLockFlow
         every { settingsViewModel.isSmsIngestionEnabled } returns smsIngestionFlow
 
+        val registry =
+            object : ActivityResultRegistry() {
+                override fun <I, O> onLaunch(
+                    requestCode: Int,
+                    contract: ActivityResultContract<I, O>,
+                    input: I,
+                    options: ActivityOptionsCompat?,
+                ) {
+                    val permissions = (input as? Array<*>)?.filterIsInstance<String>().orEmpty()
+                    capturedPermissions?.add(permissions)
+                    launchedRequests?.add(requestCode to contract)
+                }
+            }
         val registryOwner =
             object : ActivityResultRegistryOwner {
-                override val activityResultRegistry =
-                    object : ActivityResultRegistry() {
-                        override fun <I, O> onLaunch(
-                            requestCode: Int,
-                            contract: ActivityResultContract<I, O>,
-                            input: I,
-                            options: ActivityOptionsCompat?,
-                        ) {
-                            val permissions = (input as? Array<*>)?.filterIsInstance<String>().orEmpty()
-                            capturedPermissions?.add(permissions)
-                        }
-                    }
+                override val activityResultRegistry = registry
             }
 
         val root: @Composable () -> Unit = {
@@ -118,6 +134,7 @@ class LockScreenTest {
         } else {
             composeTestRule.setContent(root)
         }
+        return registry
     }
 
     private fun withBiometricStatus(
@@ -387,12 +404,7 @@ class LockScreenTest {
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithText("Inside Main App Content").assertIsDisplayed()
 
-            composeTestRule.runOnUiThread {
-                lockManager.onStop(owner)
-                now = 59_999L
-                lockManager.onStart(owner)
-            }
-            composeTestRule.waitForIdle()
+            backgroundAndReturn(lockManager, owner) { now = 59_999L }
 
             composeTestRule.onNodeWithText("Inside Main App Content").assertIsDisplayed()
             composeTestRule.onNodeWithText("Unlock App").assertDoesNotExist()
@@ -429,6 +441,18 @@ class LockScreenTest {
     private fun runOnUiAndWait(block: () -> Unit) {
         composeTestRule.runOnUiThread(block)
         composeTestRule.waitForIdle()
+    }
+
+    private fun backgroundAndReturn(
+        lockManager: AppLockManager,
+        owner: LifecycleOwner,
+        advanceClock: () -> Unit,
+    ) {
+        runOnUiAndWait {
+            lockManager.onStop(owner)
+            advanceClock()
+            lockManager.onStart(owner)
+        }
     }
 
     private fun unlockThenLock(
@@ -523,12 +547,15 @@ class LockScreenTest {
         withBiometricStatus(BiometricManager.BIOMETRIC_SUCCESS) {
             val lockManager = AppLockManager(autoLockTimeoutMs = 0L) { 0L }
             val entryViewModels = mutableListOf<EntryScopedViewModel>()
+            var currentNavController: NavHostController? = null
 
             setFinanceAppContent(appLockEnabled = true, appLockManager = lockManager) {
                 val navController = rememberNavController()
+                SideEffect { currentNavController = navController }
                 NavHost(navController = navController, startDestination = "a") {
+                    // Click-driven navigation, so a navigation reset after relock lands on "a", not "b".
                     composable("a") {
-                        LaunchedEffect(Unit) { navController.navigate("b") }
+                        Button(onClick = { navController.navigate("b") }) { Text("Go to B") }
                     }
                     composable("b") {
                         val entryViewModel: EntryScopedViewModel = viewModel()
@@ -541,6 +568,8 @@ class LockScreenTest {
                 }
             }
             unlockThenLock(lockManager) {
+                composeTestRule.onNodeWithText("Go to B").performClick()
+                composeTestRule.waitForIdle()
                 composeTestRule.onNodeWithText("Screen B").assertExists()
                 openSaveableDialog("Saved Dialog")
             }
@@ -549,6 +578,11 @@ class LockScreenTest {
             composeTestRule.onNodeWithText("Screen B").assertDoesNotExist()
 
             runOnUiAndWait { lockManager.onUnlockSuccess() }
+            assertEquals(
+                "Relock must keep the current route",
+                "b",
+                currentNavController?.currentBackStackEntry?.destination?.route,
+            )
             composeTestRule.onNodeWithText("Screen B").assertExists()
             composeTestRule.onNodeWithText("Saved Dialog").assertIsDisplayed()
             assertSame(
@@ -682,21 +716,134 @@ class LockScreenTest {
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithText("Inside Main App Content").assertExists()
 
-            composeTestRule.runOnUiThread {
-                lockManager.onStop(owner)
-                now = 4_999L
-                lockManager.onStart(owner)
-            }
-            composeTestRule.waitForIdle()
+            backgroundAndReturn(lockManager, owner) { now = 4_999L }
             composeTestRule.onNodeWithText("Inside Main App Content").assertExists()
 
-            composeTestRule.runOnUiThread {
-                lockManager.onStop(owner)
-                now = 10_000L
-                lockManager.onStart(owner)
+            backgroundAndReturn(lockManager, owner) { now = 10_000L }
+            composeTestRule.onNodeWithText("Unlock App").assertExists()
+        }
+    }
+
+    @Test
+    fun financeAppWithLockScreen_defersShortcutUntilUnlockAndNeverComposesContentWhileObscured() {
+        withBiometricStatus(BiometricManager.BIOMETRIC_SUCCESS) {
+            val lockManager = AppLockManager(autoLockTimeoutMs = 0L) { 0L }
+            val appLockFlow = MutableStateFlow<Boolean?>(true)
+            var pending by mutableStateOf<String?>(MainActivity.ACTION_ADD_EXPENSE)
+            val navs = mutableListOf<String>()
+            val observed = mutableListOf<Boolean>()
+
+            setFinanceAppContent(appLockEnabled = true, appLockManager = lockManager, appLockFlow = appLockFlow) {
+                val obscured = LocalAppContentObscured.current
+                SideEffect { observed += obscured }
+                ShortcutActionEffect(pending, { navs += it }, { pending = null })
             }
             composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithText("Unlock App").assertExists()
+            assertTrue("Shortcut must not be consumed on a locked cold start", navs.isEmpty())
+
+            runOnUiAndWait { lockManager.onUnlockSuccess() }
+            assertEquals(listOf("add_transaction?transactionType=expense"), navs)
+
+            runOnUiAndWait { lockManager.lock() }
+            runOnUiAndWait { pending = MainActivity.ACTION_SEARCH }
+            assertEquals("Shortcut must not be consumed after relock", 1, navs.size)
+            runOnUiAndWait { lockManager.onUnlockSuccess() }
+            assertEquals(listOf("add_transaction?transactionType=expense", "search_screen"), navs)
+
+            runOnUiAndWait { appLockFlow.value = null }
+            runOnUiAndWait { pending = MainActivity.ACTION_ADD_INCOME }
+            assertEquals("Shortcut must not be consumed while App Lock state is null", 2, navs.size)
+            runOnUiAndWait { appLockFlow.value = true }
+            assertEquals("add_transaction?transactionType=income", navs.last())
+            assertEquals(3, navs.size)
+
+            assertTrue("Content must have composed after unlock", observed.isNotEmpty())
+            assertTrue("Composed content must never observe an obscured state", observed.none { it })
+        }
+    }
+
+    @Test
+    fun financeAppWithLockScreen_dropsContentFocusOnRelock() {
+        withBiometricStatus(BiometricManager.BIOMETRIC_SUCCESS) {
+            val lockManager = AppLockManager(autoLockTimeoutMs = 0L) { 0L }
+            val focusEvents = mutableListOf<Boolean>()
+
+            setFinanceAppContent(appLockEnabled = true, appLockManager = lockManager) {
+                var text by rememberSaveable { mutableStateOf("") }
+                BasicTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = Modifier.testTag("lockFocusField").onFocusChanged { focusEvents += it.isFocused },
+                )
+            }
+            runOnUiAndWait { lockManager.onUnlockSuccess() }
+            composeTestRule.onNodeWithTag("lockFocusField").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("lockFocusField").assertIsFocused()
+
+            runOnUiAndWait { lockManager.lock() }
+            assertEquals("Relock must drop content focus", false, focusEvents.last())
+
+            runOnUiAndWait { lockManager.onUnlockSuccess() }
+            composeTestRule.onNodeWithTag("lockFocusField").assertIsNotFocused()
+        }
+    }
+
+    @Test
+    fun financeAppWithLockScreen_appliesPickerResultAndKeepsStateWithinGraceTimeout() {
+        assertPickerResultSurvivesBackground(elapsedMs = 59_999L, expectRelock = false)
+    }
+
+    @Test
+    fun financeAppWithLockScreen_appliesPickerResultAndKeepsStateAfterGraceTimeoutRelock() {
+        assertPickerResultSurvivesBackground(elapsedMs = AppLockManager.DEFAULT_AUTO_LOCK_TIMEOUT_MS, expectRelock = true)
+    }
+
+    private fun assertPickerResultSurvivesBackground(
+        elapsedMs: Long,
+        expectRelock: Boolean,
+    ) {
+        withBiometricStatus(BiometricManager.BIOMETRIC_SUCCESS) {
+            var now = 0L
+            val lockManager = AppLockManager(elapsedTimeProvider = { now })
+            val owner: LifecycleOwner = mockk(relaxed = true)
+            val launches = mutableListOf<Pair<Int, ActivityResultContract<*, *>>>()
+            val pickedUri = "content://media/external/images/1"
+
+            val registry =
+                setFinanceAppContent(appLockEnabled = true, appLockManager = lockManager, launchedRequests = launches) {
+                    Column {
+                        var count by rememberSaveable { mutableIntStateOf(0) }
+                        var picked by rememberSaveable { mutableStateOf("none") }
+                        val launcher =
+                            rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) {
+                                picked = it?.toString() ?: "null"
+                            }
+                        Button(onClick = { count++ }) { Text("Count: $count") }
+                        Button(onClick = { launcher.launch("image/*") }) { Text("Pick") }
+                        Text("Picked: $picked")
+                    }
+                }
+            runOnUiAndWait { lockManager.onUnlockSuccess() }
+            composeTestRule.onNodeWithText("Count: 0").performClick()
+            composeTestRule.onNodeWithText("Pick").performClick()
+            composeTestRule.waitForIdle()
+            val requestCode = launches.single { it.second is ActivityResultContracts.GetContent }.first
+
+            backgroundAndReturn(lockManager, owner) { now = elapsedMs }
+            if (expectRelock) {
+                composeTestRule.onNodeWithText("Unlock App").assertExists()
+            } else {
+                composeTestRule.onNodeWithText("Unlock App").assertDoesNotExist()
+            }
+
+            runOnUiAndWait { registry.dispatchResult(requestCode, Uri.parse(pickedUri)) }
+            if (expectRelock) {
+                runOnUiAndWait { lockManager.onUnlockSuccess() }
+            }
+
+            composeTestRule.onNodeWithText("Count: 1").assertExists()
+            composeTestRule.onNodeWithText("Picked: $pickedUri").assertExists()
         }
     }
 

@@ -1,8 +1,10 @@
 package io.pm.finlight.ui.screens.transactiondetail
 
 import android.graphics.Color as AndroidColor
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.EaseOutCubic
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.TwoWayConverter
+import androidx.compose.animation.core.animateValueAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -67,6 +69,12 @@ import io.pm.finlight.utils.FormatUtils
 import java.util.Date
 import kotlin.math.abs
 
+private val AmountDoubleVectorConverter: TwoWayConverter<Double, AnimationVector1D> =
+    TwoWayConverter(
+        convertToVector = { AnimationVector1D(it.toFloat()) },
+        convertFromVector = { it.value.toDouble() },
+    )
+
 @Composable
 fun TransactionSpotlightHeader(
     details: TransactionDetails,
@@ -94,8 +102,11 @@ fun TransactionSpotlightHeader(
     val categoryColor = CategoryIconHelper.getIconBackgroundColor(displayCategory.colorKey)
     val dateFormatter = remember { FormatUtils.fullDateTimeFormatter }
 
-    val animatedAmount by animateFloatAsState(
-        targetValue = abs(details.transaction.amount).toFloat(),
+    // Animate the Double itself so the first and settled values are exact (#523); only in-flight
+    // frames pass through Float.
+    val animatedAmount by animateValueAsState(
+        targetValue = abs(details.transaction.amount),
+        typeConverter = AmountDoubleVectorConverter,
         animationSpec = tween(1500, easing = EaseOutCubic),
         label = "AmountAnimation",
     )
