@@ -12,6 +12,9 @@ import io.pm.finlight.*
 import io.pm.finlight.core.*
 import io.pm.finlight.data.db.AppDatabase
 import io.pm.finlight.data.db.entity.MergeType
+import io.pm.finlight.domain.usecase.ManageReimbursementUseCase
+import io.pm.finlight.domain.usecase.ReimbursedNetIncomeMergeException
+import io.pm.finlight.utils.TestDispatcherProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -27,6 +30,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import kotlin.test.assertFailsWith
 import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -62,6 +66,9 @@ class TransactionViewModelIntegrationTest : BaseViewModelTest() {
             Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
                 .allowMainThreadQueries() // Allowed for testing
                 .build()
+        // TransactionViewModel's default ManageReimbursementUseCase resolves AppDatabase.getInstance through
+        // ServiceLocator; point it at this in-memory database instead of relying on another test's instance.
+        AppDatabase.setTestInstance(db)
 
         // 2. Initialize Mock Repositories
         settingsRepository = mockk(relaxed = true)
@@ -403,6 +410,92 @@ class TransactionViewModelIntegrationTest : BaseViewModelTest() {
             assertFalse(
                 "SMS hash should be removed from deny-list after unmerge",
                 db.deletedSmsHashDao().getAllHashes().contains("undo_hash_A"),
+            )
+        }
+
+    // ── Issue #519 F4: reimbursed anchors keep the signed reimbursement convention ──
+
+    private suspend fun insertTransaction(
+        description: String,
+        amount: Double,
+        type: TransactionType,
+    ): Int =
+        transactionRepository.insertTransactionWithTagsAndImages(
+            Transaction(
+                description = description,
+                amount = amount,
+                date = System.currentTimeMillis(),
+                accountId = 1,
+                categoryId = 1,
+                notes = null,
+                transactionType = type,
+            ),
+            emptySet(),
+            emptyList(),
+        ).toInt()
+
+    /** Seeds an EXPENSE of [expenseAmount] with a linked INCOME reimbursement of [reimbursedAmount]; returns the expense id. */
+    private suspend fun seedReimbursedAnchor(
+        expenseAmount: Double,
+        reimbursedAmount: Double,
+    ): Int {
+        db.accountDao().insert(Account(id = 1, name = "Test Wallet", type = "Wallet"))
+        db.categoryDao().insert(Category(id = 1, name = "Food", iconKey = "food", colorKey = "red"))
+        val anchorId = insertTransaction("Reimbursed Anchor", expenseAmount, TransactionType.EXPENSE)
+        val reimbursementId = insertTransaction("Reimbursement", reimbursedAmount, TransactionType.INCOME)
+        ManageReimbursementUseCase(
+            transactionQueryDao = db.transactionQueryDao(),
+            transactionWriteDao = db.transactionWriteDao(),
+            transactionReimbursementDao = db.transactionReimbursementDao(),
+            db = db,
+            dispatcherProvider = TestDispatcherProvider(testDispatcher),
+        ).linkReimbursement(incomeId = reimbursementId, expenseId = anchorId)
+        return anchorId
+    }
+
+    private suspend fun assertAnchor(
+        anchorId: Int,
+        amount: Double,
+    ) {
+        val anchor = transactionRepository.getTransactionSync(anchorId)!!
+        assertEquals(amount, anchor.amount, 0.001)
+        assertEquals(TransactionType.EXPENSE, anchor.transactionType)
+    }
+
+    @Test
+    fun `integration manualMerge rejects reimbursed anchor whose merged result is net income and leaves data intact`() =
+        runTest {
+            val anchorId = seedReimbursedAnchor(expenseAmount = 30.0, reimbursedAmount = 20.0)
+            assertAnchor(anchorId, 10.0)
+            val childId = insertTransaction("Big Income", 100.0, TransactionType.INCOME)
+
+            assertFailsWith<ReimbursedNetIncomeMergeException> {
+                mergeTransactionsUseCase.manualMerge(anchorId, listOf(childId))
+            }
+
+            assertAnchor(anchorId, 10.0)
+            assertNotNull("Child must survive a rejected merge", transactionRepository.getTransactionSync(childId))
+            assertTrue("No merge record may be written", db.mergeRecordDao().getAll().isEmpty())
+
+            mergeTransactionsUseCase.unmerge(anchorId)
+            assertAnchor(anchorId, 10.0)
+        }
+
+    @Test
+    fun `integration manualMerge then unmerge with reimbursed anchor and net expense restores exact original amount`() =
+        runTest {
+            val anchorId = seedReimbursedAnchor(expenseAmount = 100.0, reimbursedAmount = 30.0)
+            assertAnchor(anchorId, 70.0)
+            val childId = insertTransaction("Extra Expense", 40.0, TransactionType.EXPENSE)
+
+            mergeTransactionsUseCase.manualMerge(anchorId, listOf(childId))
+            assertAnchor(anchorId, 110.0)
+
+            mergeTransactionsUseCase.unmerge(anchorId)
+            assertAnchor(anchorId, 70.0)
+            assertNotNull(
+                "Child must be re-inserted",
+                db.transactionQueryDao().getAllTransactionsSimple().first().find { it.description == "Extra Expense" },
             )
         }
 }

@@ -43,6 +43,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -2846,4 +2847,194 @@ class DataExportServiceTest : BaseViewModelTest() {
             assertTrue(DataExportService.createBackupSnapshot(context))
             assertEquals(0, fake.firstLaunchReads)
         }
+
+    // --- Issue #519 F1: every Room read of a backup comes from one consistent snapshot ---
+
+    /**
+     * Stubs every DAO read used by [DataExportService.buildBackupData] with empty results and records the
+     * name of each read that happens while [isInTransaction] is false. Flow reads are recorded when the flow
+     * is collected, not when the DAO method is called.
+     */
+    private fun stubBackupReadsRecordingOutsideTransaction(isInTransaction: () -> Boolean): List<String> {
+        val outside = mutableListOf<String>()
+
+        fun <T> read(
+            name: String,
+            value: T,
+        ): T {
+            if (!isInTransaction()) outside += name
+            return value
+        }
+
+        fun <T> readFlow(
+            name: String,
+            value: T,
+        ) = flow { emit(read(name, value)) }
+
+        coEvery { transactionQueryDao.getAllTransactionsSimple() } returns readFlow("transactions", emptyList())
+        coEvery { accountDao.getAllAccountsSnapshot() } answers { read("accounts", emptyList()) }
+        coEvery { categoryDao.getAllCategoriesSnapshot() } answers { read("categories", emptyList()) }
+        coEvery { budgetDao.getAllBudgets() } returns readFlow("budgets", emptyList())
+        coEvery { merchantMappingDao.getAllMappings() } returns readFlow("merchantMappings", emptyList())
+        coEvery { splitTransactionDao.getAllSplits() } returns readFlow("splits", emptyList())
+        coEvery { customSmsRuleDao.getAllRulesList() } answers { read("customSmsRules", emptyList()) }
+        coEvery { merchantRenameRuleDao.getAllRulesList() } answers { read("merchantRenameRules", emptyList()) }
+        coEvery { merchantCategoryMappingDao.getAll() } answers { read("merchantCategoryMappings", emptyList()) }
+        coEvery { ignoreRuleDao.getAllList() } answers { read("ignoreRules", emptyList()) }
+        coEvery { smsParseTemplateDao.getAllTemplates() } answers { read("smsParseTemplates", emptyList()) }
+        coEvery { tagDao.getAllTagsList() } answers { read("tags", emptyList()) }
+        coEvery { transactionQueryDao.getAllCrossRefs() } answers { read("crossRefs", emptyList()) }
+        coEvery { goalDao.getAll() } answers { read("goals", emptyList()) }
+        coEvery { goalContributionDao.getAll() } answers { read("goalContributions", emptyList()) }
+        coEvery { goalTransactionLinkDao.getAll() } answers { read("goalTransactionLinks", emptyList()) }
+        coEvery { tripDao.getAll() } answers { read("trips", emptyList()) }
+        coEvery { accountAliasDao.getAll() } answers { read("accountAliases", emptyList()) }
+        coEvery { transactionQueryDao.getAllImages() } answers { read("images", emptyList()) }
+        coEvery { recurringPatternDao.getAllPatterns() } answers { read("recurringPatterns", emptyList()) }
+        coEvery { recurringTransactionDao.getAllRulesList() } answers { read("recurringTransactions", emptyList()) }
+        coEvery { deletedSmsHashDao.getAll() } answers { read("deletedSmsHashes", emptyList()) }
+        coEvery { mergeRecordDao.getAll() } answers { read("mergeRecords", emptyList()) }
+        return outside
+    }
+
+    @Test
+    fun `buildBackupData reads every Room table inside a single transaction`() =
+        runTest {
+            var inTransaction = false
+            var transactionCount = 0
+            coEvery { any<AppDatabase>().withTransaction<Any?>(any()) } coAnswers {
+                transactionCount++
+                inTransaction = true
+                try {
+                    secondArg<suspend () -> Any?>()()
+                } finally {
+                    inTransaction = false
+                }
+            }
+            val readsOutside = stubBackupReadsRecordingOutsideTransaction { inTransaction }
+
+            DataExportService.buildBackupData(context)
+
+            assertEquals(emptyList<String>(), readsOutside)
+            assertEquals(1, transactionCount)
+        }
+
+    // --- Issue #519 F2: text cells that start with a formula trigger are exported as literal text ---
+
+    private fun csvDetails(
+        id: Int,
+        description: String,
+        account: String? = "Savings",
+        category: String? = "Food",
+        notes: String? = null,
+        isSplit: Boolean = false,
+    ) = TransactionDetails(
+        transaction =
+            Transaction(
+                id = id,
+                description = description,
+                amount = 150.0,
+                date = 1672531200000L,
+                accountId = 1,
+                categoryId = 1,
+                notes = notes,
+                isSplit = isSplit,
+                transactionType = TransactionType.EXPENSE,
+                isExcluded = false,
+            ),
+        images = emptyList(),
+        accountName = account,
+        categoryName = category,
+        categoryIconKey = null,
+        categoryColorKey = null,
+        tagNames = null,
+    )
+
+    /** Exports [rows] as CSV and returns every data row split into cells (no field in these tests contains a comma). */
+    private suspend fun exportCsvCells(
+        vararg rows: TransactionDetails,
+        tags: Map<Int, List<String>> = emptyMap(),
+        splits: Map<Int, List<SplitTransactionDetails>> = emptyMap(),
+    ): List<List<String>> {
+        coEvery { transactionQueryDao.getAllTransactions() } returns flowOf(rows.toList())
+        rows.forEach { row ->
+            val id = row.transaction.id
+            coEvery { transactionQueryDao.getTagsForTransactionSimple(id) } returns
+                tags[id].orEmpty().mapIndexed { index, name -> Tag(id = index + 1, name = name) }
+            coEvery { splitTransactionDao.getSplitsForParentSimple(id) } returns splits[id].orEmpty()
+        }
+        val csv = DataExportService.exportToCsvString(context)!!
+        return csv.split("\n").drop(1).filter { it.isNotEmpty() }.map { it.split(',') }
+    }
+
+    @Test
+    fun `exportToCsvString neutralises formula triggers in text columns on parent split child and regular rows`() =
+        runTest {
+            val regular = csvDetails(id = 1, description = "=1+1", account = "@acct", category = "+cat", notes = "-paid in cash")
+            val parent = csvDetails(id = 2, description = "\tTab", isSplit = true)
+            val child =
+                SplitTransactionDetails(
+                    SplitTransaction(id = 1, parentTransactionId = 2, amount = 150.0, categoryId = 2, notes = "=SUM(A1)"),
+                    "-Split Cat",
+                    null,
+                    null,
+                )
+
+            val rows = exportCsvCells(regular, parent, tags = mapOf(1 to listOf("=tag")), splits = mapOf(2 to listOf(child)))
+
+            val formattedDate = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(1672531200000L))
+            assertEquals(
+                listOf("1", "", formattedDate, "'=1+1", "150.0", "expense", "'+cat", "'@acct", "'-paid in cash", "false", "'=tag"),
+                rows[0],
+            )
+            assertEquals(
+                listOf("2", "", formattedDate, "'\tTab", "150.0", "expense", "Split Transaction", "Savings", "", "false", ""),
+                rows[1],
+            )
+            assertEquals(
+                listOf("", "2", formattedDate, "'=SUM(A1)", "150.0", "expense", "'-Split Cat", "Savings", "'=SUM(A1)", "false", ""),
+                rows[2],
+            )
+        }
+
+    @Test
+    fun `exportToCsvString keeps safe apostrophes and empty values and quotes carriage returns`() =
+        runTest {
+            val csv =
+                exportCsvCells(
+                    csvDetails(id = 1, description = "'Tis", notes = ""),
+                    csvDetails(id = 2, description = "'", notes = "'=x"),
+                    csvDetails(id = 3, description = "''=y", notes = "a\rb"),
+                )
+
+            assertEquals(listOf("'Tis", ""), listOf(csv[0][3], csv[0][8]))
+            assertEquals(listOf("'", "''=x"), listOf(csv[1][3], csv[1][8]))
+            assertEquals(listOf("'''=y", "\"a\rb\""), listOf(csv[2][3], csv[2][8]))
+        }
+
+    @Test
+    fun `restoreCsvFormulaField removes only the apostrophe added before a formula trigger`() {
+        val cases =
+            mapOf(
+                "'=x" to "=x",
+                "'-x" to "-x",
+                "'@x" to "@x",
+                "'+x" to "+x",
+                "'\tx" to "\tx",
+                "'\rx" to "\rx",
+                "''=x" to "'=x",
+                "'''=x" to "''=x",
+                "''Tis" to "''Tis",
+                "''" to "''",
+                "'Tis" to "'Tis",
+                "'" to "'",
+                "plain" to "plain",
+                "=x" to "=x",
+                "" to "",
+            )
+
+        cases.forEach { (input, expected) ->
+            assertEquals(expected, DataExportService.restoreCsvFormulaField(input), "input=$input")
+        }
+    }
 }

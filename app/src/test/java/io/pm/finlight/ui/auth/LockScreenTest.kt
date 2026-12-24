@@ -60,11 +60,15 @@ import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import io.pm.finlight.MainActivity
+import io.pm.finlight.SecuritySettingsRepository
 import io.pm.finlight.TestApplication
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.ui.ShortcutActionEffect
 import io.pm.finlight.ui.viewmodel.SettingsViewModel
+import io.pm.finlight.utils.throwingPreferencesDataStore
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -173,6 +177,32 @@ class LockScreenTest {
             unmockkStatic(ContextCompat::class)
         }
         return captured
+    }
+
+    /** Issue #519 F3: feeds the lock gate from a SecuritySettingsRepository whose DataStore read throws. */
+    private fun setFinanceAppContentWithUnreadableAppLockSetting(biometricStatus: Int) {
+        val appLockFlow = MutableStateFlow<Boolean?>(null)
+        appLockFlow.value = runBlocking { SecuritySettingsRepository(throwingPreferencesDataStore()).getAppLockEnabled().first() }
+        withBiometricStatus(biometricStatus) {
+            setFinanceAppContent(appLockEnabled = null, appLockFlow = appLockFlow)
+            composeTestRule.waitForIdle()
+        }
+    }
+
+    @Test
+    fun financeAppWithLockScreen_hidesContentWhenAppLockSettingIsUnreadableAndDeviceCanAuthenticate() {
+        setFinanceAppContentWithUnreadableAppLockSetting(BiometricManager.BIOMETRIC_SUCCESS)
+
+        composeTestRule.onNodeWithText("Inside Main App Content").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Unlock App").assertExists()
+    }
+
+    @Test
+    fun financeAppWithLockScreen_showsContentWhenAppLockSettingIsUnreadableButNoCredentialEnrolled() {
+        setFinanceAppContentWithUnreadableAppLockSetting(BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED)
+
+        composeTestRule.onNodeWithText("Inside Main App Content").assertExists()
+        composeTestRule.onNodeWithText("Unlock App").assertDoesNotExist()
     }
 
     @Test

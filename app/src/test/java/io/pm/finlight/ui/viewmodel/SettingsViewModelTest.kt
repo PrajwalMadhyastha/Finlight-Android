@@ -38,9 +38,11 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -319,41 +321,49 @@ class SettingsViewModelTest : BaseViewModelTest() {
                 ,,2025-10-09 11:00:00,Groceries,2000.0,expense,NewCategory,NewAccount,,false,
                 ,,invalid-date,Stuff,10.0,expense,Food,Savings,,false,
                 """.trimIndent()
-            val mockUri: Uri = Uri.parse("content://test/test.csv")
+            val report = validateCsv(csvContent)
 
-            // FIX: Use Robolectric's shadowOf to mock the ContentResolver correctly.
-            val shadowContentResolver = shadowOf(applicationContext.contentResolver)
-            shadowContentResolver.registerInputStream(mockUri, ByteArrayInputStream(csvContent.toByteArray()))
+            assertEquals(3, report.totalRowCount)
+            assertEquals(3, report.reviewableRows.size)
+            assertEquals(CsvRowStatus.VALID, report.reviewableRows[0].status)
+            assertEquals(CsvRowStatus.NEEDS_BOTH_CREATION, report.reviewableRows[1].status)
+            assertEquals(CsvRowStatus.INVALID_DATE, report.reviewableRows[2].status)
+        }
 
-            `when`(accountRepository.getAllAccountsSnapshot()).thenReturn(listOf(Account(1, "Savings", "Bank")))
-            `when`(categoryRepository.getAllCategoriesSnapshot()).thenReturn(listOf(Category(1, "Food", "", "")))
+    /** Registers [csvContent] as a content URI, runs [SettingsViewModel.validateCsvFile] and returns its report. */
+    private suspend fun TestScope.validateCsv(
+        csvContent: String,
+        accounts: List<Account> = listOf(Account(1, "Savings", "Bank")),
+    ): CsvValidationReport {
+        val mockUri: Uri = Uri.parse("content://test/test.csv")
+        shadowOf(applicationContext.contentResolver).registerInputStream(mockUri, ByteArrayInputStream(csvContent.toByteArray()))
+        `when`(accountRepository.getAllAccountsSnapshot()).thenReturn(accounts)
+        `when`(categoryRepository.getAllCategoriesSnapshot()).thenReturn(listOf(Category(1, "Food", "", "")))
+        initializeViewModel()
 
-            initializeViewModel()
+        viewModel.validateCsvFile(mockUri)
+        advanceUntilIdle()
 
-            // Act
-            viewModel.validateCsvFile(mockUri)
-            advanceUntilIdle()
+        return viewModel.csvValidationReport.filterNotNull().first()
+    }
 
-            // Assert
-            viewModel.csvValidationReport.test {
-                var report = awaitItem()
-                while (report == null) {
-                    report = awaitItem()
-                }
-                assertNotNull(report) // This should now pass.
-                assertEquals(3, report!!.totalRowCount)
-                assertEquals(3, report.reviewableRows.size)
+    @Test
+    fun `validateCsvFile restores neutralised formula fields and keeps genuine apostrophes`() =
+        runTest {
+            val csvContent =
+                """
+                Id,ParentId,Date,Description,Amount,Type,Category,Account,Notes,IsExcluded,Tags
+                ,,2025-10-09 10:00:00,'=1+1,150.0,expense,Food,'@acct,'-paid in cash,false,'Tis
+                """.trimIndent()
 
-                val validRow = report.reviewableRows[0]
-                assertEquals(CsvRowStatus.VALID, validRow.status)
+            val report = validateCsv(csvContent, accounts = listOf(Account(1, "@acct", "Bank")))
 
-                val newItemsRow = report.reviewableRows[1]
-                assertEquals(CsvRowStatus.NEEDS_BOTH_CREATION, newItemsRow.status)
-
-                val invalidDateRow = report.reviewableRows[2]
-                assertEquals(CsvRowStatus.INVALID_DATE, invalidDateRow.status)
-                cancelAndIgnoreRemainingEvents()
-            }
+            val row = report.reviewableRows.single()
+            assertEquals(CsvRowStatus.VALID, row.status)
+            assertEquals("=1+1", row.rowData[3])
+            assertEquals("@acct", row.rowData[7])
+            assertEquals("-paid in cash", row.rowData[8])
+            assertEquals("'Tis", row.rowData[10])
         }
 
     @Test
