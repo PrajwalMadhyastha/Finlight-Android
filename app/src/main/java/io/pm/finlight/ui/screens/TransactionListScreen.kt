@@ -49,12 +49,12 @@ import io.pm.finlight.ui.components.ShareSnapshotSheet
 import io.pm.finlight.ui.components.ReviewMergeBottomSheet
 import io.pm.finlight.ui.components.TransactionList
 import io.pm.finlight.ui.components.pagerTabIndicatorOffset
+import io.pm.finlight.ui.navigation.ReportDrilldownRoutes
 import io.pm.finlight.ui.theme.LocalPrivacyMode
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.utils.FormatUtils
 import kotlinx.coroutines.launch
-import java.net.URLEncoder
 import java.text.NumberFormat
 import java.util.*
 import kotlin.math.roundToLong
@@ -156,8 +156,7 @@ fun TransactionListScreen(
                         onCategoryClick = { categorySpendingItem ->
                             val month = selectedMonth.get(Calendar.MONTH) + 1
                             val year = selectedMonth.get(Calendar.YEAR)
-                            val encodedCategoryName = URLEncoder.encode(categorySpendingItem.categoryName, "UTF-8")
-                            navController.navigate("category_detail/$encodedCategoryName/$month/$year")
+                            navController.navigate(ReportDrilldownRoutes.categoryDetail(categorySpendingItem.categoryName, month, year))
                         },
                     )
                 2 ->
@@ -166,8 +165,7 @@ fun TransactionListScreen(
                         onMerchantClick = { merchantSpendingSummary ->
                             val month = selectedMonth.get(Calendar.MONTH) + 1
                             val year = selectedMonth.get(Calendar.YEAR)
-                            val encodedMerchantName = URLEncoder.encode(merchantSpendingSummary.merchantName, "UTF-8")
-                            navController.navigate("merchant_detail/$encodedMerchantName/$month/$year")
+                            navController.navigate(ReportDrilldownRoutes.merchantDetail(merchantSpendingSummary.merchantName, month, year))
                         },
                     )
             }
