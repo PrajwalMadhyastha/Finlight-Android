@@ -85,8 +85,27 @@ class DataSettingsScreenTest {
 
         composeTestRule.onNodeWithText("Your local snapshot is ready.", substring = true).assertExists()
         composeTestRule.onNodeWithText("receipt photos are excluded from cloud backup", substring = true).assertExists()
-        composeTestRule.onNodeWithText("phone-to-phone transfer", substring = true).assertExists()
+        composeTestRule
+            .onNode(hasText("phone-to-phone transfer", substring = true) and hasAnyAncestor(isDialog()))
+            .assertExists()
         composeTestRule.onNodeWithText("Google Drive", substring = true, ignoreCase = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun dataSettingsScreen_receiptPhotoFooterDistinguishesCloudJsonAndPhoneTransfer() {
+        composeTestRule.setContent {
+            DataSettingsScreen(
+                navController = mockk(relaxed = true),
+                settingsViewModel = createMockSettingsViewModel(),
+            )
+        }
+
+        composeTestRule
+            .onNodeWithText(
+                "Receipt photos are not included in Google cloud backup or JSON export. " +
+                    "They are copied only during phone-to-phone transfer.",
+            ).assertExists()
+        composeTestRule.onNodeWithText("Photo receipts attached to transactions are not included in backups.").assertDoesNotExist()
     }
 
     @Test

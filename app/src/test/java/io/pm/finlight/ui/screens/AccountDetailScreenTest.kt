@@ -18,6 +18,9 @@ import io.pm.finlight.TestApplication
 import io.pm.finlight.Transaction
 import io.pm.finlight.TransactionDetails
 import io.pm.finlight.TransactionType
+import io.pm.finlight.ui.assertContentDescriptionCount
+import io.pm.finlight.ui.assertContentDescriptions
+import io.pm.finlight.ui.components.HIDDEN_BALANCE_DESCRIPTION
 import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
 import io.pm.finlight.ui.viewmodel.AccountViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +29,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+
+private const val TOTAL_BALANCE_LABEL = "Total Balance: hidden balance"
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [Build.VERSION_CODES.UPSIDE_DOWN_CAKE], application = TestApplication::class)
@@ -233,7 +238,14 @@ class AccountDetailScreenTest {
         composeTestRule.onNodeWithText("₹30,000").assertDoesNotExist()
         composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Amazon Pay"))
         composeTestRule.onNodeWithText("₹1,500.00").assertDoesNotExist()
-        assertEquals(7, composeTestRule.onAllNodesWithContentDescription("Hidden balance").fetchSemanticsNodes().size)
+        composeTestRule.assertContentDescriptionCount(HIDDEN_BALANCE_DESCRIPTION, 2)
+        composeTestRule.assertContentDescriptions(
+            "Personal Spend: hidden balance",
+            "Excluded / Repaid: hidden balance",
+            TOTAL_BALANCE_LABEL,
+            "Available: hidden balance",
+            "Limit: hidden balance",
+        )
     }
 
     @Test
@@ -242,7 +254,8 @@ class AccountDetailScreenTest {
         composeTestRule.onNodeWithText("Credit Limit").assertIsDisplayed()
         composeTestRule.onNodeWithText("Total Balance: ₹ ****").assertIsDisplayed()
         composeTestRule.onNodeWithText("₹1,00,000").assertDoesNotExist()
-        assertEquals(2, composeTestRule.onAllNodesWithContentDescription("Hidden balance").fetchSemanticsNodes().size)
+        composeTestRule.assertContentDescriptionCount(HIDDEN_BALANCE_DESCRIPTION, 1)
+        composeTestRule.assertContentDescriptions(TOTAL_BALANCE_LABEL)
     }
 
     @Test

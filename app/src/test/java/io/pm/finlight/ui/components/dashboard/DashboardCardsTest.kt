@@ -11,7 +11,6 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -33,6 +32,9 @@ import io.pm.finlight.Transaction
 import io.pm.finlight.TransactionDetails
 import io.pm.finlight.TransactionType
 import io.pm.finlight.ui.BottomNavItem
+import io.pm.finlight.ui.assertContentDescriptionCount
+import io.pm.finlight.ui.assertContentDescriptions
+import io.pm.finlight.ui.components.HIDDEN_BALANCE_DESCRIPTION
 import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -290,7 +292,8 @@ class DashboardCardsTest {
         composeTestRule.onNodeWithText("Limit: ₹ ****").assertIsDisplayed()
         composeTestRule.onNodeWithText("₹ **** unbilled • 10d left").assertIsDisplayed()
         composeTestRule.onNodeWithText("₹ ****").assertIsDisplayed()
-        assertEquals(3, composeTestRule.onAllNodesWithContentDescription("Hidden balance", useUnmergedTree = true).fetchSemanticsNodes().size)
+        composeTestRule.assertContentDescriptionCount(HIDDEN_BALANCE_DESCRIPTION, 1)
+        composeTestRule.assertContentDescriptions("Limit: hidden balance", "hidden balance unbilled • 10d left", useUnmergedTree = true)
         composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("ICICI Amazon Pay"))
         composeTestRule.onNodeWithText("₹ **** unbilled").assertIsDisplayed()
         composeTestRule.onNodeWithText("₹50,000").assertDoesNotExist()
@@ -309,7 +312,7 @@ class DashboardCardsTest {
 
         composeTestRule.onNodeWithText("₹ **** left").assertIsDisplayed()
         composeTestRule.onNodeWithText("₹6,500 left").assertDoesNotExist()
-        composeTestRule.onNodeWithContentDescription("Hidden balance").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("hidden balance left").assertIsDisplayed()
     }
 
     @Test

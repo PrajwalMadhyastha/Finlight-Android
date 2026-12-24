@@ -169,7 +169,8 @@ fun NotesRow(
         }
 
         Text(
-            details.transaction.notes ?: "Tap to add",
+            // Merges copy SMS text and amounts into notes, so figures are masked for display in Privacy Mode.
+            details.transaction.notes?.let { maskSmsBodyForPrivacy(it, LocalPrivacyMode.current) } ?: "Tap to add",
             fontWeight = if (details.transaction.notes.isNullOrBlank()) FontWeight.Normal else FontWeight.SemiBold,
             color = if (details.transaction.notes.isNullOrBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(start = 40.dp),

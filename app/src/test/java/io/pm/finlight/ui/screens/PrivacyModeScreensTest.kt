@@ -27,6 +27,9 @@ import io.pm.finlight.TestApplication
 import io.pm.finlight.Transaction
 import io.pm.finlight.TransactionDetails
 import io.pm.finlight.TransactionType
+import io.pm.finlight.ui.assertContentDescriptionCount
+import io.pm.finlight.ui.assertContentDescriptions
+import io.pm.finlight.ui.components.HIDDEN_BALANCE_DESCRIPTION
 import io.pm.finlight.ui.components.MergeSuggestionCard
 import io.pm.finlight.ui.components.ReviewMergeBottomSheet
 import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
@@ -204,7 +207,8 @@ class PrivacyModeScreensTest {
         composeTestRule.onNodeWithText("of ₹ ****").assertIsDisplayed()
         composeTestRule.onNodeWithText("₹6,000").assertDoesNotExist()
         composeTestRule.onNodeWithText("of ₹5,000", substring = true).assertDoesNotExist()
-        assertEquals(6, composeTestRule.onAllNodesWithContentDescription("Hidden balance", useUnmergedTree = true).fetchSemanticsNodes().size)
+        composeTestRule.assertContentDescriptionCount(HIDDEN_BALANCE_DESCRIPTION, 3)
+        composeTestRule.assertContentDescriptions(*BUDGET_PROGRESS_LABELS, "of hidden balance", useUnmergedTree = true)
     }
 
     @Test
@@ -262,7 +266,7 @@ class PrivacyModeScreensTest {
         renderMonthlyHeader(isPrivacyModeEnabled = true)
         composeTestRule.onNodeWithContentDescription("Show month selector").performClick()
         composeTestRule.onNodeWithText("₹25K").assertDoesNotExist()
-        assertEquals(5, composeTestRule.onAllNodesWithContentDescription("Hidden balance", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertMonthlyHeaderDescriptions()
     }
 
     @Test
@@ -370,7 +374,13 @@ class PrivacyModeScreensTest {
         composeTestRule.onNodeWithText("₹60,000").assertDoesNotExist()
         composeTestRule.onNodeWithText("Spent: ₹ ****").assertIsDisplayed()
         composeTestRule.onNodeWithText("Budget: ₹ ****").assertIsDisplayed()
-        assertEquals(5, composeTestRule.onAllNodesWithContentDescription("Hidden balance", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertMonthlyHeaderDescriptions()
+    }
+
+    /** Three bare month-tab amounts plus the labelled spent/budget progress amounts. */
+    private fun assertMonthlyHeaderDescriptions() {
+        composeTestRule.assertContentDescriptionCount(HIDDEN_BALANCE_DESCRIPTION, 3)
+        composeTestRule.assertContentDescriptions(*BUDGET_PROGRESS_LABELS, useUnmergedTree = true)
     }
 
     @Test
@@ -388,5 +398,9 @@ class PrivacyModeScreensTest {
         composeTestRule.onNodeWithText("Spent: ₹4,000").assertIsDisplayed()
         composeTestRule.onNodeWithText("Budget: ₹10,000").assertIsDisplayed()
         composeTestRule.onNodeWithContentDescription("Hidden balance", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    private companion object {
+        val BUDGET_PROGRESS_LABELS = arrayOf("Spent: hidden balance", "Budget: hidden balance")
     }
 }

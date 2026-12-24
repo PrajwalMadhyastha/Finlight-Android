@@ -46,6 +46,7 @@ import io.pm.finlight.ui.screens.transactiondetail.canonicalNudgeMaxContentHeigh
 import io.pm.finlight.ui.screens.transactiondetail.CurrencyConversionInfoCard
 import io.pm.finlight.ui.screens.transactiondetail.EditTextFieldSheet
 import io.pm.finlight.ui.screens.transactiondetail.MultiAccountBreakdownCard
+import io.pm.finlight.ui.screens.transactiondetail.NotesRow
 import io.pm.finlight.ui.screens.transactiondetail.OriginalSmsCard
 import io.pm.finlight.ui.screens.transactiondetail.RetrospectiveUpdateSheetContent
 import io.pm.finlight.ui.screens.transactiondetail.ReviewBannerCard
@@ -235,6 +236,54 @@ class TransactionDetailScreenTest {
         composeTestRule.renderSpotlightHeader(details = createSampleDetails(txn = createSampleTransaction(amount = 125000.5)))
 
         composeTestRule.onNodeWithText(expected).assertExists()
+    }
+
+    private fun renderNotesRows(
+        isPrivacyModeEnabled: Boolean,
+        vararg notes: String?,
+    ): List<TransactionDetails> {
+        val details = notes.map { createSampleDetails(txn = createSampleTransaction().copy(notes = it)) }
+        composeTestRule.setThemedContent(isPrivacyModeEnabled) {
+            Column { details.forEach { NotesRow(details = it, onClick = {}) } }
+        }
+        return details
+    }
+
+    @Test
+    fun notesRow_privacyModeEnabled_masksAllMergeNoteForms() {
+        val notes =
+            arrayOf(
+                "Merged on 12 Nov 2026, 10:30 AM:\nRs 1,500.75 debited from A/C XX1234 Avl Bal 25,000.00",
+                "Merged Transaction: 350.0 on Thu Nov 12 10:30:00 IST 2026",
+                "[Merged] Cab (-₹350.00) · 12 Nov",
+            )
+        val details = renderNotesRows(true, *notes)
+
+        composeTestRule.assertTextsAbsent("1,500.75", "1234", "25,000.00", "350")
+        composeTestRule.onNodeWithText("[Merged] Cab (-₹****) · **** Nov").assertIsDisplayed()
+        assertEquals(notes.toList(), details.map { it.transaction.notes })
+    }
+
+    @Test
+    fun notesRow_privacyModeEnabled_masksNativeDigitMergeNote() {
+        renderNotesRows(true, "[Merged] Cab (-₹३५०.००) · १२ Nov")
+
+        composeTestRule.assertTextsAbsent("३५०", "१२")
+        composeTestRule.onNodeWithText("[Merged] Cab (-₹****) · **** Nov").assertIsDisplayed()
+    }
+
+    @Test
+    fun notesRow_privacyModeDisabled_showsNotesExactlyAsStored() {
+        renderNotesRows(false, "[Merged] Cab (-₹350.00) · 12 Nov")
+
+        composeTestRule.onNodeWithText("[Merged] Cab (-₹350.00) · 12 Nov").assertIsDisplayed()
+    }
+
+    @Test
+    fun notesRow_nullNotes_showsTapToAddInPrivacyMode() {
+        renderNotesRows(true, null)
+
+        composeTestRule.onNodeWithText("Tap to add").assertIsDisplayed()
     }
 
     @Test

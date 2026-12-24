@@ -11,6 +11,7 @@ import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
 import java.text.NumberFormat
 import java.util.Locale
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -130,6 +131,15 @@ class PrivacyAwareTextTest {
         val masked = maskSmsBodyForPrivacy("Rs.2,345.50 spent on card XX9876. Avl bal 10000", isPrivacyMode = true)
 
         assertEquals("Rs.**** spent on card XX****. Avl bal ****", masked)
+    }
+
+    @Test
+    fun maskSmsBodyForPrivacy_privacyModeOn_masksNativeDigits() {
+        assertEquals("₹****", maskSmsBodyForPrivacy("₹३५०.००", isPrivacyMode = true))
+        assertEquals("৳****", maskSmsBodyForPrivacy("৳৩৫০", isPrivacyMode = true))
+
+        val arabic = maskSmsBodyForPrivacy("المبلغ ٣٥٠٫٠٠ ريال", isPrivacyMode = true)
+        assertFalse("No decimal digit may remain: $arabic", Regex("""\p{Nd}""").containsMatchIn(arabic))
     }
 
     @Test
