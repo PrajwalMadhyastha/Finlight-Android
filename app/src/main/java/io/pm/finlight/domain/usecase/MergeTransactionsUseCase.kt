@@ -28,6 +28,14 @@ import java.util.UUID
 class ReimbursedNetIncomeMergeException :
     IllegalStateException("Anchor has linked reimbursements and the merged result would be net income")
 
+/**
+ * Thrown by [MergeTransactionsUseCase.manualMerge] and [MergeTransactionsUseCase.autoMerge] when a
+ * transaction that would be deleted by the merge (a child) has linked reimbursements. Deleting it would
+ * leave those reimbursements pointing at a missing expense, so the merge is rejected before any write.
+ */
+class ReimbursedChildMergeException :
+    IllegalStateException("A merged-away transaction has linked reimbursements")
+
 class MergeTransactionsUseCase(
     private val transactionQueryDao: TransactionQueryDao,
     private val transactionWriteDao: TransactionWriteDao,
@@ -38,6 +46,8 @@ class MergeTransactionsUseCase(
 ) {
     /**
      * Automated / nudge merge of [childTxnId] into [parentTxnId].
+     *
+     * Throws [ReimbursedChildMergeException] before any write if the child has linked reimbursements.
      */
     suspend fun autoMerge(
         parentTxnId: Int,
@@ -49,6 +59,7 @@ class MergeTransactionsUseCase(
             var activeParentId = parentTxnId
             var parentTxn = transactionQueryDao.getTransactionByIdSync(activeParentId)
             val childTxn = transactionQueryDao.getTransactionByIdSync(childTxnId) ?: return@withTransaction
+            requireNoLinkedReimbursements(listOf(childTxnId))
 
             if (parentTxn == null) {
                 val timeWindowStart = childTxn.date - (3 * 60 * 60 * 1000L)
@@ -127,6 +138,16 @@ class MergeTransactionsUseCase(
     }
 
     /**
+     * Rejects a merge that would delete a transaction other rows still point at as their reimbursed expense.
+     * Runs before any write, so a refused merge leaves the database untouched.
+     */
+    private fun requireNoLinkedReimbursements(childTxnIds: Collection<Int>) {
+        if (childTxnIds.any { transactionReimbursementDao.getReimbursementsCountSync(it) > 0 }) {
+            throw ReimbursedChildMergeException()
+        }
+    }
+
+    /**
      * Operator overload delegating to [autoMerge].
      */
     suspend operator fun invoke(
@@ -147,6 +168,8 @@ class MergeTransactionsUseCase(
      *      as income) is rejected with [ReimbursedNetIncomeMergeException] before any write, otherwise the
      *      amount is stored as the signed negation of the net (the MIGRATION_53_54 reimbursement convention)
      *      so that [unmerge] restores the anchor's exact original amount.
+     *  3b. If any child has linked reimbursements the merge is rejected with [ReimbursedChildMergeException]
+     *      before any write (checked before 3a), since deleting the child would leave them dangling.
      *  4. Date = most recent date across all transactions.
      *  5. Tags = union of all tags from anchor + all children.
      *  6. Notes = anchor's notes + appended block per child.
@@ -162,6 +185,7 @@ class MergeTransactionsUseCase(
             val anchorTxn = transactionQueryDao.getTransactionByIdSync(anchorTxnId) ?: return@withTransaction
             val childTxns = childTxnIds.mapNotNull { transactionQueryDao.getTransactionByIdSync(it) }
             if (childTxns.isEmpty()) return@withTransaction
+            requireNoLinkedReimbursements(childTxns.map { it.id })
 
             val groupId = UUID.randomUUID().toString()
             val sdf = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault())
