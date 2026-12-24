@@ -20,6 +20,14 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
+/**
+ * Thrown by [MergeTransactionsUseCase.manualMerge] when the anchor has linked reimbursements and the
+ * merged result would be zero or net income. A reimbursed expense must stay an EXPENSE, so such a merge
+ * could only be stored by contradicting the merge preview, and it is rejected without writing anything.
+ */
+class ReimbursedNetIncomeMergeException :
+    IllegalStateException("Anchor has linked reimbursements and the merged result would be net income")
+
 class MergeTransactionsUseCase(
     private val transactionQueryDao: TransactionQueryDao,
     private val transactionWriteDao: TransactionWriteDao,
@@ -134,7 +142,11 @@ class MergeTransactionsUseCase(
      * Algorithm:
      *  1. Anchor = transaction provided by the user (largest amount by default).
      *  2. Net amount = anchor_signed + sum(child_signed), where income = positive, expense = negative.
-     *  3. Final type = "income" if net > 0, else "expense". Amount stored as absolute value.
+     *  3. Final type = "income" if net >= 0, else "expense". Amount stored as absolute value.
+     *  3a. If the anchor has linked reimbursements it must stay an EXPENSE: a net result >= 0 (previewed
+     *      as income) is rejected with [ReimbursedNetIncomeMergeException] before any write, otherwise the
+     *      amount is stored as the signed negation of the net (the MIGRATION_53_54 reimbursement convention)
+     *      so that [unmerge] restores the anchor's exact original amount.
      *  4. Date = most recent date across all transactions.
      *  5. Tags = union of all tags from anchor + all children.
      *  6. Notes = anchor's notes + appended block per child.
@@ -165,6 +177,7 @@ class MergeTransactionsUseCase(
             val anchorSigned = signedAmount(anchorTxn)
             val netSigned = anchorSigned + childTxns.sumOf { signedAmount(it) }
             val hasReimbursements = transactionReimbursementDao.getReimbursementsCountSync(anchorTxnId) > 0
+            if (hasReimbursements && netSigned >= 0.0) throw ReimbursedNetIncomeMergeException()
 
             val finalType =
                 if (hasReimbursements) {
@@ -175,7 +188,7 @@ class MergeTransactionsUseCase(
                     TransactionType.EXPENSE
                 }
 
-            val finalAmount = kotlin.math.abs(netSigned)
+            val finalAmount = if (hasReimbursements) -netSigned else kotlin.math.abs(netSigned)
             val finalDate = (childTxns.map { it.date } + anchorTxn.date).max()
 
             // Union all tags
@@ -341,7 +354,8 @@ class MergeTransactionsUseCase(
                         currentParent.transactionType
                     }
 
-                val finalAmount = kotlin.math.abs(newSigned)
+                // Reimbursed parents keep the signed MIGRATION_53_54 convention (amount = -net), never abs().
+                val finalAmount = if (hasReimbursements) -newSigned else kotlin.math.abs(newSigned)
 
                 val first = allRecords.first()
                 transactionWriteDao.updateAmount(parentTxnId, finalAmount)

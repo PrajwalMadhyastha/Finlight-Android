@@ -5,6 +5,7 @@ import io.pm.finlight.TransactionStatus
 import io.pm.finlight.data.db.entity.MergeRecord
 import io.pm.finlight.data.model.MergedTransactionItem
 import io.pm.finlight.domain.usecase.MergeTransactionsUseCase
+import io.pm.finlight.domain.usecase.ReimbursedNetIncomeMergeException
 import io.pm.finlight.utils.DefaultDispatcherProvider
 import io.pm.finlight.utils.DispatcherProvider
 import kotlinx.coroutines.CoroutineScope
@@ -16,6 +17,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+internal const val REIMBURSED_NET_INCOME_MERGE_MESSAGE: String =
+    "Can't merge: this expense has linked reimbursements and the result would be income. " +
+        "Unlink its reimbursements first."
 
 class TransactionMergeDelegate(
     private val coroutineScope: CoroutineScope,
@@ -97,6 +102,8 @@ class TransactionMergeDelegate(
                 onEvent("Successfully merged ${selectedIds.size} transactions.")
                 dismissReviewMergeSheet()
                 onClearSelection()
+            } catch (e: ReimbursedNetIncomeMergeException) {
+                onEvent(REIMBURSED_NET_INCOME_MERGE_MESSAGE)
             } catch (e: Exception) {
                 onEvent("Failed to merge transactions.")
             }

@@ -427,41 +427,135 @@ class MergeTransactionsUseCaseTest : BaseViewModelTest() {
             verify(transactionWriteDao).delete(child2)
         }
 
-    @Test
-    fun `manualMerge with anchor having reimbursements sets finalType to EXPENSE and positive amount`() =
-        runTest {
-            val anchor =
-                Transaction(
-                    id = 1,
-                    description = "Anchor",
-                    amount = 10.0,
-                    date = 1000L,
-                    accountId = 1,
-                    categoryId = 1,
-                    notes = null,
-                    transactionType = TransactionType.EXPENSE,
-                )
-            val child =
-                Transaction(
-                    id = 2,
-                    description = "Child",
-                    amount = 100.0,
-                    date = 2000L,
-                    accountId = 1,
-                    categoryId = 1,
-                    notes = null,
-                    transactionType = TransactionType.INCOME,
-                )
+    // ── Issue #519 F4: reimbursed anchors keep the signed reimbursement convention ──
 
-            `when`(transactionQueryDao.getTransactionByIdSync(1)).thenReturn(anchor)
-            `when`(transactionQueryDao.getTransactionByIdSync(2)).thenReturn(child)
-            `when`(transactionReimbursementDao.getReimbursementsCountSync(1)).thenReturn(1)
+    private fun typedTransaction(
+        id: Int,
+        amount: Double,
+        type: TransactionType,
+    ) = Transaction(
+        id = id,
+        description = "Txn $id",
+        amount = amount,
+        date = 1000L * id,
+        accountId = 1,
+        categoryId = 1,
+        notes = null,
+        transactionType = type,
+    )
+
+    /** Stubs [anchor] (with one linked reimbursement) and [child] for a manual merge of child into anchor. */
+    private suspend fun stubReimbursedMerge(
+        anchor: Transaction,
+        child: Transaction,
+    ) {
+        `when`(transactionQueryDao.getTransactionByIdSync(anchor.id)).thenReturn(anchor)
+        `when`(transactionQueryDao.getTransactionByIdSync(child.id)).thenReturn(child)
+        `when`(transactionReimbursementDao.getReimbursementsCountSync(anchor.id)).thenReturn(1)
+    }
+
+    private suspend fun assertReimbursedMergeRejected(
+        anchor: Transaction,
+        child: Transaction,
+    ) {
+        stubReimbursedMerge(anchor, child)
+
+        assertFailsWith<ReimbursedNetIncomeMergeException> { useCase.manualMerge(anchor.id, listOf(child.id)) }
+
+        verify(transactionWriteDao, never()).updateAmount(any(), any())
+        verify(transactionWriteDao, never()).delete(any())
+        verify(mergeRecordDao, never()).insert(any())
+    }
+
+    @Test
+    fun `manualMerge rejects reimbursed anchor when merged result is net income`() =
+        runTest {
+            // anchor(-10) + child(+100) = +90, previewed as Income: a reimbursed anchor can't become income.
+            assertReimbursedMergeRejected(
+                typedTransaction(1, 10.0, TransactionType.EXPENSE),
+                typedTransaction(2, 100.0, TransactionType.INCOME),
+            )
+        }
+
+    @Test
+    fun `manualMerge rejects reimbursed anchor when merged result nets to zero`() =
+        runTest {
+            assertReimbursedMergeRejected(
+                typedTransaction(1, 10.0, TransactionType.EXPENSE),
+                typedTransaction(2, 10.0, TransactionType.INCOME),
+            )
+        }
+
+    @Test
+    fun `manualMerge with reimbursed anchor and net expense stores negated net amount as EXPENSE`() =
+        runTest {
+            stubReimbursedMerge(typedTransaction(1, 50.0, TransactionType.EXPENSE), typedTransaction(2, 20.0, TransactionType.INCOME))
 
             useCase.manualMerge(1, listOf(2))
 
-            // anchor(-10.0) + child(+100.0) = +90.0 netSigned.
-            // Reimbursements forces finalType = EXPENSE, amount must be positive 90.0
-            verify(transactionWriteDao).updateAmount(1, 90.0)
+            verify(transactionWriteDao).updateAmount(1, 30.0)
+            verify(transactionWriteDao, never()).updateTransactionType(any(), any())
+        }
+
+    private fun manualRecord(
+        childAmount: Double,
+        childType: TransactionType,
+    ) = MergeRecord(
+        id = 1,
+        parentTxnId = 1,
+        originalParentAmount = 0.0,
+        originalParentDate = 1000L,
+        originalParentNotes = null,
+        childDescription = "Child",
+        childAmount = childAmount,
+        childDate = 2000L,
+        childAccountId = 1,
+        childCategoryId = 1,
+        childTransactionType = childType,
+        childSource = "Manual",
+        childNotes = null,
+        childSourceSmsId = null,
+        childSourceSmsHash = null,
+        childSmsSignature = null,
+        childOriginalDescription = null,
+        childOriginalAmount = null,
+        childCurrencyCode = null,
+        childConversionRate = null,
+        mergeGroupId = "group-reimbursed",
+        mergeType = MergeType.MANUAL,
+    )
+
+    /** Unmerges a reimbursed EXPENSE parent currently stored as [parentAmount] from [record]. */
+    private suspend fun unmergeReimbursedParent(
+        parentAmount: Double,
+        record: MergeRecord,
+    ) {
+        `when`(mergeRecordDao.getForParentSync(1)).thenReturn(record)
+        `when`(mergeRecordDao.getAllForGroup(record.mergeGroupId)).thenReturn(listOf(record))
+        `when`(transactionQueryDao.getTransactionByIdSync(1)).thenReturn(typedTransaction(1, parentAmount, TransactionType.EXPENSE))
+        `when`(transactionReimbursementDao.getReimbursementsCountSync(1)).thenReturn(1)
+
+        useCase.unmerge(1)
+
+        verify(transactionWriteDao, never()).updateTransactionType(any(), any())
+    }
+
+    @Test
+    fun `unmerge MANUAL with reimbursed parent restores signed original amount`() =
+        runTest {
+            // current -30, minus child +20 = -50 -> stored amount 50.
+            unmergeReimbursedParent(30.0, manualRecord(20.0, TransactionType.INCOME))
+
+            verify(transactionWriteDao).updateAmount(1, 50.0)
+        }
+
+    @Test
+    fun `unmerge MANUAL with reimbursed parent and net-positive restore stores negated amount`() =
+        runTest {
+            // current +50 (stored -50), minus child -50 = +100 -> stored amount -100 (MIGRATION_53_54 convention).
+            unmergeReimbursedParent(-50.0, manualRecord(50.0, TransactionType.EXPENSE))
+
+            verify(transactionWriteDao).updateAmount(1, -100.0)
         }
 
     @Test

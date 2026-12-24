@@ -380,36 +380,40 @@ object DataExportService {
     internal suspend fun buildBackupData(context: Context): AppDataBackup {
         val db = AppDatabase.getInstance(context)
 
+        // Every Room read runs in one transaction so the backup is a single consistent snapshot: a
+        // concurrent write can't land between a parent table and its child tables and leave orphans.
         val backupData =
-            AppDataBackup(
-                transactions = db.transactionQueryDao().getAllTransactionsSimple().first(),
-                accounts = db.accountDao().getAllAccountsSnapshot(),
-                categories = db.categoryDao().getAllCategoriesSnapshot(),
-                budgets = db.budgetDao().getAllBudgets().first(),
-                merchantMappings = db.merchantMappingDao().getAllMappings().first(),
-                splitTransactions = db.splitTransactionDao().getAllSplits().first(),
-                // --- Phase 1: Export Core Parsing Intelligence ---
-                customSmsRules = db.customSmsRuleDao().getAllRulesList(),
-                merchantRenameRules = db.merchantRenameRuleDao().getAllRulesList(),
-                merchantCategoryMappings = db.merchantCategoryMappingDao().getAll(),
-                ignoreRules = db.ignoreRuleDao().getAllList(),
-                smsParseTemplates = db.smsParseTemplateDao().getAllTemplates(),
-                // --- Phase 2: Export Remaining App Intelligence ---
-                tags = db.tagDao().getAllTagsList(),
-                transactionTagCrossRefs = db.transactionQueryDao().getAllCrossRefs(),
-                goals = db.goalDao().getAll(),
-                goalContributions = db.goalContributionDao().getAll(),
-                goalTransactionLinks = db.goalTransactionLinkDao().getAll(),
-                trips = db.tripDao().getAll(),
-                accountAliases = db.accountAliasDao().getAll(),
-                transactionImages = db.transactionQueryDao().getAllImages(),
-                // --- Phase 3: Export App-Learned Recurring Patterns & Rules ---
-                recurringPatterns = db.recurringPatternDao().getAllPatterns(),
-                recurringTransactions = db.recurringTransactionDao().getAllRulesList(),
-                // --- Phase 5: Export SMS Lifecycle & Merge History ---
-                deletedSmsHashes = db.deletedSmsHashDao().getAll(),
-                mergeRecords = db.mergeRecordDao().getAll(),
-            )
+            db.withTransaction {
+                AppDataBackup(
+                    transactions = db.transactionQueryDao().getAllTransactionsSimple().first(),
+                    accounts = db.accountDao().getAllAccountsSnapshot(),
+                    categories = db.categoryDao().getAllCategoriesSnapshot(),
+                    budgets = db.budgetDao().getAllBudgets().first(),
+                    merchantMappings = db.merchantMappingDao().getAllMappings().first(),
+                    splitTransactions = db.splitTransactionDao().getAllSplits().first(),
+                    // --- Phase 1: Export Core Parsing Intelligence ---
+                    customSmsRules = db.customSmsRuleDao().getAllRulesList(),
+                    merchantRenameRules = db.merchantRenameRuleDao().getAllRulesList(),
+                    merchantCategoryMappings = db.merchantCategoryMappingDao().getAll(),
+                    ignoreRules = db.ignoreRuleDao().getAllList(),
+                    smsParseTemplates = db.smsParseTemplateDao().getAllTemplates(),
+                    // --- Phase 2: Export Remaining App Intelligence ---
+                    tags = db.tagDao().getAllTagsList(),
+                    transactionTagCrossRefs = db.transactionQueryDao().getAllCrossRefs(),
+                    goals = db.goalDao().getAll(),
+                    goalContributions = db.goalContributionDao().getAll(),
+                    goalTransactionLinks = db.goalTransactionLinkDao().getAll(),
+                    trips = db.tripDao().getAll(),
+                    accountAliases = db.accountAliasDao().getAll(),
+                    transactionImages = db.transactionQueryDao().getAllImages(),
+                    // --- Phase 3: Export App-Learned Recurring Patterns & Rules ---
+                    recurringPatterns = db.recurringPatternDao().getAllPatterns(),
+                    recurringTransactions = db.recurringTransactionDao().getAllRulesList(),
+                    // --- Phase 5: Export SMS Lifecycle & Merge History ---
+                    deletedSmsHashes = db.deletedSmsHashDao().getAll(),
+                    mergeRecords = db.mergeRecordDao().getAll(),
+                )
+            }
 
         // --- Phase 4 & 6: Export User Profile, Budgets, & Preferences ---
         val prefs =
@@ -953,10 +957,39 @@ object DataExportService {
         }
     }
 
+    /** Leading characters that make a spreadsheet evaluate a cell as a formula (CWE-1236). */
+    private val CSV_FORMULA_TRIGGERS: Set<Char> = setOf('=', '+', '-', '@', '\t', '\r')
+
+    /**
+     * True when [value] is a formula trigger preceded by zero or more `'`: a spreadsheet would read it as a
+     * formula, or it already looks neutralised. Covering every apostrophe count keeps export and import exact
+     * inverses for any value (`=x`, `'=x`, `''=x`, ...).
+     */
+    private fun needsFormulaNeutralising(value: String): Boolean = value.trimStart('\'').firstOrNull() in CSV_FORMULA_TRIGGERS
+
+    /**
+     * Prefixes a text cell with `'` when it starts with a formula trigger, so a spreadsheet treats it as
+     * literal text. A value that already starts with `'` + trigger gets another `'`, which keeps a genuine
+     * `'=x` exact through export (`''=x`) and [restoreCsvFormulaField] on import. Spreadsheets usually show the
+     * added `'` when the `.csv` is opened.
+     */
+    private fun neutraliseCsvFormula(field: String): String = if (needsFormulaNeutralising(field)) "'$field" else field
+
+    /**
+     * Exact inverse of [neutraliseCsvFormula] for Finlight's CSV import: drops a leading `'` only when the
+     * rest of the value is one the exporter would have neutralised (`'=x` to `=x`, `''=x` to `'=x`), so
+     * values like `'Tis` or a lone `'` are kept as they are.
+     */
+    internal fun restoreCsvFormulaField(field: String): String {
+        val rest = field.removePrefix("'")
+        return if (rest.length < field.length && needsFormulaNeutralising(rest)) rest else field
+    }
+
     private fun escapeCsvField(field: String): String {
-        if (field.contains(",") || field.contains("\"") || field.contains("\n")) {
-            return "\"${field.replace("\"", "\"\"")}\""
+        val safe = neutraliseCsvFormula(field)
+        if (safe.contains(",") || safe.contains("\"") || safe.contains("\n") || safe.contains("\r")) {
+            return "\"${safe.replace("\"", "\"\"")}\""
         }
-        return field
+        return safe
     }
 }

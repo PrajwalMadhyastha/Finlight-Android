@@ -37,6 +37,8 @@ import java.util.Locale
 import kotlin.math.roundToLong
 
 import io.pm.finlight.domain.usecase.MergeTransactionsUseCase
+import io.pm.finlight.domain.usecase.ReimbursedNetIncomeMergeException
+import io.pm.finlight.utils.SecureLog
 
 data class ConsistencyStats(val goodDays: Int, val badDays: Int, val noSpendDays: Int, val noDataDays: Int)
 
@@ -520,7 +522,11 @@ class DashboardViewModel(
         childTxnIds: List<Int>,
     ) {
         viewModelScope.launch {
-            mergeTransactionsUseCase.manualMerge(parentTxnId, childTxnIds)
+            try {
+                mergeTransactionsUseCase.manualMerge(parentTxnId, childTxnIds)
+            } catch (e: ReimbursedNetIncomeMergeException) {
+                SecureLog.w("DashboardViewModel", "Merge suggestion rejected: anchor has linked reimbursements")
+            }
         }
     }
 }

@@ -6,6 +6,7 @@ import app.cash.turbine.awaitItem
 import app.cash.turbine.test
 import io.pm.finlight.*
 import io.pm.finlight.data.repository.*
+import io.pm.finlight.domain.usecase.ReimbursedNetIncomeMergeException
 import io.pm.finlight.utils.TimeProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -1032,6 +1033,18 @@ open class DashboardViewModelTest : BaseViewModelTest() {
     fun `executeMerge calls repository manual merge`() =
         runTest {
             initializeViewModel()
+            viewModel.executeMerge(1, listOf(2))
+            advanceUntilIdle()
+
+            verify(mergeTransactionsUseCase).manualMerge(1, listOf(2))
+        }
+
+    @Test
+    fun `executeMerge swallows reimbursed net income rejection without crashing`() =
+        runTest {
+            `when`(mergeTransactionsUseCase.manualMerge(1, listOf(2))).thenThrow(ReimbursedNetIncomeMergeException())
+            initializeViewModel()
+
             viewModel.executeMerge(1, listOf(2))
             advanceUntilIdle()
 
