@@ -1,20 +1,28 @@
 package io.pm.finlight.data.health
 
+import android.content.Context
 import android.os.Build
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.pm.finlight.Account
+import io.pm.finlight.SecuritySettingsRepository
 import io.pm.finlight.TestApplication
 import io.pm.finlight.data.db.AppDatabase
 import io.pm.finlight.data.financeSettingsDataStore
 import io.pm.finlight.data.internalSettingsDataStore
 import io.pm.finlight.util.DatabaseTestRule
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.After
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -40,6 +48,34 @@ class DatabaseHealthCheckerTest {
                 ),
             )
         }
+
+    @After
+    fun tearDown() =
+        runTest {
+            ApplicationProvider
+                .getApplicationContext<Context>()
+                .financeSettingsDataStore
+                .edit { it.clear() }
+        }
+
+    /** Starts from empty finance and internal stores (both feed repairedPreferencesCount), then seeds finance keys. */
+    private suspend fun seedFinancePrefs(block: (MutablePreferences) -> Unit): Context {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.internalSettingsDataStore.edit { it.clear() }
+        context.financeSettingsDataStore.edit { prefs ->
+            prefs.clear()
+            block(prefs)
+        }
+        return context
+    }
+
+    private suspend fun Context.financePrefs(): Preferences = financeSettingsDataStore.data.first()
+
+    /** What the app reads for (App Lock, Privacy Mode). */
+    private suspend fun Context.securityProtections(): Pair<Boolean, Boolean> {
+        val repository = SecuritySettingsRepository(financeSettingsDataStore)
+        return repository.getAppLockEnabled().first() to repository.getPrivacyModeEnabled().first()
+    }
 
     @Test
     fun checkHealth_onHealthyDatabase_returnsHealthy() =
@@ -315,4 +351,87 @@ class DatabaseHealthCheckerTest {
             val result = DatabaseHealthChecker.repair(context)
             assertTrue(result.success)
         }
+
+    @Test
+    fun repair_wrongTypedAppLockAndPrivacyMode_keepsBothProtectionsOn() =
+        runTest {
+            val context =
+                seedFinancePrefs {
+                    it[stringPreferencesKey(APP_LOCK)] = "not_a_boolean"
+                    it[stringPreferencesKey(PRIVACY_MODE)] = "not_a_boolean"
+                }
+
+            val repairResult = DatabaseHealthChecker.repair(dbRule.db, context)
+
+            assertTrue(repairResult.success)
+            assertEquals(2, repairResult.repairedPreferencesCount)
+            val prefs = context.financePrefs()
+            assertEquals(true, prefs[booleanPreferencesKey(APP_LOCK)])
+            assertEquals(true, prefs[booleanPreferencesKey(PRIVACY_MODE)])
+            assertEquals(true to true, context.securityProtections())
+            assertEquals(0, DatabaseHealthChecker.checkHealth(dbRule.db, context).corruptedPreferencesCount)
+        }
+
+    @Test
+    fun repair_absentSecurityKeys_doNotAddThem() =
+        runTest {
+            val context = seedFinancePrefs { }
+
+            val repairResult = DatabaseHealthChecker.repair(dbRule.db, context)
+
+            assertTrue(repairResult.success)
+            assertEquals(0, repairResult.repairedPreferencesCount)
+            val keyNames = context.financePrefs().asMap().keys.map { it.name }
+            assertFalse(APP_LOCK in keyNames)
+            assertFalse(PRIVACY_MODE in keyNames)
+            assertEquals(false to false, context.securityProtections())
+        }
+
+    @Test
+    fun repair_validSecurityValues_areUnchanged() =
+        runTest {
+            for ((appLock, privacyMode) in listOf(true to false, false to true)) {
+                val context =
+                    seedFinancePrefs {
+                        it[booleanPreferencesKey(APP_LOCK)] = appLock
+                        it[booleanPreferencesKey(PRIVACY_MODE)] = privacyMode
+                    }
+
+                val repairResult = DatabaseHealthChecker.repair(dbRule.db, context)
+
+                assertTrue(repairResult.success)
+                assertEquals(0, repairResult.repairedPreferencesCount)
+                val prefs = context.financePrefs()
+                assertEquals(appLock, prefs[booleanPreferencesKey(APP_LOCK)])
+                assertEquals(privacyMode, prefs[booleanPreferencesKey(PRIVACY_MODE)])
+                assertEquals(appLock to privacyMode, context.securityProtections())
+            }
+        }
+
+    @Test
+    fun repair_otherWrongTypedKeys_areStillRemoved() =
+        runTest {
+            val context =
+                seedFinancePrefs {
+                    it[stringPreferencesKey(APP_LOCK)] = "not_a_boolean"
+                    it[stringPreferencesKey("sms_ingestion_enabled")] = "not_a_boolean"
+                    it[stringPreferencesKey("overall_budget_2026_10")] = "not_a_float"
+                }
+
+            val repairResult = DatabaseHealthChecker.repair(dbRule.db, context)
+
+            assertTrue(repairResult.success)
+            assertEquals(3, repairResult.repairedPreferencesCount)
+            val prefs = context.financePrefs()
+            assertEquals(true, prefs[booleanPreferencesKey(APP_LOCK)])
+            val keyNames = prefs.asMap().keys.map { it.name }
+            assertFalse("sms_ingestion_enabled" in keyNames)
+            assertFalse("overall_budget_2026_10" in keyNames)
+            assertNull(prefs[booleanPreferencesKey(PRIVACY_MODE)])
+        }
+
+    private companion object {
+        const val APP_LOCK = "app_lock_enabled"
+        const val PRIVACY_MODE = "privacy_mode_enabled"
+    }
 }
