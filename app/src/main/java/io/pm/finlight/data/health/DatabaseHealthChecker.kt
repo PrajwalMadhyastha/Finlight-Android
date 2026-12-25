@@ -79,6 +79,7 @@ object DatabaseHealthChecker : IDatabaseHealthChecker {
             intPreferencesKey("monthly_report_minute"),
             booleanPreferencesKey("autocapture_notification_enabled"),
             booleanPreferencesKey("unknown_transaction_popup_enabled"),
+            booleanPreferencesKey("sms_ingestion_enabled"),
             stringPreferencesKey("profile_picture_uri"),
             booleanPreferencesKey("has_seen_onboarding"),
         )
@@ -86,6 +87,7 @@ object DatabaseHealthChecker : IDatabaseHealthChecker {
     val REGISTERED_INTERNAL_KEYS: List<Preferences.Key<*>> =
         listOf(
             booleanPreferencesKey("is_first_launch_complete"),
+            booleanPreferencesKey("snapshot_import_attempted"),
         )
 
     private val FINANCE_KEY_EXPECTED_TYPES: Map<String, Class<*>> =
@@ -123,13 +125,23 @@ object DatabaseHealthChecker : IDatabaseHealthChecker {
             "monthly_report_minute" to java.lang.Integer::class.java,
             "autocapture_notification_enabled" to java.lang.Boolean::class.java,
             "unknown_transaction_popup_enabled" to java.lang.Boolean::class.java,
+            "sms_ingestion_enabled" to java.lang.Boolean::class.java,
             "profile_picture_uri" to String::class.java,
             "has_seen_onboarding" to java.lang.Boolean::class.java,
+        )
+
+    // Security settings whose reader fails closed (SecuritySettingsRepository, #519). Self-repair writes
+    // `true` for a wrong-typed value instead of removing it, because an absent key reads as off.
+    private val FAIL_CLOSED_FINANCE_KEYS: List<Preferences.Key<Boolean>> =
+        listOf(
+            booleanPreferencesKey("app_lock_enabled"),
+            booleanPreferencesKey("privacy_mode_enabled"),
         )
 
     private val INTERNAL_KEY_EXPECTED_TYPES: Map<String, Class<*>> =
         mapOf(
             "is_first_launch_complete" to java.lang.Boolean::class.java,
+            "snapshot_import_attempted" to java.lang.Boolean::class.java,
         )
 
     override suspend fun checkHealth(
@@ -446,7 +458,12 @@ object DatabaseHealthChecker : IDatabaseHealthChecker {
                         financeDataStore.edit { prefs ->
                             for (key in uniqueFinanceKeysToRepair) {
                                 try {
-                                    prefs.remove(key)
+                                    val failClosedKey = FAIL_CLOSED_FINANCE_KEYS.find { it.name == key.name }
+                                    if (failClosedKey != null) {
+                                        prefs[failClosedKey] = true
+                                    } else {
+                                        prefs.remove(key)
+                                    }
                                     repairedPreferences++
                                 } catch (_: Exception) {
                                 }

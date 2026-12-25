@@ -15,7 +15,6 @@ import android.app.Application
 import android.app.backup.BackupManager
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.util.Log
 import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -36,12 +35,15 @@ import io.pm.finlight.utils.DefaultDispatcherProvider
 import io.pm.finlight.utils.DispatcherProvider
 import io.pm.finlight.utils.FormatUtils
 import io.pm.finlight.utils.IWorkScheduler
+import io.pm.finlight.utils.SecureLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.OutputStream
 import java.util.*
 
 sealed class ScanResult {
@@ -158,6 +160,13 @@ class SettingsViewModel(
 
     val appLockEnabled: StateFlow<Boolean?> =
         settingsRepository.getAppLockEnabled().stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = null,
+        )
+
+    val isSmsIngestionEnabled: StateFlow<Boolean?> =
+        settingsRepository.getSmsIngestionEnabled().stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = null,
@@ -474,7 +483,7 @@ class SettingsViewModel(
                     }
                 }
             } catch (e: Exception) {
-                Log.e("SettingsViewModel", "Error during retro SMS scan", e)
+                SecureLog.e("SettingsViewModel", "Error during retro SMS scan", e)
             } finally {
                 _isScanning.value = false
                 onComplete(newTransactionsFound)
@@ -596,7 +605,7 @@ class SettingsViewModel(
                 _uiEvent.send(message)
                 onComplete(autoImportedCount)
             } catch (e: Exception) {
-                Log.e("SettingsViewModel", "Error during SMS scan", e)
+                SecureLog.e("SettingsViewModel", "Error during SMS scan", e)
                 _uiEvent.send("An error occurred during scan.")
                 onComplete(0) // Return 0 imported on error
             } finally {
@@ -750,6 +759,12 @@ class SettingsViewModel(
         }
     }
 
+    fun setSmsIngestionEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.saveSmsIngestionEnabled(enabled)
+        }
+    }
+
     fun setUnknownTransactionPopupEnabled(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.saveUnknownTransactionPopupEnabled(enabled)
@@ -764,7 +779,7 @@ class SettingsViewModel(
                     val report = generateValidationReport(uri)
                     _csvValidationReport.value = report
                 } catch (e: Exception) {
-                    Log.e("SettingsViewModel", "CSV validation failed for URI: $uri", e)
+                    SecureLog.e("SettingsViewModel", "CSV validation failed.", e)
                 }
             }
         }
@@ -803,7 +818,10 @@ class SettingsViewModel(
             while (lineIterator.hasNext()) {
                 lineNumber++
                 val line = lineIterator.next()
-                val tokens = line.split(",(?=(?:[^\"]*\"[^\"]*\")*[^\"]*$)".toRegex()).map { it.trim().removeSurrounding("\"") }
+                val tokens =
+                    line.split(",(?=(?:[^\"]*\"[^\"]*\")*[^\"]*$)".toRegex()).map {
+                        DataExportService.restoreCsvFormulaField(it.trim().removeSurrounding("\""))
+                    }
                 reviewableRows.add(createReviewableRow(lineNumber + 1, tokens, accountsMap, categoriesMap))
             }
         }
@@ -895,7 +913,7 @@ class SettingsViewModel(
         viewModelScope.launch(dispatchers.io) {
             val header =
                 _csvValidationReport.value?.header ?: run {
-                    Log.e("CsvImport", "Header not found in validation report. Aborting.")
+                    SecureLog.e("CsvImport", "Header not found in validation report. Aborting.")
                     return@launch
                 }
             val rows = rowsToImport.map { it.rowData }
@@ -919,11 +937,11 @@ class SettingsViewModel(
                                 MerchantCategoryMapping(parsedName = merchant, categoryId = categoryId)
                             }
                         merchantCategoryMappingRepository.insertAll(newMappings)
-                        Log.d("CsvImport", "Learned and saved ${newMappings.size} new merchant-category mappings.")
+                        SecureLog.d("CsvImport", "Learned and saved ${newMappings.size} new merchant-category mappings.")
                     }
                 }
             } catch (e: Exception) {
-                Log.e("CsvImport", "Failed to import CSV", e)
+                SecureLog.e("CsvImport", "Failed to import CSV", e)
                 _uiEvent.send("CSV import failed: ${e.localizedMessage ?: "Unknown error"}")
             }
         }
@@ -953,7 +971,7 @@ class SettingsViewModel(
             val parentIdCsv = row[header.indexOf("ParentId")]
             val newParentId = idMap[parentIdCsv]?.toInt()
             if (newParentId == null) {
-                Log.w("CsvImport", "Could not find parent for split row: $row")
+                SecureLog.w("CsvImport", "Could not find parent for split row.")
                 continue
             }
             val split = createSplitFromRow(row, header, newParentId, usedColorKeys)
@@ -1175,5 +1193,91 @@ class SettingsViewModel(
 
     fun clearRepairResultMessage() {
         _repairResultMessage.value = null
+    }
+
+    private suspend fun writeExportToUri(
+        targetUri: Uri,
+        errorMessage: String,
+        block: suspend (OutputStream) -> String,
+    ) {
+        try {
+            val outputStream = context.contentResolver.openOutputStream(targetUri)
+            if (outputStream == null) {
+                _uiEvent.send(errorMessage)
+                return
+            }
+            val message =
+                outputStream.use { stream ->
+                    block(stream)
+                }
+            _uiEvent.send(message)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            _uiEvent.send(errorMessage)
+        }
+    }
+
+    private fun launchFileExport(
+        targetUri: Uri,
+        errorMessage: String,
+        block: suspend (OutputStream) -> String,
+    ) {
+        viewModelScope.launch(dispatchers.io) {
+            writeExportToUri(targetUri, errorMessage, block)
+        }
+    }
+
+    fun exportDataToJson(targetUri: Uri) {
+        launchFileExport(targetUri, errorMessage = "Error saving file.") { stream ->
+            if (DataExportService.exportToJson(context, stream)) {
+                "Data exported successfully!"
+            } else {
+                "Error exporting data."
+            }
+        }
+    }
+
+    fun exportDataToCsv(targetUri: Uri) {
+        viewModelScope.launch(dispatchers.io) {
+            try {
+                val csvString = DataExportService.exportToCsvString(context)
+                if (csvString == null) {
+                    _uiEvent.send("Error exporting CSV data.")
+                } else {
+                    writeExportToUri(targetUri, errorMessage = "Error saving CSV file.") { stream ->
+                        stream.write(csvString.toByteArray(Charsets.UTF_8))
+                        "CSV exported successfully!"
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _uiEvent.send("Error exporting CSV data.")
+            }
+        }
+    }
+
+    fun saveCsvTemplate(targetUri: Uri) {
+        launchFileExport(targetUri, errorMessage = "Error saving template.") { stream ->
+            stream.write(DataExportService.getCsvTemplateString().toByteArray(Charsets.UTF_8))
+            "Template saved!"
+        }
+    }
+
+    fun importDataFromJson(sourceUri: Uri) {
+        viewModelScope.launch(dispatchers.io) {
+            try {
+                if (DataExportService.importDataFromJson(context, sourceUri)) {
+                    _uiEvent.send("Data imported successfully! Please restart the app.")
+                } else {
+                    _uiEvent.send("Failed to import data.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _uiEvent.send("Failed to import data.")
+            }
+        }
     }
 }

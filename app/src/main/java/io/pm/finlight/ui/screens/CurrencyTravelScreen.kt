@@ -24,6 +24,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -40,20 +42,26 @@ import androidx.navigation.NavController
 import io.pm.finlight.TravelModeSettings
 import io.pm.finlight.TripType
 import io.pm.finlight.data.db.dao.TripWithStats
+import io.pm.finlight.ui.auth.RouteExitEffect
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
+import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.ui.viewmodel.CurrencyViewModel
 import io.pm.finlight.utils.CurrencyHelper
 import kotlinx.coroutines.launch
 import io.pm.finlight.utils.CurrencyInfo
 import io.pm.finlight.utils.FormatUtils
-import java.text.NumberFormat
 import java.time.Instant
 import java.time.ZoneId
 import java.util.*
 
 private fun Color.isDark() = (red * 0.299 + green * 0.587 + blue * 0.114) < 0.5
+
+/** Saves the selected travel currency by its ISO code. */
+private val CurrencyInfoSaver: Saver<CurrencyInfo?, String> =
+    Saver(save = { it?.currencyCode }, restore = { CurrencyHelper.getCurrencyInfo(it) })
 
 @RequiresApi(Build.VERSION_CODES.O)
 @OptIn(ExperimentalMaterial3Api::class)
@@ -71,11 +79,7 @@ fun CurrencyTravelScreen(
     val allTags by viewModel.allTags.collectAsState()
     val context = LocalContext.current
 
-    DisposableEffect(Unit) {
-        onDispose {
-            viewModel.clearTripToEdit()
-        }
-    }
+    RouteExitEffect { viewModel.clearTripToEdit() }
 
     LaunchedEffect(Unit) {
         viewModel.uiEvent.collect { message ->
@@ -90,41 +94,42 @@ fun CurrencyTravelScreen(
         }
     }
 
-    var tripName by remember { mutableStateOf(TextFieldValue("")) }
-    var tripType by remember { mutableStateOf(TripType.DOMESTIC) }
-    var selectedCurrency by remember { mutableStateOf<CurrencyInfo?>(null) }
-    var conversionRate by remember { mutableStateOf(TextFieldValue("")) }
-    var startDate by remember { mutableStateOf<Long?>(null) }
-    var endDate by remember { mutableStateOf<Long?>(null) }
-    var tripToDelete by remember { mutableStateOf<TripWithStats?>(null) }
-
-    // Effect to populate the UI state when the relevant data source changes
-    LaunchedEffect(tripToEdit, activeTravelSettings, isEditMode) {
-        val source =
-            if (isEditMode) {
-                tripToEdit?.let {
-                    TravelModeSettings(
-                        isEnabled = true,
-                        tripName = it.tripName,
-                        tripType = it.tripType,
-                        startDate = it.startDate,
-                        endDate = it.endDate,
-                        currencyCode = it.currencyCode,
-                        conversionRate = it.conversionRate,
-                    )
-                }
-            } else {
-                activeTravelSettings
+    // The edit fields are seeded from this source. They re-seed whenever the source changes (same keys as the
+    // former seeding effect) and are restored from saved state after an App Lock relock.
+    val source: TravelModeSettings? =
+        if (isEditMode) {
+            tripToEdit?.let {
+                TravelModeSettings(
+                    isEnabled = true,
+                    tripName = it.tripName,
+                    tripType = it.tripType,
+                    startDate = it.startDate,
+                    endDate = it.endDate,
+                    currencyCode = it.currencyCode,
+                    conversionRate = it.conversionRate,
+                )
             }
+        } else {
+            activeTravelSettings
+        }
 
-        tripName = TextFieldValue(source?.tripName ?: "", TextRange((source?.tripName ?: "").length))
-        tripType = source?.tripType ?: TripType.DOMESTIC
-        selectedCurrency = CurrencyHelper.getCurrencyInfo(source?.currencyCode)
-        val rateStr = source?.conversionRate?.toString() ?: ""
-        conversionRate = TextFieldValue(rateStr, TextRange(rateStr.length))
-        startDate = source?.startDate
-        endDate = source?.endDate
+    var tripName by rememberSaveable(tripToEdit, activeTravelSettings, isEditMode, stateSaver = TextFieldValue.Saver) {
+        val name = source?.tripName ?: ""
+        mutableStateOf(TextFieldValue(name, TextRange(name.length)))
     }
+    var tripType by rememberSaveable(tripToEdit, activeTravelSettings, isEditMode) {
+        mutableStateOf(source?.tripType ?: TripType.DOMESTIC)
+    }
+    var selectedCurrency by rememberSaveable(tripToEdit, activeTravelSettings, isEditMode, stateSaver = CurrencyInfoSaver) {
+        mutableStateOf(CurrencyHelper.getCurrencyInfo(source?.currencyCode))
+    }
+    var conversionRate by rememberSaveable(tripToEdit, activeTravelSettings, isEditMode, stateSaver = TextFieldValue.Saver) {
+        val rateStr = source?.conversionRate?.toString() ?: ""
+        mutableStateOf(TextFieldValue(rateStr, TextRange(rateStr.length)))
+    }
+    var startDate by rememberSaveable(tripToEdit, activeTravelSettings, isEditMode) { mutableStateOf(source?.startDate) }
+    var endDate by rememberSaveable(tripToEdit, activeTravelSettings, isEditMode) { mutableStateOf(source?.endDate) }
+    var tripToDelete by remember { mutableStateOf<TripWithStats?>(null) }
 
     // Dialog visibility states
     var showHomeCurrencyPicker by remember { mutableStateOf(false) }
@@ -211,7 +216,7 @@ fun CurrencyTravelScreen(
                     }
                 }
 
-                android.util.Log.d("TravelModeTests", "isSaveEnabled=$isSaveEnabled, startDate=$startDate, endDate=$endDate, tripType=$tripType, selectedCurrency=${selectedCurrency?.currencyCode}, conversionRate=${conversionRate.text}, tripName=${tripName.text}")
+                SecureLog.d("TravelModeTests", "isSaveEnabled=$isSaveEnabled, hasDates=${startDate != null && endDate != null}, tripType=$tripType")
                 Button(
                     onClick = {
                         val settings =
@@ -655,7 +660,6 @@ private fun HistoricTripItem(
     onEditClick: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
-    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale("en", "IN")) }
     val dateFormat = remember { FormatUtils.getFormatter("dd MMM, yyyy", Locale.getDefault()) }
 
     GlassPanel(modifier = modifier.clickable(onClick = onClick)) {
@@ -691,11 +695,12 @@ private fun HistoricTripItem(
             ) {
                 Column {
                     Text("Total Spend", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        currencyFormat.format(trip.totalSpend),
+                    PrivacyAwareText(
+                        amount = trip.totalSpend,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
+                        maximumFractionDigits = 2,
                     )
                 }
                 Column(horizontalAlignment = Alignment.End) {

@@ -6,13 +6,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import java.text.NumberFormat
-import java.util.*
 
 @Composable
 fun SpendingSummaryCard(
@@ -21,12 +18,6 @@ fun SpendingSummaryCard(
     averageSpent: Double? = null,
     averageIncome: Double? = null,
 ) {
-    val currencyFormat =
-        remember {
-            NumberFormat.getCurrencyInstance(Locale("en", "IN"))
-                .apply { maximumFractionDigits = 0 }
-        }
-
     GlassPanel {
         Column(
             modifier =
@@ -46,17 +37,21 @@ fun SpendingSummaryCard(
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Text(
-                        text = currencyFormat.format(totalIncome),
+                    PrivacyAwareText(
+                        amount = totalIncome,
                         style = MaterialTheme.typography.headlineLarge,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary,
+                        maximumFractionDigits = 0,
                     )
                     if (averageIncome != null) {
-                        Text(
-                            text = "Avg: ${currencyFormat.format(averageIncome)}/mo",
+                        PrivacyAwareText(
+                            amount = averageIncome,
+                            prefix = "Avg: ",
+                            suffix = "/mo",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                            maximumFractionDigits = 0,
                         )
                     }
                 }
@@ -66,17 +61,21 @@ fun SpendingSummaryCard(
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Text(
-                        text = currencyFormat.format(totalSpent),
+                    PrivacyAwareText(
+                        amount = totalSpent,
                         style = MaterialTheme.typography.headlineLarge,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.error,
+                        maximumFractionDigits = 0,
                     )
                     if (averageSpent != null) {
-                        Text(
-                            text = "Avg: ${currencyFormat.format(averageSpent)}/mo",
+                        PrivacyAwareText(
+                            amount = averageSpent,
+                            prefix = "Avg: ",
+                            suffix = "/mo",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error.copy(alpha = 0.7f),
+                            maximumFractionDigits = 0,
                         )
                     }
                 }

@@ -146,6 +146,42 @@ class ProguardRulesContractTest {
     }
 
     @Test
+    fun `proguard rules preserve LiteRT and TensorFlow Lite classes`() {
+        val content = proguardRulesFile.readText()
+        assertTrue(
+            "Must preserve Google AI Edge LiteRT classes",
+            content.contains("-keep class com.google.ai.edge.litert.** { *; }"),
+        )
+        assertTrue(
+            "Must preserve TensorFlow Lite runtime classes while excluding unused support library",
+            content.contains("-keep class !org.tensorflow.lite.support.**, org.tensorflow.lite.** { *; }"),
+        )
+        assertTrue(
+            "Blanket org.tensorflow.lite.** keep rule must be absent to avoid retaining unused AutoValue-annotated support classes",
+            proguardRulesFile.readLines().none { it.trim() == "-keep class org.tensorflow.lite.** { *; }" },
+        )
+    }
+
+    @Test
+    fun `proguard rules strip debug and verbose logging in release builds`() {
+        val content = proguardRulesFile.readText()
+        assertTrue(
+            "Must strip android.util.Log verbose and debug calls via -assumenosideeffects",
+            content.contains("-assumenosideeffects class android.util.Log") &&
+                content.contains("public static int v(...);") &&
+                content.contains("public static int d(...);"),
+        )
+        assertTrue(
+            "Must strip io.pm.finlight.utils.SecureLog verbose and debug calls via -assumenosideeffects",
+            content.contains("-assumenosideeffects class io.pm.finlight.utils.SecureLog") &&
+                content.contains("v\$default(...);") &&
+                content.contains("d\$default(...);") &&
+                content.contains("v*(...);") &&
+                content.contains("d*(...);"),
+        )
+    }
+
+    @Test
     fun `mergeType fromString resolves correctly`() {
         assertEquals(MergeType.AUTO, MergeType.fromString("AUTO"))
         assertEquals(MergeType.AUTO, MergeType.fromString("auto"))

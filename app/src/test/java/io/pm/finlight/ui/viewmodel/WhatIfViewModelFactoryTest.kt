@@ -10,6 +10,7 @@ import io.mockk.mockk
 import io.pm.finlight.ISettingsRepository
 import io.pm.finlight.ITransactionRepository
 import io.pm.finlight.TestApplication
+import io.pm.finlight.data.db.AppDatabase
 import io.pm.finlight.di.ServiceLocator
 import org.junit.After
 import org.junit.Assert.assertNotNull
@@ -28,6 +29,9 @@ class WhatIfViewModelFactoryTest {
 
     @Before
     fun setup() {
+        // ServiceLocator falls back to AppDatabase.getInstance for repositories the test doesn't override;
+        // install a test instance so this class doesn't depend on one leaked by an earlier test class.
+        AppDatabase.setTestInstance(mockk(relaxed = true))
         application = ApplicationProvider.getApplicationContext()
         factory = WhatIfViewModelFactory(application)
         ServiceLocator.reset()

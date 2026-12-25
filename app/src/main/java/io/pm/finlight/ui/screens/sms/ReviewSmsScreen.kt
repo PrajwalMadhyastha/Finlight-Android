@@ -36,11 +36,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
-import com.google.gson.Gson
 import io.pm.finlight.PotentialTransaction
 import io.pm.finlight.TransactionType
+import io.pm.finlight.ui.components.PrivacyAwareText
+import io.pm.finlight.ui.components.maskSmsBodyForPrivacy
+import io.pm.finlight.ui.theme.LocalPrivacyMode
 import io.pm.finlight.ui.viewmodel.SettingsViewModel
-import java.net.URLEncoder
+import io.pm.finlight.utils.PotentialTransactionNavArg
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -103,18 +105,16 @@ fun ReviewSmsScreen(
                     transaction = pt,
                     onDismiss = { viewModel.dismissPotentialTransaction(it) },
                     onApprove = { transaction ->
-                        val encodedPotentialTxn = URLEncoder.encode(Gson().toJson(transaction), "UTF-8")
+                        val encodedPotentialTxn = PotentialTransactionNavArg.encode(transaction)
                         val route = "approve_transaction_screen?potentialTxnJson=$encodedPotentialTxn"
                         navController.navigate(route)
                     },
                     onCreateRule = { transaction ->
-                        val json = Gson().toJson(transaction)
-                        val encodedJson = URLEncoder.encode(json, "UTF-8")
+                        val encodedJson = PotentialTransactionNavArg.encode(transaction)
                         navController.navigate("rule_creation_screen?potentialTransactionJson=$encodedJson")
                     },
                     onLink = { transaction ->
-                        val json = Gson().toJson(transaction)
-                        val encodedJson = URLEncoder.encode(json, "UTF-8")
+                        val encodedJson = PotentialTransactionNavArg.encode(transaction)
                         navController.navigate("link_transaction_screen/$encodedJson")
                     },
                 )
@@ -147,8 +147,9 @@ fun PotentialTransactionItem(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
-                Text(
-                    text = "₹${"%.2f".format(transaction.amount)}",
+                PrivacyAwareText(
+                    amount = transaction.amount,
+                    maximumFractionDigits = 2,
                     style = MaterialTheme.typography.titleLarge,
                     color = amountColor,
                     fontWeight = FontWeight.Bold,
@@ -169,7 +170,7 @@ fun PotentialTransactionItem(
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Original Message: ${transaction.originalMessage}",
+                text = "Original Message: ${maskSmsBodyForPrivacy(transaction.originalMessage, LocalPrivacyMode.current)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,

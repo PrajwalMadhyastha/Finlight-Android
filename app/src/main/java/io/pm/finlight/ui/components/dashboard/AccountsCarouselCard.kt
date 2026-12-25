@@ -24,7 +24,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,10 +38,10 @@ import io.pm.finlight.AccountWithBalance
 import io.pm.finlight.CreditCardMetrics
 import io.pm.finlight.isCreditCard
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.components.rememberSafeBankLogoPainter
 import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
 import io.pm.finlight.ui.theme.getUtilizationColor
-import java.text.NumberFormat
 import java.util.Locale
 
 @Composable
@@ -110,12 +109,6 @@ private fun AccountItem(
     metrics: CreditCardMetrics? = null,
     navController: NavController,
 ) {
-    val currencyFormat =
-        remember {
-            NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN")).apply {
-                maximumFractionDigits = 0
-            }
-        }
     val isCreditCard = account.account.isCreditCard
     val creditLimit = account.account.creditLimit
     val hasLimit = isCreditCard && creditLimit != null && creditLimit > 0.0
@@ -160,8 +153,9 @@ private fun AccountItem(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = "Limit: ${currencyFormat.format(metrics.creditLimit)}",
+                            PrivacyAwareText(
+                                amount = metrics.creditLimit,
+                                prefix = "Limit: ",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -187,16 +181,18 @@ private fun AccountItem(
                             trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f),
                         )
                         Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = "${currencyFormat.format(metrics.currentCycleUnbilled)} unbilled • ${metrics.daysRemainingInCycle}d left",
+                        PrivacyAwareText(
+                            amount = metrics.currentCycleUnbilled,
+                            suffix = " unbilled • ${metrics.daysRemainingInCycle}d left",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     } else {
-                        Text(
-                            text = "${currencyFormat.format(metrics.currentCycleUnbilled)} unbilled",
+                        PrivacyAwareText(
+                            amount = metrics.currentCycleUnbilled,
+                            suffix = " unbilled",
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -209,16 +205,17 @@ private fun AccountItem(
                         )
                     }
                 } else if (hasLimit) {
-                    Text(
-                        text = "Limit: ${currencyFormat.format(creditLimit)}",
+                    PrivacyAwareText(
+                        amount = creditLimit,
+                        prefix = "Limit: ",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 } else {
-                    Text(
-                        text = currencyFormat.format(account.balance),
+                    PrivacyAwareText(
+                        amount = account.balance,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

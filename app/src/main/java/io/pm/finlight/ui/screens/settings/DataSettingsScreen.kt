@@ -49,7 +49,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,7 +60,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
-import io.pm.finlight.data.DataExportService
 import io.pm.finlight.ui.components.ConfirmationDialog
 import io.pm.finlight.ui.components.DiagnosticReportPreviewSheet
 import io.pm.finlight.ui.components.GlassPanel
@@ -72,7 +70,6 @@ import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.ui.viewmodel.SettingsViewModel
 import io.pm.finlight.utils.FormatUtils
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.launch
 import java.util.Date
 
 private fun Color.isDark() = (red * 0.299 + green * 0.587 + blue * 0.114) < 0.5
@@ -90,7 +87,6 @@ fun DataSettingsScreen(
     settingsViewModel: SettingsViewModel,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val isAppLockEnabled by settingsViewModel.appLockEnabled.collectAsState()
     var showImportJsonDialog by remember { mutableStateOf(false) }
     var showRestoreSnapshotDialog by remember { mutableStateOf(false) }
@@ -129,26 +125,7 @@ fun DataSettingsScreen(
             contract = ActivityResultContracts.CreateDocument("application/json"),
             onResult = { uri ->
                 uri?.let { targetUri ->
-                    scope.launch {
-                        try {
-                            val outputStream = context.contentResolver.openOutputStream(targetUri)
-                            if (outputStream != null) {
-                                val success =
-                                    outputStream.use { stream ->
-                                        DataExportService.exportToJson(context, stream)
-                                    }
-                                if (success) {
-                                    Toast.makeText(context, "Data exported successfully!", Toast.LENGTH_LONG).show()
-                                } else {
-                                    Toast.makeText(context, "Error exporting data.", Toast.LENGTH_LONG).show()
-                                }
-                            } else {
-                                Toast.makeText(context, "Error saving file.", Toast.LENGTH_LONG).show()
-                            }
-                        } catch (e: Exception) {
-                            Toast.makeText(context, "Error saving file.", Toast.LENGTH_LONG).show()
-                        }
-                    }
+                    settingsViewModel.exportDataToJson(targetUri)
                 }
             },
         )
@@ -157,22 +134,8 @@ fun DataSettingsScreen(
         rememberLauncherForActivityResult(
             contract = ActivityResultContracts.CreateDocument("text/csv"),
             onResult = { uri ->
-                uri?.let {
-                    scope.launch {
-                        val csvString = DataExportService.exportToCsvString(context)
-                        if (csvString != null) {
-                            try {
-                                context.contentResolver.openOutputStream(it)?.use { outputStream ->
-                                    outputStream.write(csvString.toByteArray())
-                                }
-                                Toast.makeText(context, "CSV exported successfully!", Toast.LENGTH_LONG).show()
-                            } catch (e: Exception) {
-                                Toast.makeText(context, "Error saving CSV file.", Toast.LENGTH_LONG).show()
-                            }
-                        } else {
-                            Toast.makeText(context, "Error exporting CSV data.", Toast.LENGTH_LONG).show()
-                        }
-                    }
+                uri?.let { targetUri ->
+                    settingsViewModel.exportDataToCsv(targetUri)
                 }
             },
         )
@@ -181,17 +144,8 @@ fun DataSettingsScreen(
         rememberLauncherForActivityResult(
             contract = ActivityResultContracts.CreateDocument("text/csv"),
             onResult = { uri ->
-                uri?.let {
-                    scope.launch {
-                        try {
-                            context.contentResolver.openOutputStream(it)?.use { outputStream ->
-                                outputStream.write(DataExportService.getCsvTemplateString().toByteArray())
-                            }
-                            Toast.makeText(context, "Template saved!", Toast.LENGTH_SHORT).show()
-                        } catch (e: Exception) {
-                            Toast.makeText(context, "Error saving template.", Toast.LENGTH_SHORT).show()
-                        }
-                    }
+                uri?.let { targetUri ->
+                    settingsViewModel.saveCsvTemplate(targetUri)
                 }
             },
         )
@@ -211,14 +165,8 @@ fun DataSettingsScreen(
         rememberLauncherForActivityResult(
             contract = ActivityResultContracts.OpenDocument(),
             onResult = { uri ->
-                uri?.let {
-                    scope.launch {
-                        if (DataExportService.importDataFromJson(context, it)) {
-                            Toast.makeText(context, "Data imported successfully! Please restart the app.", Toast.LENGTH_LONG).show()
-                        } else {
-                            Toast.makeText(context, "Failed to import data.", Toast.LENGTH_LONG).show()
-                        }
-                    }
+                uri?.let { sourceUri ->
+                    settingsViewModel.importDataFromJson(sourceUri)
                 }
             },
         )
@@ -269,7 +217,7 @@ fun DataSettingsScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
                     SettingsToggleItem(
                         title = "Automatic Daily Backup",
-                        subtitle = "Backup your data to Google Drive daily",
+                        subtitle = "Backs up your data & settings to Google backup (excludes receipt photos)",
                         icon = Icons.Default.CloudUpload,
                         checked = isAutoBackupEnabled,
                         onCheckedChange = { settingsViewModel.setAutoBackupEnabled(it) },
@@ -311,7 +259,7 @@ fun DataSettingsScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
                     SettingsActionItem(
                         text = "Create Backup Snapshot",
-                        subtitle = "Last cloud backup: $lastBackupFormatted",
+                        subtitle = "Last backup: $lastBackupFormatted",
                         icon = Icons.Default.Save,
                         onClick = { settingsViewModel.createBackupSnapshot() },
                     )
@@ -354,7 +302,9 @@ fun DataSettingsScreen(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "Photo receipts attached to transactions are not included in backups.",
+                            text =
+                                "Receipt photos are not included in Google cloud backup or JSON export. " +
+                                    "They are copied only during phone-to-phone transfer.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -510,16 +460,11 @@ private fun BackupSnapshotSuccessDialog(onDismiss: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text(
-                    "Your secure local snapshot is ready. We've notified the Android Backup Manager to back this file up to your Google Drive.",
+                    "Your local snapshot is ready. Android Backup has been notified to include your data and settings in your Google backup (receipt photos are excluded from cloud backup and only copied during phone-to-phone transfer).",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    buildString {
-                        append("Please Note: We don't control *when* this cloud backup happens. To force it immediately:\n")
-                        append("1. Go to your phone's Settings.\n")
-                        append("2. Search for 'Backup'.\n")
-                        append("3. Find and tap the 'Back up now' button.")
-                    },
+                    "Please Note: Android controls when backups run. To trigger one now:\n1. Go to your phone's Settings.\n2. Search for 'Backup'.\n3. Tap 'Back up now'.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 22.sp,
                 )

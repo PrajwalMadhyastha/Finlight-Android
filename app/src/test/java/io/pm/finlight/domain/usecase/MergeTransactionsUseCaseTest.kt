@@ -1,14 +1,22 @@
 package io.pm.finlight.domain.usecase
 
+import android.content.Context
+import android.database.sqlite.SQLiteException
 import android.os.Build
+import androidx.room.Room
 import androidx.room.withTransaction
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.cash.turbine.test
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.mockkStatic
+import io.mockk.spyk
 import io.mockk.unmockkAll
+import io.mockk.unmockkStatic
 import io.pm.finlight.Account
 import io.pm.finlight.BaseViewModelTest
+import io.pm.finlight.Category
 import io.pm.finlight.Tag
 import io.pm.finlight.TestApplication
 import io.pm.finlight.Transaction
@@ -24,6 +32,7 @@ import io.pm.finlight.data.db.entity.DeletedSmsHash
 import io.pm.finlight.data.db.entity.MergeRecord
 import io.pm.finlight.data.db.entity.MergeType
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -35,10 +44,13 @@ import org.mockito.Mock
 import org.mockito.Mockito.`when`
 import org.mockito.Mockito.verify
 import org.mockito.kotlin.any
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.never
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -260,6 +272,105 @@ class MergeTransactionsUseCaseTest : BaseViewModelTest() {
             verify(transactionWriteDao, never()).updateAmount(any(), any())
         }
 
+    private fun sampleTransaction(
+        id: Int,
+        amount: Double,
+        date: Long,
+        notes: String,
+        sourceSmsHash: String? = null,
+    ) = Transaction(
+        id = id,
+        description = "Amazon",
+        amount = amount,
+        date = date,
+        accountId = 1,
+        categoryId = 1,
+        notes = notes,
+        transactionType = TransactionType.EXPENSE,
+        sourceSmsHash = sourceSmsHash,
+    )
+
+    @Test
+    fun `autoMerge executes inside db withTransaction`() =
+        runTest {
+            val parentTxn = sampleTransaction(id = 1, amount = 100.0, date = 1000L, notes = "Parent note")
+            val childTxn = sampleTransaction(id = 2, amount = 50.0, date = 2000L, notes = "Child note")
+            `when`(transactionQueryDao.getTransactionByIdSync(1)).thenReturn(parentTxn)
+            `when`(transactionQueryDao.getTransactionByIdSync(2)).thenReturn(childTxn)
+
+            useCase.autoMerge(parentTxnId = 1, childTxnId = 2)
+
+            coVerify(exactly = 1) { db.withTransaction<Any?>(this.any()) }
+        }
+
+    private suspend fun withInMemoryDb(block: suspend (AppDatabase) -> Unit) {
+        unmockkStatic("androidx.room.RoomDatabaseKt")
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val inMemoryDb =
+            Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
+        try {
+            inMemoryDb.accountDao().insert(Account(id = 1, name = "Test Wallet", type = "Wallet"))
+            inMemoryDb.categoryDao().insert(Category(id = 1, name = "Food", iconKey = "food", colorKey = "red"))
+            block(inMemoryDb)
+        } finally {
+            inMemoryDb.close()
+        }
+    }
+
+    private fun realUseCase(
+        inMemoryDb: AppDatabase,
+        writeDao: TransactionWriteDao = inMemoryDb.transactionWriteDao(),
+    ) = MergeTransactionsUseCase(
+        transactionQueryDao = inMemoryDb.transactionQueryDao(),
+        transactionWriteDao = writeDao,
+        transactionReimbursementDao = inMemoryDb.transactionReimbursementDao(),
+        mergeRecordDao = inMemoryDb.mergeRecordDao(),
+        deletedSmsHashDao = inMemoryDb.deletedSmsHashDao(),
+        db = inMemoryDb,
+    )
+
+    @Test
+    fun `autoMerge rolls back all writes when child delete fails`() =
+        runTest {
+            withInMemoryDb { inMemoryDb ->
+                val parentTxn = sampleTransaction(id = 1, amount = 100.0, date = 1000L, notes = "Parent note")
+                val childTxn =
+                    sampleTransaction(
+                        id = 2,
+                        amount = 50.0,
+                        date = 2000L,
+                        notes = "Child note",
+                        sourceSmsHash = "hash-rollback",
+                    )
+                inMemoryDb.transactionWriteDao().insert(parentTxn)
+                inMemoryDb.transactionWriteDao().insert(childTxn)
+
+                val spyWriteDao = spyk(inMemoryDb.transactionWriteDao())
+                coEvery { spyWriteDao.delete(this.any()) } throws SQLiteException("simulated failure")
+
+                val realUseCase = realUseCase(inMemoryDb, writeDao = spyWriteDao)
+
+                assertFailsWith<SQLiteException> {
+                    realUseCase.autoMerge(parentTxnId = 1, childTxnId = 2)
+                }
+
+                val afterParent = inMemoryDb.transactionQueryDao().getTransactionByIdSync(1)
+                assertNotNull(afterParent)
+                assertEquals(100.0, afterParent.amount)
+                assertEquals(1000L, afterParent.date)
+                assertEquals("Parent note", afterParent.notes)
+
+                val afterChild = inMemoryDb.transactionQueryDao().getTransactionByIdSync(2)
+                assertNotNull(afterChild)
+                assertFalse(afterChild.mergeDismissed)
+
+                assertTrue(inMemoryDb.mergeRecordDao().getAllForParentAnyType(1).isEmpty())
+                assertFalse(inMemoryDb.deletedSmsHashDao().existsByHash("hash-rollback"))
+            }
+        }
+
     // ── Tests: Manual Merge ───────────────────────────────────────────────────
 
     @Test
@@ -327,41 +438,365 @@ class MergeTransactionsUseCaseTest : BaseViewModelTest() {
             verify(transactionWriteDao).delete(child2)
         }
 
-    @Test
-    fun `manualMerge with anchor having reimbursements sets finalType to EXPENSE and positive amount`() =
-        runTest {
-            val anchor =
-                Transaction(
-                    id = 1,
-                    description = "Anchor",
-                    amount = 10.0,
-                    date = 1000L,
-                    accountId = 1,
-                    categoryId = 1,
-                    notes = null,
-                    transactionType = TransactionType.EXPENSE,
-                )
-            val child =
-                Transaction(
-                    id = 2,
-                    description = "Child",
-                    amount = 100.0,
-                    date = 2000L,
-                    accountId = 1,
-                    categoryId = 1,
-                    notes = null,
-                    transactionType = TransactionType.INCOME,
-                )
+    // ── Issue #519 F4: reimbursed anchors keep the signed reimbursement convention ──
 
-            `when`(transactionQueryDao.getTransactionByIdSync(1)).thenReturn(anchor)
-            `when`(transactionQueryDao.getTransactionByIdSync(2)).thenReturn(child)
-            `when`(transactionReimbursementDao.getReimbursementsCountSync(1)).thenReturn(1)
+    private fun typedTransaction(
+        id: Int,
+        amount: Double,
+        type: TransactionType,
+    ) = Transaction(
+        id = id,
+        description = "Txn $id",
+        amount = amount,
+        date = 1000L * id,
+        accountId = 1,
+        categoryId = 1,
+        notes = null,
+        transactionType = type,
+    )
+
+    /** Stubs [anchor] (with one linked reimbursement) and [child] for a manual merge of child into anchor. */
+    private suspend fun stubReimbursedMerge(
+        anchor: Transaction,
+        child: Transaction,
+    ) {
+        `when`(transactionQueryDao.getTransactionByIdSync(anchor.id)).thenReturn(anchor)
+        `when`(transactionQueryDao.getTransactionByIdSync(child.id)).thenReturn(child)
+        `when`(transactionReimbursementDao.getReimbursementsCountSync(anchor.id)).thenReturn(1)
+    }
+
+    private suspend fun assertReimbursedMergeRejected(
+        anchor: Transaction,
+        child: Transaction,
+    ) {
+        stubReimbursedMerge(anchor, child)
+
+        assertFailsWith<ReimbursedNetIncomeMergeException> { useCase.manualMerge(anchor.id, listOf(child.id)) }
+
+        verifyNothingWritten()
+    }
+
+    /** Asserts a rejected merge made no write at all (shared by the #519 and #539 rejection tests). */
+    private suspend fun verifyNothingWritten() {
+        verify(mergeRecordDao, never()).insert(any())
+        verify(transactionWriteDao, never()).updateMergeDismissed(any(), any())
+        verify(transactionWriteDao, never()).clearTagsForTransaction(any())
+        verify(transactionWriteDao, never()).updateAmount(any(), any())
+        verify(transactionWriteDao, never()).delete(any())
+        verify(deletedSmsHashDao, never()).insert(any())
+    }
+
+    @Test
+    fun `manualMerge rejects reimbursed anchor when merged result is net income`() =
+        runTest {
+            // anchor(-10) + child(+100) = +90, previewed as Income: a reimbursed anchor can't become income.
+            assertReimbursedMergeRejected(
+                typedTransaction(1, 10.0, TransactionType.EXPENSE),
+                typedTransaction(2, 100.0, TransactionType.INCOME),
+            )
+        }
+
+    @Test
+    fun `manualMerge rejects reimbursed anchor when merged result nets to zero`() =
+        runTest {
+            assertReimbursedMergeRejected(
+                typedTransaction(1, 10.0, TransactionType.EXPENSE),
+                typedTransaction(2, 10.0, TransactionType.INCOME),
+            )
+        }
+
+    @Test
+    fun `manualMerge with reimbursed anchor and net expense stores negated net amount as EXPENSE`() =
+        runTest {
+            stubReimbursedMerge(typedTransaction(1, 50.0, TransactionType.EXPENSE), typedTransaction(2, 20.0, TransactionType.INCOME))
 
             useCase.manualMerge(1, listOf(2))
 
-            // anchor(-10.0) + child(+100.0) = +90.0 netSigned.
-            // Reimbursements forces finalType = EXPENSE, amount must be positive 90.0
-            verify(transactionWriteDao).updateAmount(1, 90.0)
+            verify(transactionWriteDao).updateAmount(1, 30.0)
+            verify(transactionWriteDao, never()).updateTransactionType(any(), any())
+        }
+
+    // ── Issue #539: a child with linked reimbursements is never merged away ──
+
+    /** Stubs [transactions] as existing rows and gives [reimbursedChild] one linked reimbursement. */
+    private suspend fun stubReimbursedChild(
+        reimbursedChild: Transaction,
+        vararg transactions: Transaction,
+    ) {
+        (transactions.toList() + reimbursedChild).forEach {
+            `when`(transactionQueryDao.getTransactionByIdSync(it.id)).thenReturn(it)
+        }
+        `when`(transactionReimbursementDao.getReimbursementsCountSync(reimbursedChild.id)).thenReturn(1)
+    }
+
+    @Test
+    fun `manualMerge rejects when any child has linked reimbursements before any write`() =
+        runTest {
+            stubReimbursedChild(
+                typedTransaction(3, 20.0, TransactionType.EXPENSE),
+                typedTransaction(1, 100.0, TransactionType.EXPENSE),
+                typedTransaction(2, 10.0, TransactionType.EXPENSE),
+            )
+
+            assertFailsWith<ReimbursedChildMergeException> { useCase.manualMerge(1, listOf(2, 3)) }
+
+            verifyNothingWritten()
+        }
+
+    @Test
+    fun `manualMerge reports the child refusal before the reimbursed net-income refusal`() =
+        runTest {
+            // Anchor reimbursed and the result is net income (#519), but the reimbursed child (#539) wins.
+            stubReimbursedChild(typedTransaction(2, 5.0, TransactionType.EXPENSE), typedTransaction(1, 100.0, TransactionType.INCOME))
+            `when`(transactionReimbursementDao.getReimbursementsCountSync(1)).thenReturn(1)
+
+            assertFailsWith<ReimbursedChildMergeException> { useCase.manualMerge(1, listOf(2)) }
+
+            verifyNothingWritten()
+        }
+
+    @Test
+    fun `autoMerge rejects a child with linked reimbursements before any write`() =
+        runTest {
+            stubReimbursedChild(typedTransaction(2, 30.0, TransactionType.EXPENSE), typedTransaction(1, 50.0, TransactionType.EXPENSE))
+
+            assertFailsWith<ReimbursedChildMergeException> { useCase(parentTxnId = 1, childTxnId = 2) }
+
+            verifyNothingWritten()
+        }
+
+    private fun manualRecord(
+        childAmount: Double,
+        childType: TransactionType,
+        originalParentAmount: Double = 0.0,
+        id: Int = 1,
+        childDescription: String = "Child",
+    ) = MergeRecord(
+        id = id,
+        parentTxnId = 1,
+        originalParentAmount = originalParentAmount,
+        originalParentDate = 1000L,
+        originalParentNotes = null,
+        childDescription = childDescription,
+        childAmount = childAmount,
+        childDate = 2000L,
+        childAccountId = 1,
+        childCategoryId = 1,
+        childTransactionType = childType,
+        childSource = "Manual",
+        childNotes = null,
+        childSourceSmsId = null,
+        childSourceSmsHash = null,
+        childSmsSignature = null,
+        childOriginalDescription = null,
+        childOriginalAmount = null,
+        childCurrencyCode = null,
+        childConversionRate = null,
+        mergeGroupId = "group-reimbursed",
+        mergeType = MergeType.MANUAL,
+    )
+
+    /** Unmerges a parent currently stored as [parentAmount]/[parentType] from [record] (and any [extraRecords]). */
+    private suspend fun unmergeReimbursedParent(
+        parentAmount: Double,
+        record: MergeRecord,
+        parentType: TransactionType = TransactionType.EXPENSE,
+        reimbursementsCount: Int = 1,
+        verifyTypeUnchanged: Boolean = true,
+        extraRecords: List<MergeRecord> = emptyList(),
+    ) {
+        `when`(mergeRecordDao.getForParentSync(1)).thenReturn(record)
+        `when`(mergeRecordDao.getAllForGroup(record.mergeGroupId)).thenReturn(listOf(record) + extraRecords)
+        `when`(transactionQueryDao.getTransactionByIdSync(1)).thenReturn(typedTransaction(1, parentAmount, parentType))
+        `when`(transactionReimbursementDao.getReimbursementsCountSync(1)).thenReturn(reimbursementsCount)
+
+        useCase.unmerge(1)
+
+        if (verifyTypeUnchanged) {
+            verify(transactionWriteDao, never()).updateTransactionType(any(), any())
+        }
+    }
+
+    @Test
+    fun `unmerge MANUAL with reimbursed parent restores signed original amount`() =
+        runTest {
+            // current -30, minus child +20 = -50 -> stored amount 50.
+            unmergeReimbursedParent(30.0, manualRecord(20.0, TransactionType.INCOME))
+
+            verify(transactionWriteDao).updateAmount(1, 50.0)
+        }
+
+    @Test
+    fun `unmerge MANUAL with reimbursed parent and net-positive restore stores negated amount`() =
+        runTest {
+            // current +50 (stored -50), minus child -50 = +100 -> stored amount -100 (MIGRATION_53_54 convention).
+            unmergeReimbursedParent(-50.0, manualRecord(50.0, TransactionType.EXPENSE))
+
+            verify(transactionWriteDao).updateAmount(1, -100.0)
+        }
+
+    // ── Issue #540: repair reimbursed merges stored unsigned before #519 ──
+
+    @Test
+    fun `unmerge MANUAL restores original amount for reimbursed merge stored unsigned before 519`() =
+        runTest {
+            // Reimbursed EXPENSE 10.0 merged with INCOME 100.0 was stored as EXPENSE 90.0 before #519.
+            unmergeReimbursedParent(90.0, manualRecord(100.0, TransactionType.INCOME, originalParentAmount = 10.0))
+
+            verify(transactionWriteDao).updateAmount(1, 10.0)
+            val insertedCaptor = argumentCaptor<Transaction>()
+            verify(transactionWriteDao).insert(insertedCaptor.capture())
+            assertEquals(100.0, insertedCaptor.firstValue.amount)
+            assertEquals(TransactionType.INCOME, insertedCaptor.firstValue.transactionType)
+        }
+
+    @Test
+    fun `unmerge on real Room restores reimbursed expense damaged before 519`() =
+        runTest {
+            withInMemoryDb { inMemoryDb ->
+                val writeDao = inMemoryDb.transactionWriteDao()
+                writeDao.insert(typedTransaction(1, 90.0, TransactionType.EXPENSE))
+                writeDao.insert(
+                    typedTransaction(2, 5.0, TransactionType.INCOME).copy(
+                        parentReimbursementId = 1,
+                        isExcluded = true,
+                    ),
+                )
+                inMemoryDb.mergeRecordDao().insert(
+                    manualRecord(
+                        childAmount = 100.0,
+                        childType = TransactionType.INCOME,
+                        originalParentAmount = 10.0,
+                        id = 0,
+                        childDescription = "Refund",
+                    ).copy(mergeGroupId = "g-540"),
+                )
+
+                realUseCase(inMemoryDb).unmerge(1)
+
+                val anchor = inMemoryDb.transactionQueryDao().getTransactionByIdSync(1)
+                assertNotNull(anchor)
+                assertEquals(10.0, anchor.amount)
+                assertEquals(TransactionType.EXPENSE, anchor.transactionType)
+
+                val allTxns = inMemoryDb.transactionQueryDao().getAllTransactionsSimple().first()
+                val restoredChild = allTxns.find { it.description == "Refund" }
+                assertNotNull(restoredChild)
+                assertEquals(100.0, restoredChild.amount)
+                assertEquals(TransactionType.INCOME, restoredChild.transactionType)
+
+                val reimbursement = inMemoryDb.transactionQueryDao().getTransactionByIdSync(2)
+                assertNotNull(reimbursement)
+                assertEquals(1, reimbursement.parentReimbursementId)
+                assertTrue(inMemoryDb.mergeRecordDao().getAllForParentAnyType(1).isEmpty())
+            }
+        }
+
+    @Test
+    fun `unmerge MANUAL skips snapshot repair when parent amount was edited after merge`() =
+        runTest {
+            // Stored amount 85.0 != mergedNet 90.0 -> user edited after merge; keep delta math (-85 - 100 = -185 -> 185).
+            unmergeReimbursedParent(85.0, manualRecord(100.0, TransactionType.INCOME, originalParentAmount = 10.0))
+
+            verify(transactionWriteDao).updateAmount(1, 185.0)
+        }
+
+    @Test
+    fun `unmerge MANUAL keeps delta math for post-519 reimbursed merge`() =
+        runTest {
+            // mergedNet = 20 - 50 = -30 <= 0 -> fingerprint does not match; delta restores 50.0.
+            unmergeReimbursedParent(30.0, manualRecord(20.0, TransactionType.INCOME, originalParentAmount = 50.0))
+
+            verify(transactionWriteDao).updateAmount(1, 50.0)
+        }
+
+    @Test
+    fun `unmerge on real Room round-trips post-519 reimbursed manual merge`() =
+        runTest {
+            withInMemoryDb { inMemoryDb ->
+                val writeDao = inMemoryDb.transactionWriteDao()
+                writeDao.insert(typedTransaction(1, 50.0, TransactionType.EXPENSE))
+                writeDao.insert(
+                    typedTransaction(2, 5.0, TransactionType.INCOME).copy(
+                        parentReimbursementId = 1,
+                        isExcluded = true,
+                    ),
+                )
+                writeDao.insert(typedTransaction(3, 20.0, TransactionType.INCOME))
+
+                val real = realUseCase(inMemoryDb)
+                real.manualMerge(1, listOf(3))
+                real.unmerge(1)
+
+                val anchor = inMemoryDb.transactionQueryDao().getTransactionByIdSync(1)
+                assertNotNull(anchor)
+                assertEquals(50.0, anchor.amount)
+                assertEquals(TransactionType.EXPENSE, anchor.transactionType)
+                assertTrue(inMemoryDb.mergeRecordDao().getAllForParentAnyType(1).isEmpty())
+            }
+        }
+
+    @Test
+    fun `unmerge MANUAL without reimbursements does not apply snapshot repair`() =
+        runTest {
+            unmergeReimbursedParent(
+                parentAmount = 90.0,
+                record = manualRecord(100.0, TransactionType.INCOME, originalParentAmount = 10.0),
+                reimbursementsCount = 0,
+            )
+
+            verify(transactionWriteDao).updateAmount(1, 190.0)
+        }
+
+    @Test
+    fun `unmerge MANUAL skips snapshot repair when parent type changed to INCOME after merge`() =
+        runTest {
+            unmergeReimbursedParent(
+                parentAmount = 50.0,
+                record = manualRecord(100.0, TransactionType.INCOME, originalParentAmount = 10.0),
+                parentType = TransactionType.INCOME,
+                verifyTypeUnchanged = false,
+            )
+
+            verify(transactionWriteDao).updateAmount(1, 50.0)
+            verify(transactionWriteDao).updateTransactionType(1, TransactionType.EXPENSE)
+        }
+
+    @Test
+    fun `unmerge MANUAL restores original amount for multi-child damaged reimbursed group`() =
+        runTest {
+            // childrenSigned = 60 + 50 = 110; mergedNet = 110 - 10 = 100.
+            unmergeReimbursedParent(
+                parentAmount = 100.0,
+                record = manualRecord(60.0, TransactionType.INCOME, originalParentAmount = 10.0, id = 1, childDescription = "Refund 1"),
+                extraRecords = listOf(manualRecord(50.0, TransactionType.INCOME, originalParentAmount = 10.0, id = 2, childDescription = "Refund 2")),
+            )
+
+            verify(transactionWriteDao).updateAmount(1, 10.0)
+        }
+
+    @Test
+    fun `unmerge MANUAL applies snapshot repair within tolerance`() =
+        runTest {
+            unmergeReimbursedParent(90.0005, manualRecord(100.0, TransactionType.INCOME, originalParentAmount = 10.0))
+
+            verify(transactionWriteDao).updateAmount(1, 10.0)
+        }
+
+    @Test
+    fun `unmerge MANUAL skips snapshot repair at exact tolerance boundary`() =
+        runTest {
+            unmergeReimbursedParent(90.001, manualRecord(100.0, TransactionType.INCOME, originalParentAmount = 10.0))
+
+            verify(transactionWriteDao).updateAmount(1, 190.001)
+        }
+
+    @Test
+    fun `unmerge MANUAL skips snapshot repair when merged net is exactly zero`() =
+        runTest {
+            unmergeReimbursedParent(0.0, manualRecord(10.0, TransactionType.INCOME, originalParentAmount = 10.0))
+
+            verify(transactionWriteDao).updateAmount(1, 10.0)
         }
 
     @Test

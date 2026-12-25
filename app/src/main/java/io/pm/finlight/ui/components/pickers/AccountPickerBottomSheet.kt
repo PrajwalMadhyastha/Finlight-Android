@@ -45,7 +45,11 @@ import androidx.compose.ui.unit.dp
 import io.pm.finlight.Account
 import io.pm.finlight.isCreditCard
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
+import io.pm.finlight.ui.components.formatPrivacyAwareCurrency
+import io.pm.finlight.ui.components.privacyAmountSemantics
 import io.pm.finlight.ui.components.rememberSafeBankLogoPainter
+import io.pm.finlight.ui.theme.LocalPrivacyMode
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -180,12 +184,16 @@ fun AccountPickerBottomSheet(
                                                 NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN"))
                                             }
                                         val hasLimit = account.isCreditCard && (account.creditLimit ?: 0.0) > 0.0
+                                        val isPrivacyMode = LocalPrivacyMode.current
                                         when {
                                             isCurrent && hasLimit -> {
+                                                val limitText = formatPrivacyAwareCurrency(account.creditLimit ?: 0.0, isPrivacyMode, currencyFormat)
+                                                val supportingText = "Currently Selected • Limit: $limitText"
                                                 Text(
-                                                    "Currently Selected • Limit: ${currencyFormat.format(account.creditLimit)}",
+                                                    supportingText,
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    modifier = Modifier.privacyAmountSemantics(isPrivacyMode, supportingText),
                                                 )
                                             }
                                             isCurrent -> {
@@ -196,8 +204,10 @@ fun AccountPickerBottomSheet(
                                                 )
                                             }
                                             hasLimit -> {
-                                                Text(
-                                                    "Limit: ${currencyFormat.format(account.creditLimit)}",
+                                                PrivacyAwareText(
+                                                    amount = account.creditLimit ?: 0.0,
+                                                    prefix = "Limit: ",
+                                                    maximumFractionDigits = 2,
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )

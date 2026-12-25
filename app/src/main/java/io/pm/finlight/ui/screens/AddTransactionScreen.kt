@@ -49,6 +49,7 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import io.pm.finlight.TransactionType
 import io.pm.finlight.TransactionViewModel
+import io.pm.finlight.ui.common.ComposerSheetSaver
 import io.pm.finlight.ui.components.HelpActionIcon
 import io.pm.finlight.ui.components.TransactionTypeToggle
 import io.pm.finlight.ui.screens.addtransaction.AddTransactionBottomSheet
@@ -65,7 +66,6 @@ import io.pm.finlight.ui.viewmodel.GoalViewModel
 import io.pm.finlight.utils.CategoryIconHelper
 import io.pm.finlight.utils.FormatUtils
 import kotlinx.coroutines.delay
-import java.net.URLDecoder
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
@@ -75,7 +75,7 @@ private fun Color.isDark() = (red * 0.299 + green * 0.587 + blue * 0.114) < 0.5
 private fun parseCsvInitialData(json: String): Map<String, String>? =
     runCatching {
         val typeToken = object : TypeToken<Map<String, String>>() {}.type
-        Gson().fromJson<Map<String, String>>(URLDecoder.decode(json, "UTF-8"), typeToken)
+        Gson().fromJson<Map<String, String>>(json, typeToken)
     }.getOrNull()
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -163,7 +163,7 @@ fun AddTransactionScreen(
 
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
-    var activeSheet by remember { mutableStateOf<ComposerSheet?>(null) }
+    var activeSheet by rememberSaveable(stateSaver = ComposerSheetSaver) { mutableStateOf<ComposerSheet?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showCreateAccountDialog by remember { mutableStateOf(false) }
     var showCreateCategoryDialog by remember { mutableStateOf(false) }
@@ -242,7 +242,8 @@ fun AddTransactionScreen(
     }
 
     LaunchedEffect(categoryNudgeData) {
-        if (categoryNudgeData != null) {
+        // Never replaces an open sheet, e.g. a merchant sheet restored after an App Lock relock.
+        if (categoryNudgeData != null && activeSheet == null) {
             activeSheet = ComposerSheet.Category
         }
     }

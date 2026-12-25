@@ -1,8 +1,11 @@
 package io.pm.finlight.receiver
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.database.sqlite.SQLiteException
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationManagerCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -10,25 +13,33 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
 import io.mockk.mockkStatic
+import io.mockk.spyk
 import io.mockk.unmockkAll
 import io.mockk.verify
+import io.pm.finlight.BaseViewModelTest
+import io.pm.finlight.BuildConfig
 import io.pm.finlight.ISmsRepository
 import io.pm.finlight.ITransactionRepository
 import io.pm.finlight.TestApplication
 import io.pm.finlight.TransactionType
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.domain.usecase.MergeTransactionsUseCase
+import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
+import io.pm.finlight.utils.NotificationHelper
+import io.pm.finlight.utils.SecureLog
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.After
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
-
-import io.pm.finlight.BaseViewModelTest
-import kotlinx.coroutines.delay
+import org.robolectric.shadows.ShadowLog
 
 @ExperimentalCoroutinesApi
 @RunWith(AndroidJUnit4::class)
@@ -44,6 +55,7 @@ class MergeActionReceiverTest : BaseViewModelTest() {
     @Before
     override fun setup() {
         super.setup()
+        ShadowLog.clear()
         context = ApplicationProvider.getApplicationContext()
         transactionRepository = mockk<ITransactionRepository>(relaxed = true)
         smsRepository = mockk<ISmsRepository>(relaxed = true)
@@ -66,6 +78,8 @@ class MergeActionReceiverTest : BaseViewModelTest() {
 
     @After
     override fun tearDown() {
+        SecureLog.isDebugProvider = { BuildConfig.DEBUG }
+        ShadowLog.clear()
         ServiceLocator.reset()
         unmockkAll()
         super.tearDown()
@@ -243,5 +257,142 @@ class MergeActionReceiverTest : BaseViewModelTest() {
 
             coVerify(timeout = 2000) { customUseCase(10, 20, any(), any()) }
             delay(100)
+        }
+
+    private fun spyWithPendingResult(): Pair<MergeActionReceiver, BroadcastReceiver.PendingResult> {
+        val mockPendingResult = mockk<BroadcastReceiver.PendingResult>(relaxed = true)
+        val spyReceiver = spyk(receiver)
+        every { spyReceiver.goAsync() } returns mockPendingResult
+        return spyReceiver to mockPendingResult
+    }
+
+    /** Sends [action] through a receiver spy and returns once its pendingResult has finished. */
+    private fun receiveAndAwaitFinish(
+        action: String,
+        parentTxnId: Int?,
+        childTxnId: Int,
+    ) {
+        val (spyReceiver, mockPendingResult) = spyWithPendingResult()
+        val intent =
+            Intent(action).apply {
+                parentTxnId?.let { putExtra("parentTxnId", it) }
+                putExtra("childTxnId", childTxnId)
+            }
+
+        spyReceiver.onReceive(context, intent)
+
+        verify(timeout = 2000) { mockPendingResult.finish() }
+    }
+
+    private fun assertActionFailureHandled(
+        action: String,
+        parentTxnId: Int? = null,
+        childTxnId: Int,
+        vararg forbiddenTokens: String,
+    ) {
+        receiveAndAwaitFinish(action, parentTxnId, childTxnId)
+        verify(exactly = 0) { mockNotificationManager.cancel(any()) }
+
+        val logs = ShadowLog.getLogsForTag("MergeActionReceiver")
+        assertTrue("Expected an error log for MergeActionReceiver", logs.any { it.type == Log.ERROR })
+        val combined = logs.joinToString("\n") { "${it.msg}\n${it.throwable?.stackTraceToString().orEmpty()}" }
+        assertTrue(combined.contains("Failed to handle merge notification action"))
+        forbiddenTokens.forEach { token ->
+            assertFalse("Log must not contain sensitive token: $token", combined.contains(token))
+        }
+    }
+
+    @Test
+    fun `ACTION_MERGE catches exception from mergeTransactionsUseCase, logs via SecureLog without PII, and finishes pendingResult`() =
+        runTest {
+            SecureLog.isDebugProvider = { false }
+            coEvery { mergeTransactionsUseCase.invoke(any(), any(), any(), any()) } throws SQLiteException("disk full")
+
+            assertActionFailureHandled("ACTION_MERGE", parentTxnId = 4321, childTxnId = 8765, "4321", "8765")
+        }
+
+    @Test
+    fun `ACTION_DISMISS catches exception from dismissMerge, logs via SecureLog, and finishes pendingResult`() =
+        runTest {
+            SecureLog.isDebugProvider = { false }
+            coEvery { transactionRepository.dismissMerge(any()) } throws SQLiteException("db error")
+
+            assertActionFailureHandled("ACTION_DISMISS", childTxnId = 9876, forbiddenTokens = arrayOf("9876"))
+        }
+
+    @Test
+    fun `ACTION_MERGE catches exception from getTransactionSync, logs via SecureLog, and finishes pendingResult`() =
+        runTest {
+            SecureLog.isDebugProvider = { false }
+            coEvery { transactionRepository.getTransactionSync(any()) } throws SQLiteException("read failed")
+
+            assertActionFailureHandled("ACTION_MERGE", parentTxnId = 1357, childTxnId = 2468, "1357", "2468")
+        }
+
+    @Test
+    fun `ACTION_MERGE catches exception from getSmsDetailsById, logs via SecureLog, and finishes pendingResult`() =
+        runTest {
+            SecureLog.isDebugProvider = { false }
+            val childTxn =
+                io.pm.finlight.Transaction(
+                    id = 2468,
+                    description = "Child",
+                    amount = 100.0,
+                    transactionType = TransactionType.EXPENSE,
+                    date = 0L,
+                    accountId = 1,
+                    categoryId = 1,
+                    notes = null,
+                    originalDescription = "Child",
+                    sourceSmsId = 555,
+                )
+            coEvery { transactionRepository.getTransactionSync(2468) } returns childTxn
+            coEvery { smsRepository.getSmsDetailsById(555) } throws SQLiteException("sms read failed")
+
+            assertActionFailureHandled("ACTION_MERGE", parentTxnId = 1357, childTxnId = 2468, "1357", "2468")
+        }
+
+    private fun assertProviderFailureHandled(stubFailure: () -> Unit) {
+        SecureLog.isDebugProvider = { false }
+        mockkObject(ServiceLocator)
+        stubFailure()
+
+        assertActionFailureHandled("ACTION_MERGE", parentTxnId = 1357, childTxnId = 2468, "1357", "2468")
+    }
+
+    @Test
+    fun `ACTION_MERGE catches exception from provideTransactionRepository, logs via SecureLog, and finishes pendingResult`() =
+        runTest {
+            assertProviderFailureHandled {
+                every { ServiceLocator.provideTransactionRepository(any()) } throws IllegalStateException("keystore unavailable")
+            }
+        }
+
+    @Test
+    fun `ACTION_MERGE catches exception from provideMergeTransactionsUseCase, logs via SecureLog, and finishes pendingResult`() =
+        runTest {
+            assertProviderFailureHandled {
+                every { ServiceLocator.provideMergeTransactionsUseCase(any(), any()) } throws IllegalStateException("keystore unavailable")
+            }
+        }
+
+    @Test
+    fun `ACTION_MERGE with reimbursed child posts refusal notification and finishes pendingResult`() =
+        runTest {
+            SecureLog.isDebugProvider = { false }
+            coEvery { mergeTransactionsUseCase.invoke(any(), any(), any(), any()) } throws ReimbursedChildMergeException()
+            mockkObject(NotificationHelper)
+            every { NotificationHelper.showReimbursedMergeRefusedNotification(any(), any()) } returns Unit
+
+            receiveAndAwaitFinish("ACTION_MERGE", parentTxnId = 1357, childTxnId = 2468)
+
+            verify(exactly = 1) { NotificationHelper.showReimbursedMergeRefusedNotification(any(), 2468) }
+            // The refusal notice replaces the prompt at 12468, so neither it nor the transaction notification is cancelled.
+            verify(exactly = 0) { mockNotificationManager.cancel(any()) }
+            val logs = ShadowLog.getLogsForTag("MergeActionReceiver")
+            val refusal = logs.single { it.type == Log.WARN }
+            assertTrue(refusal.msg.contains("Merge refused: transaction has linked reimbursements"))
+            assertFalse("Refusal log must not contain ids", listOf("1357", "2468").any { refusal.msg.contains(it) })
+            assertFalse("Refusal must not be logged as a failure", logs.any { it.type == Log.ERROR })
         }
 }

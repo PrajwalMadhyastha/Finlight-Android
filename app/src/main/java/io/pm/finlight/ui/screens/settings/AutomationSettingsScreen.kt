@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.Rule
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -75,6 +76,7 @@ fun AutomationSettingsScreen(
     val smsScanStartDate by settingsViewModel.smsScanStartDate.collectAsState()
     val dateFormatter = remember { FormatUtils.longDateFormatter }
     val isUnknownTransactionPopupEnabled by settingsViewModel.unknownTransactionPopupEnabled.collectAsState()
+    val isSmsIngestionEnabled by settingsViewModel.isSmsIngestionEnabled.collectAsState()
 
     val isThemeDark = MaterialTheme.colorScheme.background.isDark()
     val popupContainerColor = if (isThemeDark) PopupSurfaceDark else PopupSurfaceLight
@@ -165,6 +167,14 @@ fun AutomationSettingsScreen(
                         icon = Icons.AutoMirrored.Filled.HelpOutline,
                         checked = isUnknownTransactionPopupEnabled,
                         onCheckedChange = { settingsViewModel.setUnknownTransactionPopupEnabled(it) },
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+                    SettingsToggleItem(
+                        title = "Automatic SMS Ingestion",
+                        subtitle = "Automatically read bank SMS to capture transactions",
+                        icon = Icons.Default.Sms,
+                        checked = isSmsIngestionEnabled ?: true,
+                        onCheckedChange = { settingsViewModel.setSmsIngestionEnabled(it) },
                     )
                 }
             }

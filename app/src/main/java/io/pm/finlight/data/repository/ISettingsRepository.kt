@@ -70,6 +70,11 @@ interface ISettingsRepository {
 
     suspend fun addDismissedMergeSuggestion(suggestionKey: String)
 
+    // --- SMS Ingestion Settings ---
+    suspend fun saveSmsIngestionEnabled(isEnabled: Boolean)
+
+    fun getSmsIngestionEnabled(): Flow<Boolean>
+
     // --- Notification and Report Settings ---
     suspend fun saveDailyReportEnabled(isEnabled: Boolean)
 

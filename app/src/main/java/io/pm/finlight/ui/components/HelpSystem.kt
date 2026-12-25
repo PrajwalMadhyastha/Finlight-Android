@@ -79,7 +79,7 @@ object HelpContentRegistry {
                         Your data's security and portability are managed here.
 
                         - **App Lock:** Secure the app with your device's biometrics (fingerprint/face) or screen lock (PIN/pattern/password).
-                        - **Automatic Daily Backup:** Your data is automatically backed up to your personal Google Drive. This backs up a compressed snapshot, not the live database.
+                        - **Automatic Daily Backup:** Your data and settings are backed up to your Google backup as a compressed snapshot (receipt photos are excluded from cloud backup, and included only during phone-to-phone transfer).
                         - **Create Backup Now:** Manually create a new snapshot and request a backup. This is useful before moving to a new device.
                         - **Import/Export:** Create a full local backup (JSON) or a spreadsheet-friendly version of your transactions (CSV).
                         """,

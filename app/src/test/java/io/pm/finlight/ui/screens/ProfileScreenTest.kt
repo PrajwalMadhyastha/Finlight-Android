@@ -11,8 +11,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.mockk.every
 import io.mockk.mockk
 import io.pm.finlight.TestApplication
+import io.pm.finlight.ui.profileViewModelStub
 import io.pm.finlight.ui.viewmodel.ProfileViewModel
-import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,13 +27,10 @@ class ProfileScreenTest {
     @Test
     fun `ProfileScreen displays app version from view model`() {
         val mockNavController: NavController = mockk(relaxed = true)
-        val mockProfileViewModel: ProfileViewModel = mockk(relaxed = true)
+        val mockProfileViewModel: ProfileViewModel = profileViewModelStub()
 
         val fakeVersion = "1.2.3-test"
 
-        // Mock state flows expected by ProfileScreen
-        every { mockProfileViewModel.userName } returns MutableStateFlow("Test User")
-        every { mockProfileViewModel.profilePictureUri } returns MutableStateFlow(null)
         // Mock app version property
         every { mockProfileViewModel.appVersion } returns fakeVersion
 

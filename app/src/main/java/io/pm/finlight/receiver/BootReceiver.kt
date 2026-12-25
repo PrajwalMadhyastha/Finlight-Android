@@ -3,8 +3,8 @@ package io.pm.finlight
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.util.Log
 import io.pm.finlight.di.ServiceLocator
+import io.pm.finlight.utils.SecureLog
 import kotlinx.coroutines.launch
 
 /**
@@ -26,7 +26,7 @@ class BootReceiver : BroadcastReceiver() {
                 try {
                     workScheduler.reconcileWorkOnStartup()
                 } catch (t: Throwable) {
-                    Log.e("BootReceiver", "Failed to reconcile work on startup", t)
+                    SecureLog.e("BootReceiver", "Failed to reconcile work on startup", t)
                 } finally {
                     pendingResult?.finish()
                 }

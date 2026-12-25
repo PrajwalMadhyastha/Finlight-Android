@@ -41,13 +41,13 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,9 +67,12 @@ import io.pm.finlight.MerchantCategoryMapping
 import io.pm.finlight.PotentialTransaction
 import io.pm.finlight.TransactionType
 import io.pm.finlight.TransactionViewModel
+import io.pm.finlight.ui.auth.RouteExitEffect
+import io.pm.finlight.ui.common.CategorySaver
 import io.pm.finlight.ui.components.CategoryIconDisplay
 import io.pm.finlight.ui.components.GlassPanel
 import io.pm.finlight.ui.components.InlineTextToolbarActionBar
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.components.TransactionTypeToggle
 import io.pm.finlight.ui.components.pickers.CategoryPickerBottomSheet
 import io.pm.finlight.ui.components.pickers.TagPickerBottomSheet
@@ -79,7 +82,6 @@ import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.ui.viewmodel.SettingsViewModel
 import io.pm.finlight.utils.CurrencyHelper
 import kotlinx.coroutines.launch
-import java.text.NumberFormat
 
 private sealed class ApproveSheetContent {
     object Category : ApproveSheetContent()
@@ -110,7 +112,8 @@ fun ApproveTransactionScreen(
     val context = LocalContext.current
 
     val categories by transactionViewModel.allCategories.collectAsState(initial = emptyList())
-    var selectedCategory by remember { mutableStateOf<Category?>(null) }
+    var selectedCategory by rememberSaveable(stateSaver = CategorySaver) { mutableStateOf<Category?>(null) }
+    var isLearnedCategoryApplied by rememberSaveable { mutableStateOf(false) }
 
     val allTags by transactionViewModel.allTags.collectAsState()
     val selectedTags by transactionViewModel.selectedTags.collectAsState()
@@ -129,17 +132,15 @@ fun ApproveTransactionScreen(
         NotificationManagerCompat.from(context).cancel(potentialTxn.sourceSmsId.toInt())
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            transactionViewModel.clearSelectedTags()
-        }
-    }
+    RouteExitEffect { transactionViewModel.clearSelectedTags() }
 
+    // Applied once per route: allCategories re-emits on every remount and must not overwrite the user's choice.
     LaunchedEffect(potentialTxn.categoryId, categories) {
-        if (categories.isNotEmpty()) {
+        if (!isLearnedCategoryApplied && categories.isNotEmpty()) {
             potentialTxn.categoryId?.let { learnedCategoryId ->
                 selectedCategory = categories.find { it.id == learnedCategoryId }
             }
+            isLearnedCategoryApplied = true
         }
     }
 
@@ -180,8 +181,11 @@ fun ApproveTransactionScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.clickable { activeSheetContent = ApproveSheetContent.Description },
                         )
-                        Text(
-                            "$currencySymbol${"%,.2f".format(potentialTxn.amount)}",
+                        PrivacyAwareText(
+                            amount = potentialTxn.amount,
+                            prefix = currencySymbol,
+                            isCurrency = false,
+                            maximumFractionDigits = 2,
                             style = MaterialTheme.typography.displaySmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -189,8 +193,12 @@ fun ApproveTransactionScreen(
                         val currentTravelSettings = travelModeSettings
                         if (isForeign && currentTravelSettings != null) {
                             val convertedAmount = potentialTxn.amount * (currentTravelSettings.conversionRate?.toDouble() ?: 1.0)
-                            Text(
-                                "≈ $homeCurrencySymbol${NumberFormat.getInstance().format(convertedAmount)}",
+                            PrivacyAwareText(
+                                amount = convertedAmount,
+                                prefix = "≈ $homeCurrencySymbol",
+                                isCurrency = false,
+                                minimumFractionDigits = 0,
+                                maximumFractionDigits = 2,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

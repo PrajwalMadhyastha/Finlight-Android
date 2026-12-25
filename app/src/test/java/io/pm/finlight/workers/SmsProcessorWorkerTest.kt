@@ -34,6 +34,7 @@ import io.mockk.unmockkStatic
 import io.mockk.verify
 import io.pm.finlight.Account
 import io.pm.finlight.BaseViewModelTest
+import io.pm.finlight.BuildConfig
 import io.pm.finlight.IAccountRepository
 import io.pm.finlight.ICustomSmsRuleRepository
 import io.pm.finlight.IIgnoreRuleRepository
@@ -56,6 +57,7 @@ import io.pm.finlight.TestApplication
 import io.pm.finlight.Transaction
 import io.pm.finlight.TransactionStatus
 import io.pm.finlight.TransactionType
+import io.pm.finlight.FeatureSettingsRepository
 import io.pm.finlight.core.NerEntity
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.ml.MlModelFactory
@@ -63,6 +65,8 @@ import io.pm.finlight.ml.NerExtractor
 import io.pm.finlight.ml.SmsClassifier
 import io.pm.finlight.utils.IWorkScheduler
 import io.pm.finlight.utils.NotificationHelper
+import io.pm.finlight.utils.SecureLog
+import io.pm.finlight.utils.throwingPreferencesDataStore
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -79,6 +83,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 
 @ExperimentalCoroutinesApi
 @RunWith(AndroidJUnit4::class)
@@ -201,6 +206,8 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
     override fun setup() {
         super.setup()
         context = ApplicationProvider.getApplicationContext()
+        SecureLog.isDebugProvider = { true }
+        ShadowLog.clear()
 
         val config =
             Configuration.Builder()
@@ -261,6 +268,8 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
         coEvery { mockSettingsRepo.getCurrentTravelModeSettings() } returns null
         every { mockSettingsRepo.getHomeCurrency() } returns flowOf("INR")
         every { mockSettingsRepo.getAutoCaptureNotificationEnabled() } returns flowOf(false)
+        every { mockSettingsRepo.getSmsIngestionEnabled() } returns flowOf(true)
+        every { mockSettingsRepo.getPrivacyModeEnabled() } returns flowOf(false)
 
         every { mockWorkScheduler.scheduleTransactionNotification(any()) } just runs
 
@@ -289,9 +298,9 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
         every { MlModelFactory.getNerExtractor(any()) } returns mockNerExtractor
 
         mockkObject(NotificationHelper)
-        every { NotificationHelper.showSuspiciousAmountNotification(any(), any(), any()) } just runs
+        every { NotificationHelper.showSuspiciousAmountNotification(any(), any()) } just runs
         every { NotificationHelper.showTravelModeSmsNotification(any(), any(), any()) } just runs
-        every { NotificationHelper.showVariableBillAnomalyNotification(any(), any(), any(), any()) } just runs
+        every { NotificationHelper.showVariableBillAnomalyNotification(any(), any(), any(), any(), any()) } just runs
 
         Shadows.shadowOf(context as Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
 
@@ -302,6 +311,8 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
 
     @After
     override fun tearDown() {
+        SecureLog.isDebugProvider = { BuildConfig.DEBUG }
+        ShadowLog.clear()
         ServiceLocator.reset()
         unmockkAll()
         super.tearDown()
@@ -510,7 +521,7 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
 
             buildWorker("AM-HDFCBK", "Spent 100000 at Fraud").doWork()
 
-            verify { NotificationHelper.showSuspiciousAmountNotification(any(), any(), eq("High amount")) }
+            verify { NotificationHelper.showSuspiciousAmountNotification(any(), any()) }
         }
 
     @Test
@@ -550,26 +561,31 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
 
             coVerify { mockTransactionRepo.updateRecurringRuleId(10, 5) }
             coVerify { mockRecurringRepo.updateLastRunDate(5, 100L) }
-            verify(exactly = 0) { NotificationHelper.showVariableBillAnomalyNotification(any(), any(), any(), any()) }
+            verify(exactly = 0) { NotificationHelper.showVariableBillAnomalyNotification(any(), any(), any(), any(), any()) }
         }
+
+    private fun stubVariableBillAnomalyScenario(sourceSmsHash: String): RecurringTransaction {
+        val rule = RecurringTransaction(id = 5, description = "Electricity", amount = 1000.0, transactionType = TransactionType.EXPENSE, recurrenceInterval = "Monthly", startDate = 0L, accountId = 1, categoryId = 1)
+        val savedTxn = Transaction(id = 10, description = "Electricity", amount = 1500.0, transactionType = TransactionType.EXPENSE, date = 100L, accountId = 1, categoryId = 1, notes = null)
+
+        coEvery { mockTransactionRepo.getTransactionSync(any()) } returns savedTxn
+        coEvery { mockRecurringRepo.getRuleBySmsSenderId("BESCOM") } returns rule
+
+        val txn = createPotentialTransaction(smsSender = "BESCOM", amount = 1500.0, merchantName = "Electricity", originalMessage = "Bill", sourceSmsHash = sourceSmsHash)
+        coEvery { SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any()) } returns ParseResult.Success(txn)
+        return rule
+    }
 
     @Test
     fun `auto-link variable bill with anomaly triggers notification`() =
         runTest {
-            val rule = RecurringTransaction(id = 5, description = "Electricity", amount = 1000.0, transactionType = TransactionType.EXPENSE, recurrenceInterval = "Monthly", startDate = 0L, accountId = 1, categoryId = 1)
-            val savedTxn = Transaction(id = 10, description = "Electricity", amount = 1500.0, transactionType = TransactionType.EXPENSE, date = 100L, accountId = 1, categoryId = 1, notes = null)
-
-            coEvery { mockTransactionRepo.getTransactionSync(any()) } returns savedTxn
-            coEvery { mockRecurringRepo.getRuleBySmsSenderId("BESCOM") } returns rule
-
-            val txn = createPotentialTransaction(smsSender = "BESCOM", amount = 1500.0, merchantName = "Electricity", originalMessage = "Bill", sourceSmsHash = "hash201")
-            coEvery { SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any()) } returns ParseResult.Success(txn)
+            val rule = stubVariableBillAnomalyScenario(sourceSmsHash = "hash201")
 
             buildWorker("BESCOM", "Bill").doWork()
 
             coVerify { mockTransactionRepo.updateRecurringRuleId(10, 5) }
             coVerify { mockRecurringRepo.updateLastRunDate(5, 100L) }
-            verify(exactly = 1) { NotificationHelper.showVariableBillAnomalyNotification(context, rule, 1500.0, 1000.0) }
+            verify(exactly = 1) { NotificationHelper.showVariableBillAnomalyNotification(context, rule, 10, 1500.0, 1000.0) }
         }
 
     @Test
@@ -592,23 +608,28 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
             coVerify { mockRecurringRepo.updateLastRunDate(7, 100L) }
         }
 
+    private suspend fun runMergeScenario(isPrivacyMode: Boolean) {
+        val savedTxn = Transaction(id = 10, description = "Amazon", amount = 100.0, transactionType = TransactionType.EXPENSE, date = 100L, accountId = 1, categoryId = 1, notes = null)
+        val recentTxn = Transaction(id = 9, description = "Amazon", amount = 50.0, transactionType = TransactionType.EXPENSE, date = 50L, accountId = 1, categoryId = 1, notes = null)
+
+        every { mockSettingsRepo.getPrivacyModeEnabled() } returns flowOf(isPrivacyMode)
+        coEvery { mockTransactionRepo.getTransactionSync(any()) } returns savedTxn
+        coEvery { mockTransactionRepo.findRecentTransactionForMerge(any(), any(), any(), any(), any()) } returns recentTxn
+        every { NotificationHelper.showMergeTransactionNotification(any(), any(), any(), any()) } just runs
+
+        val txn = createPotentialTransaction(smsSender = "AMZ", amount = 100.0, merchantName = "Amazon", originalMessage = "Bill", sourceSmsHash = "hash300")
+        coEvery { SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any()) } returns ParseResult.Success(txn)
+
+        buildWorker("AMZ", "Bill").doWork()
+
+        verify(exactly = 1) { NotificationHelper.showMergeTransactionNotification(context, savedTxn, recentTxn, isPrivacyMode) }
+    }
+
     @Test
-    fun `auto-detects mergeable transaction and triggers notification`() =
-        runTest {
-            val savedTxn = Transaction(id = 10, description = "Amazon", amount = 100.0, transactionType = TransactionType.EXPENSE, date = 100L, accountId = 1, categoryId = 1, notes = null)
-            val recentTxn = Transaction(id = 9, description = "Amazon", amount = 50.0, transactionType = TransactionType.EXPENSE, date = 50L, accountId = 1, categoryId = 1, notes = null)
+    fun `merge prompt receives privacy mode true when enabled`() = runTest { runMergeScenario(isPrivacyMode = true) }
 
-            coEvery { mockTransactionRepo.getTransactionSync(any()) } returns savedTxn
-            coEvery { mockTransactionRepo.findRecentTransactionForMerge(any(), any(), any(), any(), any()) } returns recentTxn
-            every { NotificationHelper.showMergeTransactionNotification(any(), any(), any()) } just runs
-
-            val txn = createPotentialTransaction(smsSender = "AMZ", amount = 100.0, merchantName = "Amazon", originalMessage = "Bill", sourceSmsHash = "hash300")
-            coEvery { SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any()) } returns ParseResult.Success(txn)
-
-            buildWorker("AMZ", "Bill").doWork()
-
-            verify(exactly = 1) { NotificationHelper.showMergeTransactionNotification(context, savedTxn, recentTxn) }
-        }
+    @Test
+    fun `merge prompt receives privacy mode false when disabled`() = runTest { runMergeScenario(isPrivacyMode = false) }
 
     @Test
     fun `ner entities log outputs only entity type keys and no sensitive entity values`() =
@@ -982,7 +1003,7 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
             val result = buildWorker("AM-HDFCBK", "Spent 50000 at Jeweler").doWork()
 
             assertEquals(ListenableWorker.Result.success(), result)
-            verify(exactly = 0) { NotificationHelper.showSuspiciousAmountNotification(any(), any(), any()) }
+            verify(exactly = 0) { NotificationHelper.showSuspiciousAmountNotification(any(), any()) }
         }
 
     @Test
@@ -1007,13 +1028,7 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
 
             assertEquals(ListenableWorker.Result.success(), result)
             val captor = slot<Transaction>()
-            verify {
-                NotificationHelper.showSuspiciousAmountNotification(
-                    context,
-                    capture(captor),
-                    "Amount flagged for review.",
-                )
-            }
+            verify { NotificationHelper.showSuspiciousAmountNotification(context, capture(captor)) }
             assertEquals("Unknown Merchant", captor.captured.description)
             assertNull(captor.captured.originalDescription)
             assertEquals(TransactionType.EXPENSE, captor.captured.transactionType)
@@ -1052,13 +1067,7 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
 
             assertEquals(ListenableWorker.Result.success(), result)
             val captor = slot<Transaction>()
-            verify {
-                NotificationHelper.showSuspiciousAmountNotification(
-                    context,
-                    capture(captor),
-                    "High amount",
-                )
-            }
+            verify { NotificationHelper.showSuspiciousAmountNotification(context, capture(captor)) }
             assertEquals(99, captor.captured.accountId)
             assertEquals(42, captor.captured.id)
         }
@@ -1081,7 +1090,8 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
             val result = buildWorker("AM-HDFCBK", "Spent 50").doWork()
 
             assertEquals(ListenableWorker.Result.success(), result)
-            verify(exactly = 0) { NotificationHelper.showMergeTransactionNotification(any(), any(), any()) }
+            verify(exactly = 0) { NotificationHelper.showMergeTransactionNotification(any(), any(), any(), any()) }
+            verify(exactly = 0) { mockSettingsRepo.getPrivacyModeEnabled() }
             coVerify(exactly = 0) { mockRecurringRepo.getRuleBySmsSenderId(any()) }
         }
 
@@ -1109,5 +1119,76 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
 
             assertEquals(ListenableWorker.Result.success(), result)
             verify { mockMappingRepo.allMappings }
+        }
+
+    @Test
+    fun `processing pipeline sanitizes sender, merchant, and rule names and suppresses debug logs in release mode`() =
+        runTest {
+            // 1. ML ignore branch must not log sender
+            every { mockClassifier.classify(any()) } returns 0.01f
+            coEvery { SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any()) } returns null
+            buildWorker("+919876543210", "OTP 1234").doWork()
+
+            // 2. NotParsed branch must not log reason text containing PII
+            every { mockClassifier.classify(any()) } returns 0.9f
+            coEvery {
+                SmsParser.parseWithReason(any(), any(), any(), any(), any(), any(), any(), any(), any())
+            } returns ParseResult.NotParsed("Unmatched SecretMerchantPattern")
+            buildWorker("SecretBank", "Unmatched SecretMerchantPattern").doWork()
+
+            // 3. Success + auto-healing branches must not log merchant or rename names
+            val txn = createPotentialTransaction(smsSender = "SecretSender", merchantName = "SecretCoffee", sourceSmsHash = "hashPiiTest")
+            coEvery { SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any()) } returns
+                ParseResult.Success(
+                    transaction = txn,
+                    newlyDiscoveredRenameAlias = "RAW_SECRET_NAME" to "SecretCoffee",
+                    newlyDiscoveredCategoryAlias = "SecretCoffee" to 7,
+                )
+            buildWorker("SecretSender", "Spent Rs.100 at SecretCoffee").doWork()
+
+            val debugMsgs = ShadowLog.getLogsForTag("SmsProcessorWorker").map { it.msg }
+            assertTrue(debugMsgs.isNotEmpty())
+            listOf("+919876543210", "SecretMerchantPattern", "SecretSender", "SecretCoffee", "RAW_SECRET_NAME").forEach { secret ->
+                assertFalse("Must not log '$secret'", debugMsgs.any { it.contains(secret) })
+            }
+
+            // 4. Release mode suppresses debug logs
+            ShadowLog.clear()
+            SecureLog.isDebugProvider = { false }
+            buildWorker("SecretSender", "Spent Rs.100 at SecretCoffee").doWork()
+            assertTrue(ShadowLog.getLogsForTag("SmsProcessorWorker").none { it.type == Log.DEBUG })
+        }
+
+    private fun verifyNoProcessingSideEffects() {
+        coVerify(exactly = 0) {
+            SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any())
+        }
+        verify(exactly = 0) { MlModelFactory.getClassifier(any()) }
+        coVerify(exactly = 0) { mockTransactionRepo.insertTransactionWithTags(any(), any()) }
+        verify(exactly = 0) { NotificationHelper.showVariableBillAnomalyNotification(any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { NotificationHelper.showSuspiciousAmountNotification(any(), any()) }
+    }
+
+    @Test
+    fun `doWork_whenSmsIngestionDisabled_returnsSuccessWithoutParsingOrSaving`() =
+        runTest {
+            every { mockSettingsRepo.getSmsIngestionEnabled() } returns flowOf(false)
+
+            val result = buildWorker("AM-HDFCBK", "Spent 500 at Coffee").doWork()
+
+            assertEquals(ListenableWorker.Result.success(), result)
+            verifyNoProcessingSideEffects()
+        }
+
+    @Test
+    fun `doWork_whenDataStoreThrows_failsClosedAndSkipsProcessing`() =
+        runTest {
+            ServiceLocator.setFeatureSettingsRepository(FeatureSettingsRepository(throwingPreferencesDataStore()))
+            ServiceLocator.setSettingsRepository(null)
+
+            val result = buildWorker("AM-HDFCBK", "Spent 500 at Coffee").doWork()
+
+            assertEquals(ListenableWorker.Result.success(), result)
+            verifyNoProcessingSideEffects()
         }
 }

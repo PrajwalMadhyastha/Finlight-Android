@@ -8,6 +8,9 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.rule.GrantPermissionRule
+import io.pm.finlight.di.ServiceLocator
+import io.pm.finlight.utils.PotentialTransactionNavArg
+import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.RuleChain
@@ -110,5 +113,102 @@ class NotificationDeepLinkTests {
         } finally {
             scenario.close()
         }
+    }
+
+    /** Launches MainActivity with [uri], waits for [readyCondition], runs [assertions] and closes the scenario. */
+    private fun launchDeepLink(
+        uri: String,
+        readyCondition: () -> Boolean,
+        assertions: () -> Unit = {},
+    ) {
+        // Privacy Mode masks digits in SMS text; keep it off so the % / + assertions see the real text.
+        runBlocking { ServiceLocator.provideSettingsRepository(ApplicationProvider.getApplicationContext()).savePrivacyModeEnabled(false) }
+        val scenario = ActivityScenario.launch<MainActivity>(Intent(baseIntent).apply { data = Uri.parse(uri) })
+        try {
+            composeTestRule.waitUntil(timeoutMillis = 15000) { readyCondition() }
+            assertions()
+        } finally {
+            scenario.close()
+        }
+    }
+
+    private fun hasNodesWithText(text: String): Boolean =
+        composeTestRule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+
+    private fun hasTaggedNodeWithText(
+        tag: String,
+        text: String,
+    ): Boolean = composeTestRule.onAllNodes(hasTestTag(tag) and hasText(text)).fetchSemanticsNodes().isNotEmpty()
+
+    private fun isOnDashboardWithout(screenTitle: String): Boolean =
+        composeTestRule.onAllNodesWithTag("nav_item_Dashboard").fetchSemanticsNodes().isNotEmpty() &&
+            !hasNodesWithText(screenTitle)
+
+    private fun assertMalformedLinksReturnToDashboard(
+        uris: List<String>,
+        screenTitle: String,
+    ) {
+        uris.forEach { uri ->
+            launchDeepLink(uri, readyCondition = { isOnDashboardWithout(screenTitle) }) {
+                composeTestRule.onAllNodesWithText(screenTitle).assertCountEquals(0)
+            }
+        }
+    }
+
+    private fun encodedPercentPlusTxn(): String =
+        PotentialTransactionNavArg.encode(
+            PotentialTransaction(789L, "TravelSender", 50.0, "expense", PERCENT_PLUS_MERCHANT, PERCENT_PLUS_MESSAGE, date = 1_797_968_285_254L),
+        )
+
+    @Test
+    fun test_malformedApproveDeepLink_doesNotCrash_andReturnsToDashboard() {
+        assertMalformedLinksReturnToDashboard(
+            listOf("x", "%25", "%7B%7D", "", "null").map { "app://finlight.pm.io/approve_transaction_screen?potentialTxnJson=$it" },
+            screenTitle = "Approve Transaction",
+        )
+    }
+
+    @Test
+    fun test_malformedLinkRecurringDeepLink_doesNotCrash() {
+        assertMalformedLinksReturnToDashboard(
+            listOf("x", "%25", "%7B%7D", "null", "").map { "app://finlight.pm.io/link_recurring/$it" },
+            screenTitle = "Confirm Recurring Payment",
+        )
+    }
+
+    @Test
+    fun test_validApproveDeepLink_withPercentAndPlus_opensScreenUnchanged() {
+        val uri = "app://finlight.pm.io/approve_transaction_screen?potentialTxnJson=${encodedPercentPlusTxn()}"
+        launchDeepLink(uri, readyCondition = { hasNodesWithText("Approve Transaction") && hasNodesWithText(PERCENT_PLUS_MERCHANT) })
+    }
+
+    @Test
+    fun test_validLinkRecurringDeepLink_withPercentAndPlus_opensScreenUnchanged() {
+        val uri = "app://finlight.pm.io/link_recurring/${encodedPercentPlusTxn()}"
+        launchDeepLink(uri, readyCondition = { hasNodesWithText("Confirm Recurring Payment") && hasNodesWithText(PERCENT_PLUS_MERCHANT) })
+    }
+
+    @Test
+    fun test_linkTransactionRoute_withPercentAndPlus_opensScreenUnchanged() {
+        val uri = "android-app://androidx.navigation/link_transaction_screen/${encodedPercentPlusTxn()}"
+        launchDeepLink(uri, readyCondition = { hasNodesWithText(PERCENT_PLUS_MESSAGE) })
+    }
+
+    @Test
+    fun test_ruleCreationRoute_withPercentAndPlus_opensScreenUnchanged() {
+        val uri = "android-app://androidx.navigation/rule_creation_screen?potentialTransactionJson=${encodedPercentPlusTxn()}"
+        launchDeepLink(uri, readyCondition = { hasTaggedNodeWithText("sms_input_field", PERCENT_PLUS_MESSAGE) })
+    }
+
+    @Test
+    fun test_csvEditRoute_withPercentAndPlus_prefillsUnchanged() {
+        val csvJson = Uri.encode("{\"Description\":\"$PERCENT_PLUS_MERCHANT\",\"Amount\":\"5\"}")
+        val uri = "android-app://androidx.navigation/add_transaction?isCsvEdit=true&csvLineNumber=2&initialDataJson=$csvJson"
+        launchDeepLink(uri, readyCondition = { hasTaggedNodeWithText("description_text_field", PERCENT_PLUS_MERCHANT) })
+    }
+
+    private companion object {
+        const val PERCENT_PLUS_MERCHANT = "A+B 5% Store"
+        const val PERCENT_PLUS_MESSAGE = "Get 5% cashback a+b 100%"
     }
 }

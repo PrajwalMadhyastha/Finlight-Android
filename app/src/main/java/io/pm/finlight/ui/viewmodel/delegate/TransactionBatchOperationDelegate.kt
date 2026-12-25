@@ -1,7 +1,6 @@
 package io.pm.finlight.ui.viewmodel.delegate
 
 import android.content.Context
-import android.util.Log
 import io.pm.finlight.IMerchantCategoryMappingRepository
 import io.pm.finlight.IMerchantRenameRuleRepository
 import io.pm.finlight.ISmsParseTemplateRepository
@@ -17,6 +16,7 @@ import io.pm.finlight.core.utils.StringSimilarity
 import io.pm.finlight.ui.components.ShareableField
 import io.pm.finlight.utils.DefaultDispatcherProvider
 import io.pm.finlight.utils.DispatcherProvider
+import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.utils.ShareImageGenerator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
@@ -148,7 +148,7 @@ class TransactionBatchOperationDelegate(
                 _showDeleteConfirmation.value = false
                 clearSelectionMode()
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to delete selected transactions", e)
+                SecureLog.e(TAG, "Failed to delete selected transactions", e)
                 onEvent("Failed to delete transactions. Please try again.")
             }
         }
@@ -327,7 +327,7 @@ class TransactionBatchOperationDelegate(
                         if (originalDesc.isNotBlank() && !originalDesc.equals(newDesc, ignoreCase = true)) {
                             val rule = MerchantRenameRule(originalName = originalDesc, newName = newDesc)
                             merchantRenameRuleRepository.insert(rule)
-                            Log.d(TAG, "Smart Update: saved rename rule '$originalDesc' -> '$newDesc'.")
+                            SecureLog.d(TAG, "Smart Update: saved merchant rename rule.")
                             ruleSaved = true
                             savedCanonical = newDesc
                             savedOriginal = originalDesc
@@ -336,7 +336,7 @@ class TransactionBatchOperationDelegate(
                                 merchantCategoryMappingRepository.insert(
                                     MerchantCategoryMapping(parsedName = newDesc, categoryId = effectiveCategoryId),
                                 )
-                                Log.d(TAG, "Smart Update: propagated category mapping '$newDesc' -> $effectiveCategoryId.")
+                                SecureLog.d(TAG, "Smart Update: propagated category mapping -> $effectiveCategoryId.")
                             }
 
                             if (initialTxn != null && initialTxn.sourceSmsId != null) {
@@ -364,11 +364,11 @@ class TransactionBatchOperationDelegate(
                             merchantCategoryMappingRepository.insert(
                                 MerchantCategoryMapping(parsedName = originalDesc, categoryId = newCategoryId),
                             )
-                            Log.d(TAG, "Smart Update: upserted category mapping '$originalDesc' -> $newCategoryId.")
+                            SecureLog.d(TAG, "Smart Update: upserted category mapping -> $newCategoryId.")
                         }
                     }
                 } else {
-                    Log.d(TAG, "Smart Update: user opted out of future rule — skipping rule save.")
+                    SecureLog.d(TAG, "Smart Update: user opted out of future rule — skipping rule save.")
                 }
 
                 if (idsToUpdate.isNotEmpty()) {
@@ -384,7 +384,7 @@ class TransactionBatchOperationDelegate(
                     _navigateBackEvent.send(Unit)
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to perform batch update", e)
+                SecureLog.e(TAG, "Failed to perform batch update", e)
                 onEvent("Batch update failed. Please try again.")
                 _navigateBackEvent.send(Unit)
             } finally {
@@ -432,13 +432,13 @@ class TransactionBatchOperationDelegate(
 
             if (variants.isNotEmpty()) {
                 _canonicalNudgeState.value = CanonicalNudgeSheetState(canonicalName, variants)
-                Log.d(TAG, "Canonical nudge: found ${variants.size} cross-account variant(s) for '$canonicalName'.")
+                SecureLog.d(TAG, "Canonical nudge: found ${variants.size} cross-account variant(s).")
                 true
             } else {
                 false
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error scanning for cross-account variants", e)
+            SecureLog.e(TAG, "Error scanning for cross-account variants", e)
             false
         }
     }
@@ -471,16 +471,16 @@ class TransactionBatchOperationDelegate(
                         ),
                     )
                     transactionRepository.updateDescriptionForIds(variant.transactionIds, state.canonicalName)
-                    Log.d(
+                    SecureLog.d(
                         TAG,
-                        "Canonical nudge: applied '${state.canonicalName}' to ${variant.transactionIds.size} txn(s) with raw name '${variant.rawName}'.",
+                        "Canonical nudge: applied canonical name to ${variant.transactionIds.size} txn(s).",
                     )
                 }
                 if (selected.isNotEmpty()) {
                     onEvent("Applied '${state.canonicalName}' to ${selected.sumOf { it.transactionCount }} more transaction(s).")
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to apply canonical nudge", e)
+                SecureLog.e(TAG, "Failed to apply canonical nudge", e)
                 onEvent("Failed to apply rename to similar transactions.")
             } finally {
                 _canonicalNudgeState.value = null
@@ -510,7 +510,7 @@ class TransactionBatchOperationDelegate(
         val matchingAmountValue = allNumericValuesInSms.find { it == amountToFind }
 
         if (matchingAmountValue == null) {
-            Log.w(TAG, "Could not find the exact amount '$amountToFind' in the SMS body to create a template.")
+            SecureLog.w(TAG, "Could not find the exact amount in the SMS body to create a template.")
             return
         }
 
@@ -522,7 +522,7 @@ class TransactionBatchOperationDelegate(
         val amountIndex = smsBody.indexOf(amountStr)
 
         if (amountIndex == -1) {
-            Log.w(TAG, "Could not find amount index in SMS body for template creation.")
+            SecureLog.w(TAG, "Could not find amount index in SMS body for template creation.")
             return
         }
 
@@ -540,6 +540,6 @@ class TransactionBatchOperationDelegate(
             )
 
         smsParseTemplateRepository.insert(template)
-        Log.d(TAG, "Successfully created and stored a new SMS parse template.")
+        SecureLog.d(TAG, "Successfully created and stored a new SMS parse template.")
     }
 }

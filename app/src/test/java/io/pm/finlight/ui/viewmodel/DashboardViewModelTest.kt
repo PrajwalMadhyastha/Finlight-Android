@@ -6,10 +6,14 @@ import app.cash.turbine.awaitItem
 import app.cash.turbine.test
 import io.pm.finlight.*
 import io.pm.finlight.data.repository.*
+import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
+import io.pm.finlight.domain.usecase.ReimbursedNetIncomeMergeException
+import io.pm.finlight.ui.viewmodel.delegate.REIMBURSED_CHILD_MERGE_MESSAGE
 import io.pm.finlight.utils.TimeProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -1037,6 +1041,32 @@ open class DashboardViewModelTest : BaseViewModelTest() {
 
             verify(mergeTransactionsUseCase).manualMerge(1, listOf(2))
         }
+
+    @Test
+    fun `executeMerge swallows reimbursed net income rejection without crashing`() =
+        runTest {
+            executeRejectedMerge(ReimbursedNetIncomeMergeException())
+
+            verify(mergeTransactionsUseCase).manualMerge(1, listOf(2))
+            viewModel.uiEvent.test { expectNoEvents() }
+        }
+
+    @Test
+    fun `executeMerge announces reimbursed child rejection via uiEvent`() =
+        runTest {
+            executeRejectedMerge(ReimbursedChildMergeException())
+
+            viewModel.uiEvent.test { assertEquals(REIMBURSED_CHILD_MERGE_MESSAGE, awaitItem()) }
+        }
+
+    /** Initializes the ViewModel with the suggested merge of 2 into 1 throwing [error], and runs it. */
+    private suspend fun TestScope.executeRejectedMerge(error: Exception) {
+        `when`(mergeTransactionsUseCase.manualMerge(1, listOf(2))).thenThrow(error)
+        initializeViewModel()
+
+        viewModel.executeMerge(1, listOf(2))
+        advanceUntilIdle()
+    }
 
     @Test
     fun `dismissMergeSuggestion calls repository`() =

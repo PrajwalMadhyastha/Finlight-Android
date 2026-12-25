@@ -57,7 +57,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        shortcutAction = intent?.action
+        shortcutAction =
+            ShortcutActionRestoration.resolveInitialShortcutAction(
+                intentAction = intent?.action,
+                intentFlags = intent?.flags ?: 0,
+                hasSavedState = savedInstanceState != null,
+                savedPendingAction = savedInstanceState?.getString(ShortcutActionRestoration.KEY_PENDING_SHORTCUT_ACTION),
+            )
 
         enableEdgeToEdge()
 
@@ -67,13 +73,21 @@ class MainActivity : AppCompatActivity() {
             val selectedTheme by settingsViewModel.selectedTheme.collectAsState()
             val hasSeenOnboarding by settingsViewModel.hasSeenOnboarding.collectAsState()
             val isPrivacyModeEnabled by settingsViewModel.privacyModeEnabled.collectAsState()
+            val isAppLockEnabled by settingsViewModel.appLockEnabled.collectAsState()
 
-            LaunchedEffect(isPrivacyModeEnabled) {
-                WindowSecurityController.updateSecureFlag(window, isPrivacyModeEnabled)
+            LaunchedEffect(isPrivacyModeEnabled, isAppLockEnabled) {
+                WindowSecurityController.updateSecureFlag(
+                    window = window,
+                    isPrivacyModeEnabled = isPrivacyModeEnabled,
+                    isAppLockEnabled = isAppLockEnabled == true,
+                )
             }
 
             ForceAppScaling {
-                PersonalFinanceAppTheme(selectedTheme = selectedTheme) {
+                PersonalFinanceAppTheme(
+                    selectedTheme = selectedTheme,
+                    isPrivacyModeEnabled = isPrivacyModeEnabled,
+                ) {
                     if (hasSeenOnboarding == false) {
                         val onboardingViewModel: OnboardingViewModel =
                             viewModel(factory = FinlightViewModelFactory.create(application))
@@ -87,12 +101,24 @@ class MainActivity : AppCompatActivity() {
                         FinanceAppWithLockScreen(
                             settingsViewModel = settingsViewModel,
                         ) {
-                            MainAppScaffold(shortcutAction = shortcutAction)
+                            MainAppScaffold(
+                                shortcutAction = shortcutAction,
+                                onShortcutActionConsumed = {
+                                    shortcutAction = null
+                                    intent?.action = null
+                                },
+                            )
                         }
                     }
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // Persist only the pending (not yet consumed) shortcut so a restored activity never replays a consumed one.
+        outState.putString(ShortcutActionRestoration.KEY_PENDING_SHORTCUT_ACTION, shortcutAction)
     }
 
     override fun onResume() {

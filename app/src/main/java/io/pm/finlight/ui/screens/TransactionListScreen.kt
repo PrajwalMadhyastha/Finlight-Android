@@ -40,18 +40,22 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import io.pm.finlight.MonthlySummaryItem
 import io.pm.finlight.TransactionViewModel
+import io.pm.finlight.ui.auth.RouteExitEffect
 import io.pm.finlight.ui.components.AuroraProgressBar
 import io.pm.finlight.ui.components.FilterBottomSheet
+import io.pm.finlight.ui.components.MASKED_CURRENCY_TEXT
 import io.pm.finlight.ui.components.PrivacyAwareText
+import io.pm.finlight.ui.components.privacyAmountSemantics
 import io.pm.finlight.ui.components.ShareSnapshotSheet
 import io.pm.finlight.ui.components.ReviewMergeBottomSheet
 import io.pm.finlight.ui.components.TransactionList
 import io.pm.finlight.ui.components.pagerTabIndicatorOffset
+import io.pm.finlight.ui.navigation.ReportDrilldownRoutes
+import io.pm.finlight.ui.theme.LocalPrivacyMode
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.utils.FormatUtils
 import kotlinx.coroutines.launch
-import java.net.URLEncoder
 import java.text.NumberFormat
 import java.util.*
 import kotlin.math.roundToLong
@@ -92,11 +96,7 @@ fun TransactionListScreen(
 
     val context = LocalContext.current
 
-    DisposableEffect(Unit) {
-        onDispose {
-            viewModel.clearSelectionMode()
-        }
-    }
+    RouteExitEffect { viewModel.clearSelectionMode() }
 
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -153,8 +153,7 @@ fun TransactionListScreen(
                         onCategoryClick = { categorySpendingItem ->
                             val month = selectedMonth.get(Calendar.MONTH) + 1
                             val year = selectedMonth.get(Calendar.YEAR)
-                            val encodedCategoryName = URLEncoder.encode(categorySpendingItem.categoryName, "UTF-8")
-                            navController.navigate("category_detail/$encodedCategoryName/$month/$year")
+                            navController.navigate(ReportDrilldownRoutes.categoryDetail(categorySpendingItem.categoryName, month, year))
                         },
                     )
                 2 ->
@@ -163,8 +162,7 @@ fun TransactionListScreen(
                         onMerchantClick = { merchantSpendingSummary ->
                             val month = selectedMonth.get(Calendar.MONTH) + 1
                             val year = selectedMonth.get(Calendar.YEAR)
-                            val encodedMerchantName = URLEncoder.encode(merchantSpendingSummary.merchantName, "UTF-8")
-                            navController.navigate("merchant_detail/$encodedMerchantName/$month/$year")
+                            navController.navigate(ReportDrilldownRoutes.merchantDetail(merchantSpendingSummary.merchantName, month, year))
                         },
                     )
             }
@@ -247,6 +245,7 @@ fun MonthlySummaryHeader(
     // --- NEW: Accept privacy mode state ---
     isPrivacyModeEnabled: Boolean,
 ) {
+    val effectivePrivacyMode = isPrivacyModeEnabled || LocalPrivacyMode.current
     val monthFormat = FormatUtils.getFormatter("LLL", Locale.getDefault())
     val monthYearFormat = FormatUtils.getFormatter("LLLL yyyy", Locale.getDefault())
     var showMonthScroller by remember { mutableStateOf(false) }
@@ -321,9 +320,10 @@ fun MonthlySummaryHeader(
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                 )
                                 Text(
-                                    text = formatAmountInLakhs(summaryItem.totalSpent.roundToLong()),
+                                    text = if (effectivePrivacyMode) MASKED_CURRENCY_TEXT else formatAmountInLakhs(summaryItem.totalSpent.roundToLong()),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.privacyAmountSemantics(effectivePrivacyMode),
                                 )
                             }
                         },
@@ -347,7 +347,7 @@ fun MonthlySummaryHeader(
                 // --- MODIFIED: Use PrivacyAwareText ---
                 PrivacyAwareText(
                     amount = totalSpent,
-                    isPrivacyMode = isPrivacyModeEnabled,
+                    isPrivacyMode = effectivePrivacyMode,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.error,
@@ -358,7 +358,7 @@ fun MonthlySummaryHeader(
                 // --- MODIFIED: Use PrivacyAwareText ---
                 PrivacyAwareText(
                     amount = totalIncome,
-                    isPrivacyMode = isPrivacyModeEnabled,
+                    isPrivacyMode = effectivePrivacyMode,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary,
@@ -374,7 +374,7 @@ fun MonthlySummaryHeader(
                 budget = budget.roundToLong(),
                 modifier = Modifier.padding(horizontal = 16.dp),
                 // --- NEW: Pass state
-                isPrivacyModeEnabled = isPrivacyModeEnabled,
+                isPrivacyModeEnabled = effectivePrivacyMode,
             )
         } else {
             Text(
@@ -407,6 +407,7 @@ fun BudgetProgress(
     // --- NEW: Accept privacy mode state ---
     isPrivacyModeEnabled: Boolean = false,
 ) {
+    val effectivePrivacyMode = isPrivacyModeEnabled || LocalPrivacyMode.current
     val progress = if (budget > 0) (spent.toFloat() / budget.toFloat()) else 0f
 
     val currencyFormat =
@@ -422,7 +423,7 @@ fun BudgetProgress(
             // --- MODIFIED: Use PrivacyAwareText ---
             PrivacyAwareText(
                 amount = spent,
-                isPrivacyMode = isPrivacyModeEnabled,
+                isPrivacyMode = effectivePrivacyMode,
                 prefix = "Spent: ",
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.SemiBold,
@@ -431,7 +432,7 @@ fun BudgetProgress(
             // --- MODIFIED: Use PrivacyAwareText ---
             PrivacyAwareText(
                 amount = budget,
-                isPrivacyMode = isPrivacyModeEnabled,
+                isPrivacyMode = effectivePrivacyMode,
                 prefix = "Budget: ",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

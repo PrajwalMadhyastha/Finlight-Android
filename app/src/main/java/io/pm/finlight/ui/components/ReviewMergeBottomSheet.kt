@@ -26,6 +26,7 @@ import io.pm.finlight.ui.theme.ExpenseRedDark
 import io.pm.finlight.ui.theme.ExpenseRedLight
 import io.pm.finlight.ui.theme.IncomeGreenDark
 import io.pm.finlight.ui.theme.IncomeGreenLight
+import io.pm.finlight.ui.theme.LocalPrivacyMode
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.utils.FormatUtils
@@ -73,7 +74,9 @@ fun ReviewMergeBottomSheet(
     val expenseRed = if (isDark) ExpenseRedDark else ExpenseRedLight
 
     val pillColor = if (netSigned >= 0.0) incomeGreen else expenseRed
-    val formattedAmount = FormatUtils.currencyFormatter.format(finalAmount)
+    val isPrivacyMode = LocalPrivacyMode.current
+    val formattedAmount = formatPrivacyAwareCurrency(finalAmount, isPrivacyMode, FormatUtils.currencyFormatter)
+    val netResultText = "Net Result: $formattedAmount ($finalType)"
 
     Column(
         modifier =
@@ -110,10 +113,11 @@ fun ReviewMergeBottomSheet(
                         .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
                 Text(
-                    text = "Net Result: $formattedAmount ($finalType)",
+                    text = netResultText,
                     color = pillColor,
                     fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.bodyLarge
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.privacyAmountSemantics(isPrivacyMode, netResultText),
                 )
             }
         }
@@ -199,11 +203,12 @@ fun ReviewMergeBottomSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Text(
-                        text = FormatUtils.currencyFormatter.format(item.transaction.amount),
+                    PrivacyAwareText(
+                        amount = item.transaction.amount,
+                        maximumFractionDigits = 2,
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Bold,
-                        color = if (item.transaction.transactionType == TransactionType.INCOME) incomeGreen else expenseRed
+                        color = if (item.transaction.transactionType == TransactionType.INCOME) incomeGreen else expenseRed,
                     )
                 }
             }

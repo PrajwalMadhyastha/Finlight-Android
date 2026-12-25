@@ -8,7 +8,6 @@
 // =================================================================================
 package io.pm.finlight.ui.viewmodel
 
-import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.pm.finlight.IRecurringTransactionRepository
@@ -16,6 +15,7 @@ import io.pm.finlight.ITransactionRepository
 import io.pm.finlight.Transaction
 import io.pm.finlight.utils.DefaultDispatcherProvider
 import io.pm.finlight.utils.DispatcherProvider
+import io.pm.finlight.utils.SecureLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
@@ -60,7 +60,7 @@ class PendingTransactionsViewModel(
         lastRunDate: Long? = null,
     ) {
         if (confirmedAmount != null && (confirmedAmount <= 0.0 || confirmedAmount.isNaN() || confirmedAmount.isInfinite())) {
-            Log.e(TAG, "Cannot confirm draft $draftId: Invalid confirmedAmount $confirmedAmount")
+            SecureLog.e(TAG, "Cannot confirm draft $draftId: Invalid confirmed amount.")
             _uiEvent.trySend("Invalid amount: must be greater than 0")
             return
         }
@@ -85,7 +85,7 @@ class PendingTransactionsViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to confirm pending transaction $draftId", e)
+                SecureLog.e(TAG, "Failed to confirm pending transaction $draftId", e)
                 _uiEvent.send("Failed to confirm transaction: ${e.message ?: "Unknown error"}")
             }
         }
@@ -133,7 +133,7 @@ class PendingTransactionsViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to skip pending transaction $draftId", e)
+                SecureLog.e(TAG, "Failed to skip pending transaction $draftId", e)
                 _uiEvent.send("Failed to skip transaction: ${e.message ?: "Unknown error"}")
             }
         }

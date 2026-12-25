@@ -31,10 +31,10 @@ import io.pm.finlight.TransactionViewModel
 import io.pm.finlight.data.db.dao.TripWithStats
 import io.pm.finlight.di.FinlightViewModelFactory
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.components.TransactionItem
 import io.pm.finlight.ui.viewmodel.TripDetailViewModel
 import io.pm.finlight.utils.FormatUtils
-import java.text.NumberFormat
 import java.util.*
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -85,8 +85,7 @@ fun TripDetailScreen(
 }
 
 @Composable
-private fun TripDetailHeader(trip: TripWithStats) {
-    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale("en", "IN")) }
+internal fun TripDetailHeader(trip: TripWithStats) {
     val dateFormat = remember { FormatUtils.getFormatter("dd MMM, yyyy", Locale.getDefault()) }
 
     GlassPanel {
@@ -110,11 +109,12 @@ private fun TripDetailHeader(trip: TripWithStats) {
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text(
-                    text = currencyFormat.format(trip.totalSpend),
+                PrivacyAwareText(
+                    amount = trip.totalSpend,
                     style = MaterialTheme.typography.displaySmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
+                    maximumFractionDigits = 2,
                 )
                 Text(
                     text = "${dateFormat.format(Date(trip.startDate))} - ${dateFormat.format(Date(trip.endDate))}",

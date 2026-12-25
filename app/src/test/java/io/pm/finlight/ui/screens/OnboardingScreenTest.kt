@@ -83,4 +83,15 @@ class OnboardingScreenTest {
         composeTestRule.onNodeWithText("Continue").assertIsDisplayed().performClick()
         assert(skipTriggered)
     }
+
+    @Test
+    fun `welcome page backup copy accurately describes Google backup and D2D photo handling`() {
+        composeTestRule.setContent {
+            WelcomePage()
+        }
+
+        composeTestRule.onNodeWithText("Google backup", substring = true).assertExists()
+        composeTestRule.onNodeWithText("receipt photos stay on-device except during phone-to-phone transfer", substring = true).assertExists()
+        composeTestRule.onNodeWithText("Google Drive", substring = true, ignoreCase = true).assertDoesNotExist()
+    }
 }

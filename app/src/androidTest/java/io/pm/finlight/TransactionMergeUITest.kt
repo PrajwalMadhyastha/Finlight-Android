@@ -7,6 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.rule.GrantPermissionRule
 import io.pm.finlight.data.db.AppDatabase
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.RuleChain
@@ -223,6 +224,15 @@ class TransactionMergeUITest {
             composeTestRule.onAllNodesWithText("100.00", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
         composeTestRule.onAllNodesWithText("100.00", substring = true).onFirst().assertIsDisplayed()
+
+        // Issue #519 F4: the reimbursed parent keeps the signed MIGRATION_53_54 convention (amount = -net),
+        // so the restored row is EXPENSE -100.0, not abs() = 100.0. Poll so the background unmerge has committed.
+        composeTestRule.waitUntil(timeoutMillis = 5000) {
+            runBlocking { appDatabase.transactionQueryDao().getTransactionByIdSync(1) }?.amount == -100.0
+        }
+        val restored = runBlocking { appDatabase.transactionQueryDao().getTransactionByIdSync(1) }!!
+        assertEquals(-100.0, restored.amount, 0.001)
+        assertEquals(TransactionType.EXPENSE, restored.transactionType)
     }
 
     @Test

@@ -87,6 +87,7 @@ import io.pm.finlight.ui.navigation.resolveActivityViewModel
 import io.pm.finlight.ui.theme.AppTheme
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
+import io.pm.finlight.ui.auth.LocalAppContentObscured
 import io.pm.finlight.ui.viewmodel.AccountViewModel
 import io.pm.finlight.ui.viewmodel.SettingsViewModel
 import kotlinx.coroutines.Dispatchers
@@ -96,11 +97,44 @@ import kotlinx.coroutines.withContext
 
 private fun Color.isDark() = (red * 0.299 + green * 0.587 + blue * 0.114) < 0.5
 
+@Composable
+internal fun ShortcutActionEffect(
+    shortcutAction: String?,
+    onNavigate: (String) -> Unit,
+    onShortcutActionConsumed: () -> Unit,
+) {
+    val isContentObscured = LocalAppContentObscured.current
+    LaunchedEffect(shortcutAction, isContentObscured) {
+        if (isContentObscured) return@LaunchedEffect
+        val action = shortcutAction ?: return@LaunchedEffect
+        val handled =
+            when (action) {
+                MainActivity.ACTION_ADD_EXPENSE -> {
+                    onNavigate("add_transaction?transactionType=expense")
+                    true
+                }
+                MainActivity.ACTION_ADD_INCOME -> {
+                    onNavigate("add_transaction?transactionType=income")
+                    true
+                }
+                MainActivity.ACTION_SEARCH -> {
+                    onNavigate("search_screen")
+                    true
+                }
+                else -> false
+            }
+        if (handled) {
+            onShortcutActionConsumed()
+        }
+    }
+}
+
 @Suppress("kotlin:S3776")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainAppScaffold(
     shortcutAction: String? = null,
+    onShortcutActionConsumed: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val navController = rememberNavController()
@@ -145,19 +179,11 @@ fun MainAppScaffold(
             BottomNavItem.Profile,
         )
 
-    LaunchedEffect(shortcutAction) {
-        when (shortcutAction) {
-            MainActivity.ACTION_ADD_EXPENSE -> {
-                navController.navigate("add_transaction?transactionType=expense")
-            }
-            MainActivity.ACTION_ADD_INCOME -> {
-                navController.navigate("add_transaction?transactionType=income")
-            }
-            MainActivity.ACTION_SEARCH -> {
-                navController.navigate("search_screen")
-            }
-        }
-    }
+    ShortcutActionEffect(
+        shortcutAction = shortcutAction,
+        onNavigate = { route -> navController.navigate(route) },
+        onShortcutActionConsumed = onShortcutActionConsumed,
+    )
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination

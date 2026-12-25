@@ -1,8 +1,10 @@
 package io.pm.finlight.data
 
 import android.app.Application
+import android.net.Uri
 import android.os.Build
 import android.util.Base64
+import android.util.Log
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
@@ -16,20 +18,35 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.pm.finlight.*
 import io.pm.finlight.data.db.AppDatabase
 import io.pm.finlight.di.ServiceLocator
+import io.pm.finlight.utils.FakeFirstLaunchSettingsRepository
+import io.pm.finlight.utils.RESTORED_SNAPSHOT_BYTES
+import io.pm.finlight.utils.SecureLog
+import io.pm.finlight.utils.arrangePendingRestore
+import io.pm.finlight.utils.assertSnapshotBytes
+import io.pm.finlight.utils.clearPendingRestore
+import io.pm.finlight.utils.stubFirstLaunchState
+import io.pm.finlight.utils.unimportedSnapshotFiles
 import io.pm.finlight.data.db.dao.*
 import io.pm.finlight.data.db.entity.AccountAlias
 import io.pm.finlight.data.db.entity.DeletedSmsHash
+import io.pm.finlight.data.db.entity.GoalContribution
 import io.pm.finlight.data.db.entity.MergeRecord
 import io.pm.finlight.data.db.entity.MergeType
 import io.pm.finlight.data.db.entity.Trip
 import io.pm.finlight.data.model.AppDataBackup
 import io.mockk.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import java.util.Calendar
 import kotlinx.serialization.encodeToString
@@ -40,6 +57,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -78,9 +96,11 @@ class DataExportServiceTest : BaseViewModelTest() {
     private val smsParseTemplateDao: SmsParseTemplateDao = mockk(relaxed = true)
     private val tagDao: TagDao = mockk(relaxed = true)
     private val goalDao: GoalDao = mockk(relaxed = true)
+    private val goalContributionDao: GoalContributionDao = mockk(relaxed = true)
     private val tripDao: TripDao = mockk(relaxed = true)
     private val accountAliasDao: AccountAliasDao = mockk(relaxed = true)
     private val recurringPatternDao: RecurringPatternDao = mockk(relaxed = true)
+    private val recurringTransactionDao: RecurringTransactionDao = mockk(relaxed = true)
     private val goalTransactionLinkDao: GoalTransactionLinkDao = mockk(relaxed = true)
     private val deletedSmsHashDao: DeletedSmsHashDao = mockk(relaxed = true)
     private val mergeRecordDao: MergeRecordDao = mockk(relaxed = true)
@@ -112,9 +132,11 @@ class DataExportServiceTest : BaseViewModelTest() {
         every { db.smsParseTemplateDao() } returns smsParseTemplateDao
         every { db.tagDao() } returns tagDao
         every { db.goalDao() } returns goalDao
+        every { db.goalContributionDao() } returns goalContributionDao
         every { db.tripDao() } returns tripDao
         every { db.accountAliasDao() } returns accountAliasDao
         every { db.recurringPatternDao() } returns recurringPatternDao
+        every { db.recurringTransactionDao() } returns recurringTransactionDao
         every { db.goalTransactionLinkDao() } returns goalTransactionLinkDao
         every { db.deletedSmsHashDao() } returns deletedSmsHashDao
         every { db.mergeRecordDao() } returns mergeRecordDao
@@ -124,11 +146,15 @@ class DataExportServiceTest : BaseViewModelTest() {
             val block = secondArg<suspend () -> Any?>()
             block()
         }
+
+        // Default to an install that has completed first launch, so existing tests exercise the normal snapshot path.
+        stubFirstLaunchState(complete = true)
     }
 
     @After
     override fun tearDown() {
         unmockkAll()
+        clearPendingRestore(context)
         super.tearDown()
     }
 
@@ -260,6 +286,7 @@ class DataExportServiceTest : BaseViewModelTest() {
                 prefs[intPreferencesKey("monthly_report_minute")] = 0
                 prefs[booleanPreferencesKey("autocapture_notification_enabled")] = true
                 prefs[booleanPreferencesKey("unknown_transaction_popup_enabled")] = true
+                prefs[booleanPreferencesKey("sms_ingestion_enabled")] = false
                 prefs[stringPreferencesKey("profile_picture_uri")] = picFile.absolutePath
             }
 
@@ -295,6 +322,7 @@ class DataExportServiceTest : BaseViewModelTest() {
             assertEquals(0, backupData.monthlyReportMinute)
             assertEquals(true, backupData.autocaptureNotificationEnabled)
             assertEquals(true, backupData.unknownTransactionPopupEnabled)
+            assertEquals(false, backupData.smsIngestionEnabled)
             assertNotNull(backupData.profilePictureBase64)
             assertEquals(Base64.encodeToString("image_bytes_for_testing".toByteArray(), Base64.NO_WRAP), backupData.profilePictureBase64)
         }
@@ -539,6 +567,7 @@ class DataExportServiceTest : BaseViewModelTest() {
                     monthlyReportMinute = 45,
                     autocaptureNotificationEnabled = false,
                     unknownTransactionPopupEnabled = false,
+                    smsIngestionEnabled = false,
                     profilePictureBase64 = base64Image,
                 )
 
@@ -582,6 +611,7 @@ class DataExportServiceTest : BaseViewModelTest() {
             assertEquals(45, prefs[intPreferencesKey("monthly_report_minute")])
             assertEquals(false, prefs[booleanPreferencesKey("autocapture_notification_enabled")])
             assertEquals(false, prefs[booleanPreferencesKey("unknown_transaction_popup_enabled")])
+            assertEquals(false, prefs[booleanPreferencesKey("sms_ingestion_enabled")])
 
             val restoredPicUri = prefs[stringPreferencesKey("profile_picture_uri")]
             assertNotNull(restoredPicUri)
@@ -1983,40 +2013,7 @@ class DataExportServiceTest : BaseViewModelTest() {
     fun `restoreBackupData returns false and fails transaction when entity insertion throws`() =
         runTest {
             setupMockData()
-            coEvery { recurringPatternDao.getAllPatterns() } returns emptyList()
-            coEvery { deletedSmsHashDao.getAll() } returns emptyList()
-            coEvery { mergeRecordDao.getAll() } returns emptyList()
-
-            coJustRun { splitTransactionDao.deleteAll() }
-            coJustRun { transactionWriteDao.deleteAll() }
-            coJustRun { tagDao.deleteAll() }
-            coJustRun { accountDao.deleteAll() }
-            coJustRun { categoryDao.deleteAll() }
-            coJustRun { budgetDao.deleteAll() }
-            coJustRun { merchantMappingDao.deleteAll() }
-            coJustRun { goalDao.deleteAll() }
-            coJustRun { goalTransactionLinkDao.deleteAll() }
-            coJustRun { tripDao.deleteAll() }
-            coJustRun { accountAliasDao.deleteAll() }
-            coJustRun { customSmsRuleDao.deleteAll() }
-            coJustRun { merchantRenameRuleDao.deleteAll() }
-            coJustRun { merchantCategoryMappingDao.deleteAll() }
-            coJustRun { ignoreRuleDao.deleteAll() }
-            coJustRun { smsParseTemplateDao.deleteAll() }
-            coJustRun { recurringPatternDao.deleteAll() }
-            coJustRun { deletedSmsHashDao.deleteAll() }
-            coJustRun { mergeRecordDao.deleteAll() }
-
-            coJustRun { accountDao.insertAll(any()) }
-            coJustRun { categoryDao.insertAll(any()) }
-            coJustRun { budgetDao.insertAll(any()) }
-            coJustRun { merchantMappingDao.insertAll(any()) }
-            coJustRun { tagDao.insertAll(any()) }
-            coJustRun { goalDao.insertAll(any()) }
-            coJustRun { goalTransactionLinkDao.insertAll(any()) }
-            coJustRun { tripDao.insertAll(any()) }
-            coJustRun { accountAliasDao.insertAll(any()) }
-            coEvery { transactionWriteDao.insertAll(any()) } throws android.database.sqlite.SQLiteConstraintException("FOREIGN KEY constraint failed")
+            failTransactionInsert(Int.MAX_VALUE)
 
             val snapshotFile = DataExportService.getSnapshotFile(context)
             if (snapshotFile.exists()) snapshotFile.delete()
@@ -2090,4 +2087,954 @@ class DataExportServiceTest : BaseViewModelTest() {
                 tempFile.delete()
             }
         }
+
+    private fun writeSnapshotAndRestore(backupData: AppDataBackup): Boolean {
+        val snapshotFile = DataExportService.getSnapshotFile(context)
+        GZIPOutputStream(FileOutputStream(snapshotFile)).use { gzip ->
+            gzip.write(Json.encodeToString(AppDataBackup.serializer(), backupData).toByteArray())
+        }
+        return kotlinx.coroutines.runBlocking {
+            DataExportService.restoreFromBackupSnapshot(context)
+        }
+    }
+
+    private fun buildMinimalBackup(
+        transactionImages: List<TransactionImage> = emptyList(),
+        recurringTransactions: List<RecurringTransaction> = emptyList(),
+        goalContributions: List<GoalContribution> = emptyList(),
+    ): AppDataBackup =
+        AppDataBackup(
+            transactions = emptyList(),
+            accounts = emptyList(),
+            categories = emptyList(),
+            budgets = emptyList(),
+            merchantMappings = emptyList(),
+            transactionImages = transactionImages,
+            recurringTransactions = recurringTransactions,
+            goalContributions = goalContributions,
+        )
+
+    private fun stubNewEntityDaosForExport(
+        recurringTransactions: List<RecurringTransaction>,
+        goalContributions: List<GoalContribution>,
+        transactionImages: List<TransactionImage>,
+    ) {
+        coEvery { recurringTransactionDao.getAllRulesList() } returns recurringTransactions
+        coEvery { goalContributionDao.getAll() } returns goalContributions
+        coEvery { transactionQueryDao.getAllImages() } returns transactionImages
+    }
+
+    @Test
+    fun `exportToJsonString and restoreFromBackupSnapshot round trip missing entities and 8 DataStore keys`() =
+        runTest {
+            setupMockData()
+            val attachmentsDir = File(context.filesDir, "attachments").apply { mkdirs() }
+            val receiptFile = File(attachmentsDir, "receipt_1.jpg").apply { writeText("img-bytes") }
+
+            val recurringRule =
+                RecurringTransaction(
+                    id = 7,
+                    description = "Rent",
+                    amount = 1500.0,
+                    transactionType = TransactionType.EXPENSE,
+                    recurrenceInterval = "Monthly",
+                    startDate = 1000L,
+                    lastRunDate = null,
+                    accountId = 1,
+                    categoryId = 1,
+                )
+            val contribution =
+                GoalContribution(
+                    id = 9,
+                    goalId = 1,
+                    amount = 250.0,
+                    date = 2000L,
+                    description = "Monthly top-up",
+                )
+            val imageRow = TransactionImage(id = 11, transactionId = 1, imageUri = receiptFile.absolutePath)
+
+            stubNewEntityDaosForExport(
+                recurringTransactions = listOf(recurringRule),
+                goalContributions = listOf(contribution),
+                transactionImages = listOf(imageRow),
+            )
+
+            context.financeSettingsDataStore.edit { prefs ->
+                prefs[stringPreferencesKey("dashboard_visible_cards")] = "BUDGET,ACCOUNTS"
+                prefs[booleanPreferencesKey("recurring_transactions_enabled")] = true
+                prefs[intPreferencesKey("goal_income_threshold")] = 50000
+                prefs[booleanPreferencesKey("goal_nudges_enabled")] = false
+                prefs[booleanPreferencesKey("simulator_privacy_mode_enabled")] = true
+                prefs[booleanPreferencesKey("google_drive_backup_enabled")] = false
+                prefs[booleanPreferencesKey("auto_backup_enabled")] = true
+                prefs[booleanPreferencesKey("auto_backup_notification_enabled")] = false
+            }
+
+            try {
+                val jsonString = DataExportService.exportToJsonString(context)
+                assertNotNull(jsonString)
+                val decoded = Json.decodeFromString(AppDataBackup.serializer(), jsonString!!)
+
+                assertEquals(listOf(recurringRule), decoded.recurringTransactions)
+                assertEquals(listOf(contribution), decoded.goalContributions)
+                assertEquals(listOf(imageRow), decoded.transactionImages)
+                assertEquals("BUDGET,ACCOUNTS", decoded.dashboardVisibleCards)
+                assertEquals(true, decoded.recurringTransactionsEnabled)
+                assertEquals(50000, decoded.goalIncomeThreshold)
+                assertEquals(false, decoded.goalNudgesEnabled)
+                assertEquals(true, decoded.simulatorPrivacyModeEnabled)
+                assertEquals(false, decoded.googleDriveBackupEnabled)
+                assertEquals(true, decoded.autoBackupEnabled)
+                assertEquals(false, decoded.autoBackupNotificationEnabled)
+
+                // Clear DataStore and restore from snapshot
+                context.financeSettingsDataStore.edit { it.clear() }
+                assertTrue(writeSnapshotAndRestore(decoded))
+
+                coVerify { recurringTransactionDao.insertAll(listOf(recurringRule)) }
+                coVerify { goalContributionDao.insertAll(listOf(contribution)) }
+                coVerify { transactionWriteDao.insertAllImages(listOf(imageRow)) }
+                coVerify { goalContributionDao.deleteAll() }
+                coVerify { recurringTransactionDao.deleteAll() }
+
+                val restoredPrefs = context.financeSettingsDataStore.data.first()
+                assertEquals("BUDGET,ACCOUNTS", restoredPrefs[stringPreferencesKey("dashboard_visible_cards")])
+                assertEquals(true, restoredPrefs[booleanPreferencesKey("recurring_transactions_enabled")])
+                assertEquals(50000, restoredPrefs[intPreferencesKey("goal_income_threshold")])
+                assertEquals(false, restoredPrefs[booleanPreferencesKey("goal_nudges_enabled")])
+                assertEquals(true, restoredPrefs[booleanPreferencesKey("simulator_privacy_mode_enabled")])
+                assertEquals(false, restoredPrefs[booleanPreferencesKey("google_drive_backup_enabled")])
+                assertEquals(true, restoredPrefs[booleanPreferencesKey("auto_backup_enabled")])
+                assertEquals(false, restoredPrefs[booleanPreferencesKey("auto_backup_notification_enabled")])
+            } finally {
+                receiptFile.delete()
+                attachmentsDir.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun `restoreFromBackupSnapshot rebases D2D images and drops missing blank dot or directory rows`() =
+        runTest {
+            val attachmentsDir = File(context.filesDir, "attachments").apply { mkdirs() }
+            val rebasedFile = File(attachmentsDir, "d2d_receipt.jpg").apply { writeText("photo") }
+            val subDir = File(attachmentsDir, "nested_dir").apply { mkdirs() }
+
+            val images =
+                listOf(
+                    TransactionImage(id = 1, transactionId = 10, imageUri = rebasedFile.absolutePath),
+                    TransactionImage(id = 2, transactionId = 10, imageUri = "/data/user/99/io.pm.finlight/files/attachments/d2d_receipt.jpg"),
+                    TransactionImage(id = 3, transactionId = 10, imageUri = "/data/user/99/io.pm.finlight/files/attachments/missing.jpg"),
+                    TransactionImage(id = 4, transactionId = 10, imageUri = ""),
+                    TransactionImage(id = 5, transactionId = 10, imageUri = "/"),
+                    TransactionImage(id = 6, transactionId = 10, imageUri = "."),
+                    TransactionImage(id = 7, transactionId = 10, imageUri = ".."),
+                    TransactionImage(id = 8, transactionId = 10, imageUri = subDir.absolutePath),
+                )
+
+            val insertedImagesSlot = slot<List<TransactionImage>>()
+            coEvery { transactionWriteDao.insertAllImages(capture(insertedImagesSlot)) } just runs
+
+            try {
+                assertTrue(writeSnapshotAndRestore(buildMinimalBackup(transactionImages = images)))
+
+                val restored = insertedImagesSlot.captured
+                assertEquals(2, restored.size)
+                assertEquals(rebasedFile.absolutePath, restored[0].imageUri)
+                assertEquals(rebasedFile.absolutePath, restored[1].imageUri)
+            } finally {
+                attachmentsDir.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun `restoreFromBackupSnapshot decodes legacy payload omitting new fields without overwriting preferences`() =
+        runTest {
+            context.financeSettingsDataStore.edit { prefs ->
+                prefs[stringPreferencesKey("dashboard_visible_cards")] = "EXISTING_CARDS"
+                prefs[booleanPreferencesKey("auto_backup_enabled")] = false
+            }
+
+            val legacyJson =
+                """
+                {
+                    "transactions": [],
+                    "accounts": [],
+                    "categories": [],
+                    "budgets": [],
+                    "merchantMappings": []
+                }
+                """.trimIndent()
+            val snapshotFile = DataExportService.getSnapshotFile(context)
+            GZIPOutputStream(FileOutputStream(snapshotFile)).use { gzip ->
+                gzip.write(legacyJson.toByteArray())
+            }
+
+            assertTrue(DataExportService.restoreFromBackupSnapshot(context))
+
+            val prefs = context.financeSettingsDataStore.data.first()
+            assertEquals("EXISTING_CARDS", prefs[stringPreferencesKey("dashboard_visible_cards")])
+            assertEquals(false, prefs[booleanPreferencesKey("auto_backup_enabled")])
+            coVerify { transactionWriteDao.insertAllImages(emptyList()) }
+            coVerify { goalContributionDao.insertAll(emptyList()) }
+            coVerify { recurringTransactionDao.insertAll(emptyList()) }
+        }
+
+    private inline fun withReleaseLogging(block: () -> Unit) {
+        SecureLog.isDebugProvider = { false }
+        ShadowLog.clear()
+        try {
+            block()
+        } finally {
+            SecureLog.isDebugProvider = { BuildConfig.DEBUG }
+            ShadowLog.clear()
+        }
+    }
+
+    private fun assertSerializationErrorLoggedWithoutMarker(marker: String) {
+        val tagLogs = ShadowLog.getLogsForTag("DataExportService")
+        assertTrue("Expected error log from DataExportService", tagLogs.isNotEmpty())
+        assertTrue(
+            "Expected ERROR log mentioning SerializationException or JsonDecodingException, got: $tagLogs",
+            tagLogs.any {
+                it.type == Log.ERROR &&
+                    (it.msg?.contains("JsonDecodingException") == true || it.msg?.contains("SerializationException") == true)
+            },
+        )
+        assertTrue(
+            "Expected no DEBUG logs when isDebugProvider is false, got: $tagLogs",
+            tagLogs.none { it.type == Log.DEBUG },
+        )
+        val allLogs = ShadowLog.getLogs()
+        assertTrue(
+            "Log message must not contain backup payload marker",
+            allLogs.none { it.msg?.contains(marker) == true },
+        )
+        assertTrue(
+            "Log throwable must not contain backup payload marker",
+            allLogs.none { it.throwable?.stackTraceToString()?.contains(marker) == true },
+        )
+    }
+
+    @Test
+    fun `importDataFromJson does not log backup payload excerpt on malformed JSON in release mode`() =
+        runTest {
+            val marker = "SECRET_MARKER_504_IMPORT"
+            val malformedJson = """{"transactions":[{"description":"$marker","amount":42.5,"date":"not-a-timestamp"}]}"""
+            val tempFile = File.createTempFile("malformed_504_", ".json", context.cacheDir).apply { writeText(malformedJson) }
+            try {
+                withReleaseLogging {
+                    val result = DataExportService.importDataFromJson(context, Uri.fromFile(tempFile))
+                    assertFalse(result)
+                    assertSerializationErrorLoggedWithoutMarker(marker)
+                }
+            } finally {
+                tempFile.delete()
+            }
+        }
+
+    @Test
+    fun `restoreFromBackupSnapshot does not log backup payload excerpt on malformed gzip JSON in release mode`() =
+        runTest {
+            val marker = "SECRET_MARKER_504_SNAPSHOT"
+            val malformedJson = """{"transactions":[{"description":"$marker","amount":42.5,"date":"not-a-timestamp"}]}"""
+            val snapshotFile = DataExportService.getSnapshotFile(context)
+            GZIPOutputStream(FileOutputStream(snapshotFile)).use { gzip ->
+                gzip.write(malformedJson.toByteArray())
+            }
+            try {
+                withReleaseLogging {
+                    val result = DataExportService.restoreFromBackupSnapshot(context)
+                    assertFalse(result)
+                    assertFalse("Corrupted snapshot file must be deleted", snapshotFile.exists())
+                    assertSerializationErrorLoggedWithoutMarker(marker)
+                }
+            } finally {
+                snapshotFile.delete()
+            }
+        }
+
+    // --- Issue #515: a restored snapshot awaiting its first-launch import is never overwritten ---
+
+    private val userTransaction =
+        Transaction(id = 9, description = "Entered after restore", amount = 1.0, date = 2L, accountId = 1, categoryId = 1, notes = null)
+
+    private fun returnTransactions(vararg transactions: Transaction) {
+        coEvery { transactionQueryDao.getAllTransactionsSimple() } returns flowOf(transactions.toList())
+    }
+
+    /**
+     * With first launch complete and [setupMockData], creates a populated snapshot, makes the database read as having no
+     * transactions, then enters the pending-restore state. Returns the fake and the snapshot bytes.
+     */
+    private suspend fun createPopulatedSnapshotThenEnterPendingRestore(
+        importAttempted: Boolean = false,
+    ): Pair<FakeFirstLaunchSettingsRepository, ByteArray> {
+        setupMockData()
+        assertTrue(DataExportService.createBackupSnapshot(context))
+        returnTransactions()
+        val fake = stubFirstLaunchState(complete = false, importAttempted = importAttempted)
+        return fake to DataExportService.getSnapshotFile(context).readBytes()
+    }
+
+    /** Pending restore after an earlier attempt, with a transaction entered since: the policy sets the file aside. */
+    private fun arrangeSetAsideCase(): FakeFirstLaunchSettingsRepository {
+        val fake = arrangePendingRestore(context, importAttempted = true)
+        returnTransactions(userTransaction)
+        return fake
+    }
+
+    /** transactionWriteDao.insertAll throws for the first [times] calls, then succeeds. Int.MAX_VALUE = always. */
+    private fun failTransactionInsert(times: Int = 1) {
+        var calls = 0
+        coEvery { transactionWriteDao.insertAll(any()) } answers {
+            if (calls++ < times) throw android.database.sqlite.SQLiteConstraintException("FOREIGN KEY constraint failed")
+        }
+    }
+
+    private class ImportGate {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+    }
+
+    /** Makes transactionWriteDao.insertAll complete `started`, suspend until `release` completes, then throw [failure]. */
+    private fun suspendTransactionInsert(failure: Exception? = null): ImportGate {
+        val gate = ImportGate()
+        coEvery { transactionWriteDao.insertAll(any()) } coAnswers {
+            gate.started.complete(Unit)
+            gate.release.await()
+            failure?.let { throw it }
+        }
+        return gate
+    }
+
+    private class HeldImport(
+        val first: Job,
+        val gate: ImportGate,
+        val fake: FakeFirstLaunchSettingsRepository,
+        val bytes: ByteArray,
+    )
+
+    /** Starts a first-launch import of a populated pending snapshot and holds it inside its transaction insert. */
+    private suspend fun TestScope.startHeldFirstLaunchImport(failure: Exception? = null): HeldImport {
+        val (fake, bytes) = createPopulatedSnapshotThenEnterPendingRestore()
+        val gate = suspendTransactionInsert(failure)
+        val first = launch { DataExportService.importSnapshotOnFirstLaunch(context) }
+        gate.started.await()
+        return HeldImport(first, gate, fake, bytes)
+    }
+
+    private fun TestScope.queueFirstLaunchImport() =
+        async(start = CoroutineStart.UNDISPATCHED) { DataExportService.importSnapshotOnFirstLaunch(context) }
+
+    private suspend fun firstLaunchImport(nowMillis: Long = SET_ASIDE_MILLIS) = DataExportService.importSnapshotOnFirstLaunch(context, nowMillis)
+
+    private fun assertNoSnapshot() = assertFalse("backup_snapshot.gz must not exist", DataExportService.getSnapshotFile(context).exists())
+
+    private fun assertSetAside(
+        expected: ByteArray,
+        name: String = "${DataExportService.UNIMPORTED_SNAPSHOT_PREFIX}$SET_ASIDE_MILLIS.gz",
+    ) = assertArrayEquals(expected, File(context.filesDir, name).readBytes())
+
+    private fun assertPendingState(
+        fake: FakeFirstLaunchSettingsRepository,
+        firstLaunchComplete: Boolean,
+        importAttempted: Boolean,
+    ) {
+        assertEquals(firstLaunchComplete, fake.firstLaunchComplete.value)
+        assertEquals(importAttempted, fake.snapshotImportAttempted.value)
+    }
+
+    private companion object {
+        const val SET_ASIDE_MILLIS = 1234L
+    }
+
+    @Test
+    fun `createBackupSnapshot leaves a restored snapshot byte-identical while first launch is incomplete`() =
+        runTest {
+            arrangePendingRestore(context)
+
+            val result = DataExportService.createBackupSnapshot(context)
+
+            assertFalse("A pending restored snapshot must not be reported as refreshed", result)
+            assertSnapshotBytes(context)
+            assertFalse(File(context.filesDir, "${DataExportService.SNAPSHOT_FILE_NAME}.tmp").exists())
+            coVerify(exactly = 0) { transactionQueryDao.getAllTransactionsSimple() }
+        }
+
+    @Test
+    fun `createBackupSnapshot returns false instead of throwing when the pending-restore check fails`() =
+        runTest {
+            arrangePendingRestore(context)
+            val failingRepository = mockk<IFirstLaunchSettingsRepository>()
+            every { failingRepository.getIsFirstLaunchComplete() } returns kotlinx.coroutines.flow.flow { throw IllegalStateException("boom") }
+            ServiceLocator.setFirstLaunchSettingsRepository(failingRepository)
+
+            assertFalse(DataExportService.createBackupSnapshot(context))
+            assertSnapshotBytes(context)
+        }
+
+    @Test
+    fun `populated restored snapshot survives a pre-import snapshot attempt and is fully restored`() =
+        runTest {
+            val (fake, bytes) = createPopulatedSnapshotThenEnterPendingRestore()
+
+            assertFalse(DataExportService.createBackupSnapshot(context))
+            assertSnapshotBytes(context, bytes)
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.RESTORED, firstLaunchImport())
+            coVerify { transactionWriteDao.insertAll(listOf(Transaction(id = 1, description = "Test Tx", amount = 100.0, date = 1L, accountId = 1, categoryId = 1, notes = null))) }
+            assertNoSnapshot()
+            assertPendingState(fake, firstLaunchComplete = true, importAttempted = false)
+
+            assertTrue(DataExportService.createBackupSnapshot(context))
+        }
+
+    @Test
+    fun `failed first import keeps snapshot protected and the single retry in a new process imports it`() =
+        runTest {
+            val (fake, bytes) = createPopulatedSnapshotThenEnterPendingRestore()
+            failTransactionInsert(1)
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.RETRY_LATER, firstLaunchImport())
+            assertSnapshotBytes(context, bytes)
+            assertPendingState(fake, firstLaunchComplete = false, importAttempted = true)
+            assertFalse(DataExportService.createBackupSnapshot(context))
+            assertSnapshotBytes(context, bytes)
+
+            // Same process (relock remount): no second import, no marker read.
+            val readsBefore = fake.importAttemptedReads
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.RETRY_LATER, firstLaunchImport())
+            coVerify(exactly = 1) { transactionWriteDao.insertAll(any()) }
+            assertEquals(readsBefore, fake.importAttemptedReads)
+            assertSnapshotBytes(context, bytes)
+            assertPendingState(fake, firstLaunchComplete = false, importAttempted = true)
+
+            DataExportService.resetProcessStateForTest()
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.RESTORED, firstLaunchImport())
+            assertNoSnapshot()
+            assertPendingState(fake, firstLaunchComplete = true, importAttempted = false)
+        }
+
+    @Test
+    fun `deterministic import failure reaches a bounded terminal state with nothing deleted`() =
+        runTest {
+            val (fake, bytes) = createPopulatedSnapshotThenEnterPendingRestore()
+            failTransactionInsert(Int.MAX_VALUE)
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.RETRY_LATER, firstLaunchImport())
+
+            assertFalse(DataExportService.restoreFromBackupSnapshot(context))
+            assertSnapshotBytes(context, bytes)
+            assertPendingState(fake, firstLaunchComplete = false, importAttempted = true)
+
+            DataExportService.resetProcessStateForTest()
+            val outcome = firstLaunchImport()
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.SET_ASIDE, outcome)
+            assertTrue(outcome.completesFirstLaunch)
+            assertNoSnapshot()
+            assertSetAside(bytes)
+            assertPendingState(fake, firstLaunchComplete = true, importAttempted = false)
+
+            assertTrue(DataExportService.createBackupSnapshot(context))
+            assertSetAside(bytes)
+        }
+
+    @Test
+    fun `failed import followed by user transactions sets the snapshot aside without clearing the database`() =
+        runTest {
+            val fake = arrangeSetAsideCase()
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.SET_ASIDE, firstLaunchImport())
+
+            coVerify(exactly = 0) { transactionWriteDao.deleteAll() }
+            assertSetAside(RESTORED_SNAPSHOT_BYTES)
+            assertNoSnapshot()
+            assertPendingState(fake, firstLaunchComplete = true, importAttempted = false)
+        }
+
+    @Test
+    fun `first import ignores existing transactions`() =
+        runTest {
+            val (fake, _) = createPopulatedSnapshotThenEnterPendingRestore()
+            returnTransactions(userTransaction)
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.RESTORED, firstLaunchImport())
+            assertEquals(1, fake.importAttemptedReads)
+            assertPendingState(fake, firstLaunchComplete = true, importAttempted = false)
+        }
+
+    @Test
+    fun `importSnapshotOnFirstLaunch without a snapshot completes first launch`() =
+        runTest {
+            val fake = stubFirstLaunchState(complete = false)
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.NO_SNAPSHOT, firstLaunchImport())
+            assertEquals(0, fake.importAttemptedReads)
+            assertTrue(fake.firstLaunchComplete.value)
+        }
+
+    @Test
+    fun `importSnapshotOnFirstLaunch without a snapshot survives a failing completion write`() =
+        runTest {
+            val fake = stubFirstLaunchState(complete = false)
+            fake.failFirstLaunchWritesWith = IOException("disk full")
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.NO_SNAPSHOT, firstLaunchImport())
+            assertFalse(fake.firstLaunchComplete.value)
+        }
+
+    @Test
+    fun `importSnapshotOnFirstLaunch leaves a snapshot alone once first launch is complete`() =
+        runTest {
+            val fake = arrangePendingRestore(context)
+            fake.firstLaunchComplete.value = true
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.NO_SNAPSHOT, firstLaunchImport())
+            coVerify(exactly = 0) { transactionWriteDao.deleteAll() }
+            assertSnapshotBytes(context)
+        }
+
+    @Test
+    fun `importSnapshotOnFirstLaunch reports NO_SNAPSHOT when the import deletes an undecodable snapshot`() =
+        runTest {
+            val fake = arrangePendingRestore(context, bytes = byteArrayOf(0x01, 0x02, 0x03, 0x04, 0x05, 0x06))
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.NO_SNAPSHOT, firstLaunchImport())
+            assertNoSnapshot()
+            assertPendingState(fake, firstLaunchComplete = true, importAttempted = false)
+        }
+
+    @Test
+    fun `importSnapshotOnFirstLaunch retries later when the transactions pre-check throws`() =
+        runTest {
+            arrangePendingRestore(context, importAttempted = true)
+            coEvery { transactionQueryDao.getAllTransactionsSimple() } throws IllegalStateException("cannot open database")
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.RETRY_LATER, firstLaunchImport())
+            assertSnapshotBytes(context)
+
+            // A failed check is not a failed import: the same process may decide again.
+            returnTransactions(userTransaction)
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.SET_ASIDE, firstLaunchImport())
+        }
+
+    @Test
+    fun `importSnapshotOnFirstLaunch keeps the snapshot when the set-aside rename fails`() =
+        runTest {
+            val fake = arrangeSetAsideCase()
+            DataExportService.snapshotRenamer = { _, _ -> false }
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.SET_ASIDE_FAILED, firstLaunchImport())
+            assertSnapshotBytes(context)
+            assertTrue(unimportedSnapshotFiles(context).isEmpty())
+            assertPendingState(fake, firstLaunchComplete = false, importAttempted = true)
+        }
+
+    @Test
+    fun `failed set-aside after a failed retry does not import again in the same process`() =
+        runTest {
+            val (_, bytes) = createPopulatedSnapshotThenEnterPendingRestore(importAttempted = true)
+            failTransactionInsert(Int.MAX_VALUE)
+            DataExportService.snapshotRenamer = { _, _ -> false }
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.SET_ASIDE_FAILED, firstLaunchImport())
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.RETRY_LATER, firstLaunchImport())
+            coVerify(exactly = 1) { transactionWriteDao.insertAll(any()) }
+            assertSnapshotBytes(context, bytes)
+        }
+
+    @Test
+    fun `importSnapshotOnFirstLaunch keeps the snapshot when the set-aside rename throws`() =
+        runTest {
+            val fake = arrangeSetAsideCase()
+            DataExportService.snapshotRenamer = { _, _ -> throw SecurityException("denied") }
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.SET_ASIDE_FAILED, firstLaunchImport())
+            assertSnapshotBytes(context)
+            assertPendingState(fake, firstLaunchComplete = false, importAttempted = true)
+        }
+
+    @Test
+    fun `set-aside never replaces an earlier preserved snapshot`() =
+        runTest {
+            arrangeSetAsideCase()
+            val earlierName = "${DataExportService.UNIMPORTED_SNAPSHOT_PREFIX}$SET_ASIDE_MILLIS.gz"
+            val earlierBytes = byteArrayOf(0x45, 0x41, 0x52, 0x4C, 0x59)
+            File(context.filesDir, earlierName).writeBytes(earlierBytes)
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.SET_ASIDE, firstLaunchImport())
+            assertSetAside(earlierBytes, earlierName)
+            assertSetAside(RESTORED_SNAPSHOT_BYTES, "${DataExportService.UNIMPORTED_SNAPSHOT_PREFIX}${SET_ASIDE_MILLIS}_1.gz")
+            assertNoSnapshot()
+        }
+
+    @Test
+    fun `set-aside completes even when the marker clear throws`() =
+        runTest {
+            val fake = arrangeSetAsideCase()
+            fake.failMarkerWritesWith = IOException("disk full")
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.SET_ASIDE, firstLaunchImport())
+            assertSetAside(RESTORED_SNAPSHOT_BYTES)
+            assertNoSnapshot()
+            assertPendingState(fake, firstLaunchComplete = true, importAttempted = true)
+        }
+
+    @Test
+    fun `set-aside keeps the marker when the completion write throws`() =
+        runTest {
+            val fake = arrangeSetAsideCase()
+            fake.failFirstLaunchWritesWith = IOException("disk full")
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.SET_ASIDE, firstLaunchImport())
+            assertSetAside(RESTORED_SNAPSHOT_BYTES)
+            assertPendingState(fake, firstLaunchComplete = false, importAttempted = true)
+        }
+
+    @Test
+    fun `attempt record failure skips the import`() =
+        runTest {
+            val (fake, bytes) = createPopulatedSnapshotThenEnterPendingRestore()
+            returnTransactions(userTransaction)
+            fake.failMarkerWritesWith = IOException("disk full")
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.RETRY_LATER, firstLaunchImport())
+            coVerify(exactly = 0) { transactionWriteDao.deleteAll() }
+            coVerify(exactly = 0) { transactionWriteDao.insertAll(any()) }
+            assertSnapshotBytes(context, bytes)
+
+            // No attempt was made, so the same process records it and imports (the recorded first attempt).
+            fake.failMarkerWritesWith = null
+            failTransactionInsert(1)
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.RETRY_LATER, firstLaunchImport())
+            assertTrue(fake.snapshotImportAttempted.value)
+
+            // The retry sees the recorded attempt and the transaction: no import over it.
+            DataExportService.resetProcessStateForTest()
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.SET_ASIDE, firstLaunchImport())
+            coVerify(exactly = 1) { transactionWriteDao.deleteAll() }
+        }
+
+    @Test
+    fun `manual restore during the retry window ends the pending state`() =
+        runTest {
+            val (fake, _) = createPopulatedSnapshotThenEnterPendingRestore()
+            failTransactionInsert(1)
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.RETRY_LATER, firstLaunchImport())
+            assertTrue(DataExportService.restoreFromBackupSnapshot(context))
+            assertPendingState(fake, firstLaunchComplete = true, importAttempted = false)
+            assertNoSnapshot()
+
+            assertTrue(DataExportService.createBackupSnapshot(context))
+            assertTrue(DataExportService.createBackupSnapshot(context))
+        }
+
+    @Test
+    fun `successful import survives a failing completion write`() =
+        runTest {
+            val (fake, _) = createPopulatedSnapshotThenEnterPendingRestore()
+            fake.failFirstLaunchWritesWith = IOException("disk full")
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.RESTORED, firstLaunchImport())
+            assertNoSnapshot()
+            assertPendingState(fake, firstLaunchComplete = false, importAttempted = true)
+
+            // A writer's own snapshot is later set aside rather than imported over transactions.
+            assertTrue(DataExportService.createBackupSnapshot(context))
+            returnTransactions(userTransaction)
+            fake.failFirstLaunchWritesWith = null
+            DataExportService.resetProcessStateForTest()
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.SET_ASIDE, firstLaunchImport())
+            coVerify(exactly = 1) { transactionWriteDao.deleteAll() }
+        }
+
+    @Test
+    fun `successful import with a failing marker clear still completes first launch`() =
+        runTest {
+            val (fake, _) = createPopulatedSnapshotThenEnterPendingRestore()
+            fake.failMarkerWritesWith = IOException("disk full")
+            fake.failMarkerWriteValue = false
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.RESTORED, firstLaunchImport())
+            assertPendingState(fake, firstLaunchComplete = true, importAttempted = true)
+        }
+
+    @Test
+    fun `second first-launch import waits for a cancelled one to finish`() =
+        runTest {
+            val held = startHeldFirstLaunchImport()
+            held.first.cancel()
+            val second = queueFirstLaunchImport()
+            assertFalse(held.first.isCompleted)
+            assertFalse(second.isCompleted)
+
+            held.gate.release.complete(Unit)
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.NO_SNAPSHOT, second.await())
+            held.first.join()
+            assertTrue(held.first.isCancelled)
+            coVerify(exactly = 1) { transactionWriteDao.insertAll(any()) }
+            assertNoSnapshot()
+            assertPendingState(held.fake, firstLaunchComplete = true, importAttempted = false)
+        }
+
+    @Test
+    fun `second first-launch import does not retry when the one it waited for fails`() =
+        runTest {
+            val held = startHeldFirstLaunchImport(android.database.sqlite.SQLiteConstraintException("FOREIGN KEY constraint failed"))
+            held.first.cancel()
+            val second = queueFirstLaunchImport()
+
+            held.gate.release.complete(Unit)
+
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.RETRY_LATER, second.await())
+            coVerify(exactly = 1) { transactionWriteDao.insertAll(any()) }
+            assertSnapshotBytes(context, held.bytes)
+            assertPendingState(held.fake, firstLaunchComplete = false, importAttempted = true)
+            assertFalse(DataExportService.createBackupSnapshot(context))
+        }
+
+    @Test
+    fun `waiting import leaves a snapshot written after the first import alone`() =
+        runTest {
+            val held = startHeldFirstLaunchImport()
+            val writer = async(start = CoroutineStart.UNDISPATCHED) { DataExportService.createBackupSnapshot(context) }
+            val second = queueFirstLaunchImport()
+
+            held.gate.release.complete(Unit)
+
+            assertTrue(writer.await())
+            assertEquals(DataExportService.FirstLaunchSnapshotOutcome.NO_SNAPSHOT, second.await())
+            coVerify(exactly = 1) { transactionWriteDao.deleteAll() }
+            assertTrue(DataExportService.getSnapshotFile(context).exists())
+        }
+
+    @Test
+    fun `cancelling a waiting import does not disturb the running one`() =
+        runTest {
+            val held = startHeldFirstLaunchImport()
+            val second = queueFirstLaunchImport()
+            second.cancel()
+            second.join()
+            assertFalse(held.first.isCompleted)
+
+            held.gate.release.complete(Unit)
+            held.first.join()
+
+            coVerify(exactly = 1) { transactionWriteDao.insertAll(any()) }
+            assertTrue(held.fake.firstLaunchComplete.value)
+        }
+
+    @Test
+    fun `createBackupSnapshot refreshes an existing snapshot once first launch is complete`() =
+        runTest {
+            setupMockData()
+            val fake = stubFirstLaunchState(complete = true)
+            DataExportService.getSnapshotFile(context).writeBytes(RESTORED_SNAPSHOT_BYTES)
+
+            assertTrue(DataExportService.createBackupSnapshot(context))
+            assertFalse(RESTORED_SNAPSHOT_BYTES.contentEquals(DataExportService.getSnapshotFile(context).readBytes()))
+            assertEquals(1, fake.firstLaunchReads)
+        }
+
+    @Test
+    fun `createBackupSnapshot skips the first-launch read when no snapshot exists`() =
+        runTest {
+            setupMockData()
+            val fake = stubFirstLaunchState(complete = false)
+
+            assertTrue(DataExportService.createBackupSnapshot(context))
+            assertEquals(0, fake.firstLaunchReads)
+        }
+
+    // --- Issue #519 F1: every Room read of a backup comes from one consistent snapshot ---
+
+    /**
+     * Stubs every DAO read used by [DataExportService.buildBackupData] with empty results and records the
+     * name of each read that happens while [isInTransaction] is false. Flow reads are recorded when the flow
+     * is collected, not when the DAO method is called.
+     */
+    private fun stubBackupReadsRecordingOutsideTransaction(isInTransaction: () -> Boolean): List<String> {
+        val outside = mutableListOf<String>()
+
+        fun <T> read(
+            name: String,
+            value: T,
+        ): T {
+            if (!isInTransaction()) outside += name
+            return value
+        }
+
+        fun <T> readFlow(
+            name: String,
+            value: T,
+        ) = flow { emit(read(name, value)) }
+
+        coEvery { transactionQueryDao.getAllTransactionsSimple() } returns readFlow("transactions", emptyList())
+        coEvery { accountDao.getAllAccountsSnapshot() } answers { read("accounts", emptyList()) }
+        coEvery { categoryDao.getAllCategoriesSnapshot() } answers { read("categories", emptyList()) }
+        coEvery { budgetDao.getAllBudgets() } returns readFlow("budgets", emptyList())
+        coEvery { merchantMappingDao.getAllMappings() } returns readFlow("merchantMappings", emptyList())
+        coEvery { splitTransactionDao.getAllSplits() } returns readFlow("splits", emptyList())
+        coEvery { customSmsRuleDao.getAllRulesList() } answers { read("customSmsRules", emptyList()) }
+        coEvery { merchantRenameRuleDao.getAllRulesList() } answers { read("merchantRenameRules", emptyList()) }
+        coEvery { merchantCategoryMappingDao.getAll() } answers { read("merchantCategoryMappings", emptyList()) }
+        coEvery { ignoreRuleDao.getAllList() } answers { read("ignoreRules", emptyList()) }
+        coEvery { smsParseTemplateDao.getAllTemplates() } answers { read("smsParseTemplates", emptyList()) }
+        coEvery { tagDao.getAllTagsList() } answers { read("tags", emptyList()) }
+        coEvery { transactionQueryDao.getAllCrossRefs() } answers { read("crossRefs", emptyList()) }
+        coEvery { goalDao.getAll() } answers { read("goals", emptyList()) }
+        coEvery { goalContributionDao.getAll() } answers { read("goalContributions", emptyList()) }
+        coEvery { goalTransactionLinkDao.getAll() } answers { read("goalTransactionLinks", emptyList()) }
+        coEvery { tripDao.getAll() } answers { read("trips", emptyList()) }
+        coEvery { accountAliasDao.getAll() } answers { read("accountAliases", emptyList()) }
+        coEvery { transactionQueryDao.getAllImages() } answers { read("images", emptyList()) }
+        coEvery { recurringPatternDao.getAllPatterns() } answers { read("recurringPatterns", emptyList()) }
+        coEvery { recurringTransactionDao.getAllRulesList() } answers { read("recurringTransactions", emptyList()) }
+        coEvery { deletedSmsHashDao.getAll() } answers { read("deletedSmsHashes", emptyList()) }
+        coEvery { mergeRecordDao.getAll() } answers { read("mergeRecords", emptyList()) }
+        return outside
+    }
+
+    @Test
+    fun `buildBackupData reads every Room table inside a single transaction`() =
+        runTest {
+            var inTransaction = false
+            var transactionCount = 0
+            coEvery { any<AppDatabase>().withTransaction<Any?>(any()) } coAnswers {
+                transactionCount++
+                inTransaction = true
+                try {
+                    secondArg<suspend () -> Any?>()()
+                } finally {
+                    inTransaction = false
+                }
+            }
+            val readsOutside = stubBackupReadsRecordingOutsideTransaction { inTransaction }
+
+            DataExportService.buildBackupData(context)
+
+            assertEquals(emptyList<String>(), readsOutside)
+            assertEquals(1, transactionCount)
+        }
+
+    // --- Issue #519 F2: text cells that start with a formula trigger are exported as literal text ---
+
+    private fun csvDetails(
+        id: Int,
+        description: String,
+        account: String? = "Savings",
+        category: String? = "Food",
+        notes: String? = null,
+        isSplit: Boolean = false,
+    ) = TransactionDetails(
+        transaction =
+            Transaction(
+                id = id,
+                description = description,
+                amount = 150.0,
+                date = 1672531200000L,
+                accountId = 1,
+                categoryId = 1,
+                notes = notes,
+                isSplit = isSplit,
+                transactionType = TransactionType.EXPENSE,
+                isExcluded = false,
+            ),
+        images = emptyList(),
+        accountName = account,
+        categoryName = category,
+        categoryIconKey = null,
+        categoryColorKey = null,
+        tagNames = null,
+    )
+
+    /** Exports [rows] as CSV and returns every data row split into cells (no field in these tests contains a comma). */
+    private suspend fun exportCsvCells(
+        vararg rows: TransactionDetails,
+        tags: Map<Int, List<String>> = emptyMap(),
+        splits: Map<Int, List<SplitTransactionDetails>> = emptyMap(),
+    ): List<List<String>> {
+        coEvery { transactionQueryDao.getAllTransactions() } returns flowOf(rows.toList())
+        rows.forEach { row ->
+            val id = row.transaction.id
+            coEvery { transactionQueryDao.getTagsForTransactionSimple(id) } returns
+                tags[id].orEmpty().mapIndexed { index, name -> Tag(id = index + 1, name = name) }
+            coEvery { splitTransactionDao.getSplitsForParentSimple(id) } returns splits[id].orEmpty()
+        }
+        val csv = DataExportService.exportToCsvString(context)!!
+        return csv.split("\n").drop(1).filter { it.isNotEmpty() }.map { it.split(',') }
+    }
+
+    @Test
+    fun `exportToCsvString neutralises formula triggers in text columns on parent split child and regular rows`() =
+        runTest {
+            val regular = csvDetails(id = 1, description = "=1+1", account = "@acct", category = "+cat", notes = "-paid in cash")
+            val parent = csvDetails(id = 2, description = "\tTab", isSplit = true)
+            val child =
+                SplitTransactionDetails(
+                    SplitTransaction(id = 1, parentTransactionId = 2, amount = 150.0, categoryId = 2, notes = "=SUM(A1)"),
+                    "-Split Cat",
+                    null,
+                    null,
+                )
+
+            val rows = exportCsvCells(regular, parent, tags = mapOf(1 to listOf("=tag")), splits = mapOf(2 to listOf(child)))
+
+            val formattedDate = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(1672531200000L))
+            assertEquals(
+                listOf("1", "", formattedDate, "'=1+1", "150.0", "expense", "'+cat", "'@acct", "'-paid in cash", "false", "'=tag"),
+                rows[0],
+            )
+            assertEquals(
+                listOf("2", "", formattedDate, "'\tTab", "150.0", "expense", "Split Transaction", "Savings", "", "false", ""),
+                rows[1],
+            )
+            assertEquals(
+                listOf("", "2", formattedDate, "'=SUM(A1)", "150.0", "expense", "'-Split Cat", "Savings", "'=SUM(A1)", "false", ""),
+                rows[2],
+            )
+        }
+
+    @Test
+    fun `exportToCsvString keeps safe apostrophes and empty values and quotes carriage returns`() =
+        runTest {
+            val csv =
+                exportCsvCells(
+                    csvDetails(id = 1, description = "'Tis", notes = ""),
+                    csvDetails(id = 2, description = "'", notes = "'=x"),
+                    csvDetails(id = 3, description = "''=y", notes = "a\rb"),
+                )
+
+            assertEquals(listOf("'Tis", ""), listOf(csv[0][3], csv[0][8]))
+            assertEquals(listOf("'", "''=x"), listOf(csv[1][3], csv[1][8]))
+            assertEquals(listOf("'''=y", "\"a\rb\""), listOf(csv[2][3], csv[2][8]))
+        }
+
+    @Test
+    fun `restoreCsvFormulaField removes only the apostrophe added before a formula trigger`() {
+        val cases =
+            mapOf(
+                "'=x" to "=x",
+                "'-x" to "-x",
+                "'@x" to "@x",
+                "'+x" to "+x",
+                "'\tx" to "\tx",
+                "'\rx" to "\rx",
+                "''=x" to "'=x",
+                "'''=x" to "''=x",
+                "''Tis" to "''Tis",
+                "''" to "''",
+                "'Tis" to "'Tis",
+                "'" to "'",
+                "plain" to "plain",
+                "=x" to "=x",
+                "" to "",
+            )
+
+        cases.forEach { (input, expected) ->
+            assertEquals(expected, DataExportService.restoreCsvFormulaField(input), "input=$input")
+        }
+    }
 }

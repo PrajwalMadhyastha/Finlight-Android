@@ -12,6 +12,9 @@ import io.mockk.mockk
 import io.mockk.verify
 import io.pm.finlight.PotentialTransaction
 import io.pm.finlight.TestApplication
+import io.pm.finlight.ui.MASKED_CURRENCY
+import io.pm.finlight.ui.assertTextsAbsent
+import io.pm.finlight.ui.setThemedContent
 import io.pm.finlight.ui.viewmodel.SettingsViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
@@ -25,37 +28,49 @@ class ReviewSmsScreenTest {
     @get:Rule
     val composeTestRule = createComposeRule()
 
-    @Test
-    fun reviewSmsScreen_displaysTransactionsAndHandlesDismiss() {
-        val navController = mockk<NavController>(relaxed = true)
+    private val navController = mockk<NavController>(relaxed = true)
+    private val settingsViewModel = mockk<SettingsViewModel>(relaxed = true)
+
+    private val pt =
+        PotentialTransaction(
+            sourceSmsId = 555L,
+            smsSender = "VM-AMZN",
+            amount = 1299.0,
+            transactionType = "expense",
+            merchantName = "Amazon India",
+            originalMessage = "Spent Rs.1299 on Amazon",
+        )
+
+    private fun renderScreen(isPrivacyModeEnabled: Boolean = false) {
         every { navController.currentBackStackEntry } returns null
-
-        val settingsViewModel = mockk<SettingsViewModel>(relaxed = true)
-
-        val pt =
-            PotentialTransaction(
-                sourceSmsId = 555L,
-                smsSender = "VM-AMZN",
-                amount = 1299.0,
-                transactionType = "expense",
-                merchantName = "Amazon India",
-                originalMessage = "Spent Rs.1299 on Amazon",
-            )
-
         every { settingsViewModel.potentialTransactions } returns MutableStateFlow(listOf(pt))
         every { settingsViewModel.isScanning } returns MutableStateFlow(false)
 
-        composeTestRule.setContent {
-            ReviewSmsScreen(
-                navController = navController,
-                viewModel = settingsViewModel,
-            )
+        composeTestRule.setThemedContent(isPrivacyModeEnabled) {
+            ReviewSmsScreen(navController = navController, viewModel = settingsViewModel)
         }
+    }
+
+    @Test
+    fun reviewSmsScreen_displaysTransactionsAndHandlesDismiss() {
+        renderScreen()
 
         composeTestRule.onNodeWithText("1 potential transactions found.").assertIsDisplayed()
         composeTestRule.onNodeWithText("Amazon India").assertIsDisplayed()
+        composeTestRule.onNodeWithText("₹1,299.00").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Original Message: Spent Rs.1299 on Amazon").assertIsDisplayed()
         composeTestRule.onNodeWithText("Dismiss").assertIsDisplayed().performClick()
 
         verify { settingsViewModel.dismissPotentialTransaction(pt) }
+    }
+
+    @Test
+    fun reviewSmsScreen_privacyModeEnabled_masksAmount() {
+        renderScreen(isPrivacyModeEnabled = true)
+
+        composeTestRule.onNodeWithText("Amazon India").assertIsDisplayed()
+        composeTestRule.assertTextsAbsent("1,299.00", "1299")
+        composeTestRule.onNodeWithText("Original Message: Spent Rs.**** on Amazon").assertIsDisplayed()
+        composeTestRule.onNodeWithText(MASKED_CURRENCY).assertIsDisplayed()
     }
 }

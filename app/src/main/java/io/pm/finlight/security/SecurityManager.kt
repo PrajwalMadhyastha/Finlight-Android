@@ -10,11 +10,14 @@ package io.pm.finlight.security
 import android.content.Context
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
 import java.io.File
+import java.security.InvalidAlgorithmParameterException
 import java.security.KeyStore
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -34,6 +37,14 @@ open class SecurityManager(private val context: Context) {
         private const val PREF_ENCRYPTED_PASSPHRASE = "db_passphrase"
         private const val SECURE_STORAGE_FILE = "finlight_secure.dat"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        internal const val MAX_DECRYPT_ATTEMPTS: Int = 3
+        internal const val DECRYPT_RETRY_BASE_DELAY_MS: Long = 100L
+
+        /** True only for failures that prove the stored passphrase can never be decrypted with the current key. */
+        internal fun isPermanentKeyFailure(e: Exception): Boolean =
+            e is AEADBadTagException ||
+                e is KeyPermanentlyInvalidatedException ||
+                e is InvalidAlgorithmParameterException
     }
 
     internal open val keyStoreProvider: String = ANDROID_KEYSTORE
@@ -41,37 +52,27 @@ open class SecurityManager(private val context: Context) {
     private val keyStore: KeyStore by lazy { getKeyStore() }
 
     /**
+     * Executes [block] with the database passphrase and deterministically zeroizes
+     * the passphrase buffer in memory once [block] completes or throws.
+     */
+    inline fun <T> useTemporaryPassphrase(block: (ByteArray) -> T): T {
+        val passphrase = getPassphrase()
+        return try {
+            block(passphrase)
+        } finally {
+            passphrase.fill(0)
+        }
+    }
+
+    /**
      * Retrieves the database passphrase. If it doesn't exist, it generates a new one.
      * @return The passphrase as a ByteArray.
      */
     fun getPassphrase(): ByteArray {
-        var encryptedPassphrase = getEncryptedPassphrase()
+        val encryptedPassphrase = getEncryptedPassphrase()
         if (encryptedPassphrase != null) {
-            try {
-                return decrypt(encryptedPassphrase)
-            } catch (e: Exception) {
-                // If the key in Keystore cannot decrypt the data (e.g. after a device transfer,
-                // backup restore on a different device, or key invalidation), defensively clean
-                // up the unreadable file, stale Keystore entry, and delete any database file
-                // that cannot be opened with the foreign key.
-                Log.w(
-                    TAG,
-                    "Failed to decrypt existing passphrase. Possible device transfer or key invalidation. Resetting secure storage.",
-                    e,
-                )
-                val fileDeleted = getStorageFile().delete()
-                if (!fileDeleted) {
-                    Log.w(TAG, "Failed to delete secure storage file during reset.")
-                }
-                try {
-                    deleteKeyEntry()
-                } catch (deleteEntryException: Exception) {
-                    Log.w(TAG, "Failed to delete key alias from Keystore", deleteEntryException)
-                }
-                if (!context.deleteDatabase("finance_database")) {
-                    Log.w(TAG, "Failed to delete foreign database during reset.")
-                }
-            }
+            decryptOrNullIfKeyUnusable(encryptedPassphrase)?.let { return it }
+            resetSecureStorage()
         }
 
         val dbFile = context.getDatabasePath("finance_database")
@@ -85,10 +86,86 @@ open class SecurityManager(private val context: Context) {
             }
         }
         val newPassphrase = generateRandomPassphrase()
-        val newEncryptedPassphrase = encrypt(newPassphrase)
-        saveEncryptedPassphrase(newEncryptedPassphrase)
-        return decrypt(newEncryptedPassphrase)
+        return try {
+            val newEncryptedPassphrase = encrypt(newPassphrase)
+            saveEncryptedPassphrase(newEncryptedPassphrase)
+            newPassphrase
+        } catch (t: Throwable) {
+            newPassphrase.fill(0)
+            throw t
+        }
     }
+
+    /**
+     * Decrypts the stored passphrase with the existing Keystore key, retrying non-permanent
+     * failures up to [MAX_DECRYPT_ATTEMPTS] times.
+     *
+     * @return the passphrase, or `null` only when the key provably cannot decrypt it: a
+     * permanent failure (see [isPermanentKeyFailure]) or a key entry that was absent on every
+     * attempt with no exception in between.
+     * @throws Exception the most recent non-permanent failure if any occurred in the retry
+     * window. Nothing is deleted in that case.
+     */
+    private fun decryptOrNullIfKeyUnusable(encryptedPassphrase: Map<String, ByteArray>): ByteArray? {
+        var lastTransient: Exception? = null
+        for (attempt in 1..MAX_DECRYPT_ATTEMPTS) {
+            try {
+                val key = loadExistingSecretKey()
+                if (key != null) return decrypt(encryptedPassphrase, key)
+                // null = alias reported absent: may be a transient keystore fault, so retry.
+            } catch (e: Exception) {
+                if (isPermanentKeyFailure(e)) {
+                    Log.w(
+                        TAG,
+                        "Failed to decrypt existing passphrase. Possible device transfer or key invalidation. Resetting secure storage.",
+                        e,
+                    )
+                    return null
+                }
+                lastTransient = e
+            }
+            if (attempt < MAX_DECRYPT_ATTEMPTS) sleepBeforeRetry(DECRYPT_RETRY_BASE_DELAY_MS * attempt)
+        }
+        val failure =
+            lastTransient ?: run {
+                Log.w(TAG, "Keystore key entry missing on every attempt. Resetting secure storage.")
+                return null
+            }
+        Log.w(TAG, "Transient Keystore failure while decrypting passphrase; keeping secure storage and database.", failure)
+        throw failure
+    }
+
+    /**
+     * Deletes the unreadable passphrase file, the stale Keystore entry, and the database that
+     * can no longer be opened (e.g. after a device transfer, a restore on a different device,
+     * or key invalidation).
+     */
+    private fun resetSecureStorage() {
+        val fileDeleted = getStorageFile().delete()
+        if (!fileDeleted) {
+            Log.w(TAG, "Failed to delete secure storage file during reset.")
+        }
+        try {
+            deleteKeyEntry()
+        } catch (deleteEntryException: Exception) {
+            Log.w(TAG, "Failed to delete key alias from Keystore", deleteEntryException)
+        }
+        if (!context.deleteDatabase("finance_database")) {
+            Log.w(TAG, "Failed to delete foreign database during reset.")
+        }
+    }
+
+    /** Waits before the next decrypt attempt. Open so tests can record delays instead of sleeping. */
+    internal open fun sleepBeforeRetry(millis: Long) {
+        Thread.sleep(millis)
+    }
+
+    /**
+     * Looks up the existing key without ever generating one, so a transient "alias absent"
+     * answer cannot overwrite the real key. Open so tests can script lookups.
+     */
+    internal open fun loadExistingSecretKey(): SecretKey? =
+        (keyStore.getEntry(KEY_ALIAS, protectionParameter) as? KeyStore.SecretKeyEntry)?.secretKey
 
     /**
      * Lazily gets or creates the KeyStore instance. Made open to allow overriding in tests.
@@ -98,7 +175,8 @@ open class SecurityManager(private val context: Context) {
     }
 
     /**
-     * Generates a SecretKey for encryption/decryption, creating it if it doesn't already exist.
+     * Returns the SecretKey for encryption, creating it if it doesn't already exist.
+     * Only used by [encrypt]; the decrypt path uses [loadExistingSecretKey] and never generates a key.
      */
     private fun getSecretKey(): SecretKey {
         val existingKey = keyStore.getEntry(KEY_ALIAS, protectionParameter) as? KeyStore.SecretKeyEntry
@@ -132,8 +210,9 @@ open class SecurityManager(private val context: Context) {
 
     /**
      * Generates a new 32-byte random passphrase.
+     * Made open to allow deterministic inspection in tests.
      */
-    private fun generateRandomPassphrase(): ByteArray {
+    internal open fun generateRandomPassphrase(): ByteArray {
         val key = ByteArray(32)
         java.security.SecureRandom().nextBytes(key)
         return key
@@ -152,16 +231,19 @@ open class SecurityManager(private val context: Context) {
     }
 
     /**
-     * Decrypts the given encrypted data using the key from the Keystore.
+     * Decrypts the given encrypted data with [key].
      * @param encryptedData A map containing the encrypted data and the IV.
      * @return The decrypted ByteArray.
      */
-    private fun decrypt(encryptedData: Map<String, ByteArray>): ByteArray {
+    private fun decrypt(
+        encryptedData: Map<String, ByteArray>,
+        key: SecretKey,
+    ): ByteArray {
         val data = encryptedData["data"] ?: return ByteArray(0)
         val iv = encryptedData["iv"] ?: return ByteArray(0)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         val spec = GCMParameterSpec(128, iv)
-        cipher.init(Cipher.DECRYPT_MODE, getSecretKey(), spec)
+        cipher.init(Cipher.DECRYPT_MODE, key, spec)
         return cipher.doFinal(data)
     }
 

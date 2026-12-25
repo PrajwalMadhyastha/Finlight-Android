@@ -20,6 +20,22 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
+/**
+ * Thrown by [MergeTransactionsUseCase.manualMerge] when the anchor has linked reimbursements and the
+ * merged result would be zero or net income. A reimbursed expense must stay an EXPENSE, so such a merge
+ * could only be stored by contradicting the merge preview, and it is rejected without writing anything.
+ */
+class ReimbursedNetIncomeMergeException :
+    IllegalStateException("Anchor has linked reimbursements and the merged result would be net income")
+
+/**
+ * Thrown by [MergeTransactionsUseCase.manualMerge] and [MergeTransactionsUseCase.autoMerge] when a
+ * transaction that would be deleted by the merge (a child) has linked reimbursements. Deleting it would
+ * leave those reimbursements pointing at a missing expense, so the merge is rejected before any write.
+ */
+class ReimbursedChildMergeException :
+    IllegalStateException("A merged-away transaction has linked reimbursements")
+
 class MergeTransactionsUseCase(
     private val transactionQueryDao: TransactionQueryDao,
     private val transactionWriteDao: TransactionWriteDao,
@@ -30,6 +46,8 @@ class MergeTransactionsUseCase(
 ) {
     /**
      * Automated / nudge merge of [childTxnId] into [parentTxnId].
+     *
+     * Throws [ReimbursedChildMergeException] before any write if the child has linked reimbursements.
      */
     suspend fun autoMerge(
         parentTxnId: Int,
@@ -37,83 +55,96 @@ class MergeTransactionsUseCase(
         childSmsBody: String? = null,
         childSmsDate: Long? = null,
     ) {
-        var activeParentId = parentTxnId
-        var parentTxn = transactionQueryDao.getTransactionByIdSync(activeParentId)
-        val childTxn = transactionQueryDao.getTransactionByIdSync(childTxnId) ?: return
+        db.withTransaction {
+            var activeParentId = parentTxnId
+            var parentTxn = transactionQueryDao.getTransactionByIdSync(activeParentId)
+            val childTxn = transactionQueryDao.getTransactionByIdSync(childTxnId) ?: return@withTransaction
+            requireNoLinkedReimbursements(listOf(childTxnId))
 
-        if (parentTxn == null) {
-            val timeWindowStart = childTxn.date - (3 * 60 * 60 * 1000L)
-            val newParent =
-                transactionQueryDao.findRecentTransactionForMerge(
-                    merchant = childTxn.description,
-                    accountId = childTxn.accountId,
-                    transactionType = childTxn.transactionType,
-                    timeWindowStart = timeWindowStart,
-                    newTxnId = childTxnId,
-                )
-            if (newParent != null) {
-                activeParentId = newParent.id
-                parentTxn = newParent
-            } else {
-                return
+            if (parentTxn == null) {
+                val timeWindowStart = childTxn.date - (3 * 60 * 60 * 1000L)
+                val newParent =
+                    transactionQueryDao.findRecentTransactionForMerge(
+                        merchant = childTxn.description,
+                        accountId = childTxn.accountId,
+                        transactionType = childTxn.transactionType,
+                        timeWindowStart = timeWindowStart,
+                        newTxnId = childTxnId,
+                    )
+                if (newParent != null) {
+                    activeParentId = newParent.id
+                    parentTxn = newParent
+                } else {
+                    return@withTransaction
+                }
             }
+
+            val finalParentTxn = parentTxn ?: return@withTransaction
+
+            // Snapshot BEFORE any mutation so the merge is fully reversible
+            mergeRecordDao.insert(
+                createMergeRecord(
+                    parentTxnId = activeParentId,
+                    originalParentAmount = finalParentTxn.amount,
+                    originalParentDate = finalParentTxn.date,
+                    originalParentNotes = finalParentTxn.notes,
+                    childTxn = childTxn,
+                    mergeGroupId = "",
+                    mergeType = MergeType.AUTO,
+                ),
+            )
+
+            transactionWriteDao.updateMergeDismissed(childTxnId, true)
+
+            val newAmount = finalParentTxn.amount + childTxn.amount
+            val newDate = maxOf(finalParentTxn.date, childTxn.date)
+
+            val existingNotes = finalParentTxn.notes ?: ""
+            val dateString =
+                if (childSmsDate != null) {
+                    SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(childSmsDate))
+                } else {
+                    Date(childTxn.date).toString()
+                }
+
+            var childNote =
+                if (childSmsBody != null) {
+                    "Merged on $dateString:\n$childSmsBody"
+                } else {
+                    "Merged Transaction: ${childTxn.amount} on $dateString"
+                }
+
+            if (!childTxn.notes.isNullOrBlank()) {
+                childNote += "\n\n${childTxn.notes}"
+            }
+
+            val newNotes =
+                if (existingNotes.isBlank()) {
+                    childNote
+                } else {
+                    "$existingNotes\n\n$childNote"
+                }
+
+            transactionWriteDao.updateAmount(activeParentId, newAmount)
+            transactionWriteDao.updateDate(activeParentId, newDate)
+            transactionWriteDao.updateNotes(activeParentId, newNotes)
+
+            childTxn.sourceSmsHash?.let { hash ->
+                deletedSmsHashDao.insert(DeletedSmsHash(smsHash = hash))
+            }
+
+            transactionWriteDao.delete(childTxn)
         }
+    }
 
-        val finalParentTxn = parentTxn ?: return
-
-        // Snapshot BEFORE any mutation so the merge is fully reversible
-        mergeRecordDao.insert(
-            createMergeRecord(
-                parentTxnId = activeParentId,
-                originalParentAmount = finalParentTxn.amount,
-                originalParentDate = finalParentTxn.date,
-                originalParentNotes = finalParentTxn.notes,
-                childTxn = childTxn,
-                mergeGroupId = "",
-                mergeType = MergeType.AUTO,
-            ),
-        )
-
-        transactionWriteDao.updateMergeDismissed(childTxnId, true)
-
-        val newAmount = finalParentTxn.amount + childTxn.amount
-        val newDate = maxOf(finalParentTxn.date, childTxn.date)
-
-        val existingNotes = finalParentTxn.notes ?: ""
-        val dateString =
-            if (childSmsDate != null) {
-                SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(childSmsDate))
-            } else {
-                Date(childTxn.date).toString()
-            }
-
-        var childNote =
-            if (childSmsBody != null) {
-                "Merged on $dateString:\n$childSmsBody"
-            } else {
-                "Merged Transaction: ${childTxn.amount} on $dateString"
-            }
-
-        if (!childTxn.notes.isNullOrBlank()) {
-            childNote += "\n\n${childTxn.notes}"
+    /**
+     * Rejects a merge that would delete a transaction other rows still point at as their reimbursed expense.
+     * Runs before any write, so a refused merge leaves the database untouched.
+     */
+    private fun requireNoLinkedReimbursements(childTxnIds: Collection<Int>) {
+        if (childTxnIds.any { transactionReimbursementDao.getReimbursementsCountSync(it) > 0 }) {
+            throw ReimbursedChildMergeException()
         }
-
-        val newNotes =
-            if (existingNotes.isBlank()) {
-                childNote
-            } else {
-                "$existingNotes\n\n$childNote"
-            }
-
-        transactionWriteDao.updateAmount(activeParentId, newAmount)
-        transactionWriteDao.updateDate(activeParentId, newDate)
-        transactionWriteDao.updateNotes(activeParentId, newNotes)
-
-        childTxn.sourceSmsHash?.let { hash ->
-            deletedSmsHashDao.insert(DeletedSmsHash(smsHash = hash))
-        }
-
-        transactionWriteDao.delete(childTxn)
     }
 
     /**
@@ -132,7 +163,13 @@ class MergeTransactionsUseCase(
      * Algorithm:
      *  1. Anchor = transaction provided by the user (largest amount by default).
      *  2. Net amount = anchor_signed + sum(child_signed), where income = positive, expense = negative.
-     *  3. Final type = "income" if net > 0, else "expense". Amount stored as absolute value.
+     *  3. Final type = "income" if net >= 0, else "expense". Amount stored as absolute value.
+     *  3a. If the anchor has linked reimbursements it must stay an EXPENSE: a net result >= 0 (previewed
+     *      as income) is rejected with [ReimbursedNetIncomeMergeException] before any write, otherwise the
+     *      amount is stored as the signed negation of the net (the MIGRATION_53_54 reimbursement convention)
+     *      so that [unmerge] restores the anchor's exact original amount.
+     *  3b. If any child has linked reimbursements the merge is rejected with [ReimbursedChildMergeException]
+     *      before any write (checked before 3a), since deleting the child would leave them dangling.
      *  4. Date = most recent date across all transactions.
      *  5. Tags = union of all tags from anchor + all children.
      *  6. Notes = anchor's notes + appended block per child.
@@ -148,6 +185,7 @@ class MergeTransactionsUseCase(
             val anchorTxn = transactionQueryDao.getTransactionByIdSync(anchorTxnId) ?: return@withTransaction
             val childTxns = childTxnIds.mapNotNull { transactionQueryDao.getTransactionByIdSync(it) }
             if (childTxns.isEmpty()) return@withTransaction
+            requireNoLinkedReimbursements(childTxns.map { it.id })
 
             val groupId = UUID.randomUUID().toString()
             val sdf = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault())
@@ -163,6 +201,7 @@ class MergeTransactionsUseCase(
             val anchorSigned = signedAmount(anchorTxn)
             val netSigned = anchorSigned + childTxns.sumOf { signedAmount(it) }
             val hasReimbursements = transactionReimbursementDao.getReimbursementsCountSync(anchorTxnId) > 0
+            if (hasReimbursements && netSigned >= 0.0) throw ReimbursedNetIncomeMergeException()
 
             val finalType =
                 if (hasReimbursements) {
@@ -173,7 +212,7 @@ class MergeTransactionsUseCase(
                     TransactionType.EXPENSE
                 }
 
-            val finalAmount = kotlin.math.abs(netSigned)
+            val finalAmount = if (hasReimbursements) -netSigned else kotlin.math.abs(netSigned)
             val finalDate = (childTxns.map { it.date } + anchorTxn.date).max()
 
             // Union all tags
@@ -300,7 +339,9 @@ class MergeTransactionsUseCase(
      *
      * For AUTO merges (legacy 1-to-1): restores parent + re-inserts the single child.
      * For MANUAL merges (N-to-1): restores parent to its pre-merge state + re-inserts ALL children
-     * using the shared [MergeRecord.mergeGroupId].
+     * using the shared [MergeRecord.mergeGroupId]. When a reimbursed parent still carries the exact
+     * unsigned net-income amount written before #519, restores [MergeRecord.originalParentAmount]
+     * instead of applying the delta formula.
      */
     suspend fun unmerge(parentTxnId: Int) {
         val record = mergeRecordDao.getForParentSync(parentTxnId) ?: return
@@ -339,9 +380,20 @@ class MergeTransactionsUseCase(
                         currentParent.transactionType
                     }
 
-                val finalAmount = kotlin.math.abs(newSigned)
-
                 val first = allRecords.first()
+                // Reimbursed parents keep the signed MIGRATION_53_54 convention (amount = -net), never abs().
+                val finalAmount =
+                    if (hasReimbursements &&
+                        hasPre519UnsignedMergeAmount(currentParent, first.originalParentAmount, childrenSigned)
+                    ) {
+                        // #540: stored value lost its sign before #519; restore the pre-merge snapshot
+                        first.originalParentAmount
+                    } else if (hasReimbursements) {
+                        -newSigned
+                    } else {
+                        kotlin.math.abs(newSigned)
+                    }
+
                 transactionWriteDao.updateAmount(parentTxnId, finalAmount)
                 if (currentParent.transactionType != finalType) {
                     transactionWriteDao.updateTransactionType(parentTxnId, finalType)
@@ -432,6 +484,21 @@ class MergeTransactionsUseCase(
         )
     }
 
+    /**
+     * True when [parent] carries the exact value the pre-#519 manualMerge stored for a reimbursed anchor whose
+     * merged net was income: EXPENSE with amount +net instead of -net (net = childrenSigned - originalParentAmount).
+     */
+    private fun hasPre519UnsignedMergeAmount(
+        parent: Transaction,
+        originalParentAmount: Double,
+        childrenSigned: Double,
+    ): Boolean {
+        val mergedNet = childrenSigned - originalParentAmount
+        return parent.transactionType == TransactionType.EXPENSE &&
+            mergedNet > 0.0 &&
+            kotlin.math.abs(parent.amount - mergedNet) < UNSIGNED_MERGE_AMOUNT_TOLERANCE
+    }
+
     private fun restoreTransactionFromMergeRecord(r: MergeRecord): Transaction {
         return Transaction(
             description = r.childDescription,
@@ -451,5 +518,9 @@ class MergeTransactionsUseCase(
             conversionRate = r.childConversionRate,
             mergeDismissed = false,
         )
+    }
+
+    private companion object {
+        const val UNSIGNED_MERGE_AMOUNT_TOLERANCE: Double = 0.001
     }
 }

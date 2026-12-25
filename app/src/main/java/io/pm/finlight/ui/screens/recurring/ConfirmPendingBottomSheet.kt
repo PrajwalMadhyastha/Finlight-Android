@@ -30,11 +30,10 @@ import androidx.compose.ui.unit.dp
 import io.pm.finlight.RecurringTransaction
 import io.pm.finlight.Transaction
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.ui.viewmodel.PendingTransactionsViewModel
-import java.text.NumberFormat
-import java.util.Locale
 
 private fun Color.isDark() = (red * 0.299 + green * 0.587 + blue * 0.114) < 0.5
 
@@ -49,8 +48,6 @@ fun ConfirmPendingBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isThemeDark = MaterialTheme.colorScheme.background.isDark()
     val popupContainerColor = if (isThemeDark) PopupSurfaceDark else PopupSurfaceLight
-
-    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN")) }
 
     var editedAmount by remember { mutableStateOf(transaction.amount.toString()) }
     val showAmountField = rule?.isVariableBill == true
@@ -88,13 +85,10 @@ fun ConfirmPendingBottomSheet(
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    Text(
-                        text =
-                            if (rule != null) {
-                                "Expected: ${currencyFormat.format(rule.amount)}"
-                            } else {
-                                "Amount: ${currencyFormat.format(transaction.amount)}"
-                            },
+                    PrivacyAwareText(
+                        amount = rule?.amount ?: transaction.amount,
+                        prefix = if (rule != null) "Expected: " else "Amount: ",
+                        maximumFractionDigits = 2,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

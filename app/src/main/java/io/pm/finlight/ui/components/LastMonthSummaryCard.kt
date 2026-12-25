@@ -27,6 +27,7 @@ import io.pm.finlight.R
 import io.pm.finlight.data.model.TimePeriod
 import io.pm.finlight.ui.theme.ExpenseRedDark
 import io.pm.finlight.ui.theme.IncomeGreenDark
+import io.pm.finlight.ui.theme.LocalPrivacyMode
 import java.text.NumberFormat
 import java.util.*
 
@@ -37,6 +38,10 @@ fun LastMonthSummaryCard(
     onDismiss: () -> Unit,
 ) {
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN")) }
+    val isPrivacyMode = LocalPrivacyMode.current
+    val expenseText = formatPrivacyAwareCurrency(summary.totalExpenses, isPrivacyMode, currencyFormat)
+    val incomeText = formatPrivacyAwareCurrency(summary.totalIncome, isPrivacyMode, currencyFormat)
+    val summaryText = "$expenseText spent and $incomeText earned."
 
     GlassPanel {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -77,16 +82,17 @@ fun LastMonthSummaryCard(
                     Text(
                         buildAnnotatedString {
                             withStyle(style = SpanStyle(fontWeight = FontWeight.Bold, color = ExpenseRedDark)) {
-                                append(currencyFormat.format(summary.totalExpenses))
+                                append(expenseText)
                             }
                             append(" spent and ")
                             withStyle(style = SpanStyle(fontWeight = FontWeight.Bold, color = IncomeGreenDark)) {
-                                append(currencyFormat.format(summary.totalIncome))
+                                append(incomeText)
                             }
                             append(" earned.")
                         },
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.privacyAmountSemantics(isPrivacyMode, summaryText),
                     )
                     Text(
                         "Tap below to see the full breakdown.",

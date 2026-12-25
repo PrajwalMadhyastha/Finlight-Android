@@ -1,16 +1,14 @@
 package io.pm.finlight.ui.screens
 
-import android.app.Application
 import android.os.Build
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
@@ -23,33 +21,26 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.text.TextRange
-import androidx.lifecycle.SavedStateHandle
-import androidx.test.core.app.ApplicationProvider
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import io.mockk.coEvery
-import io.mockk.every
 import io.mockk.mockk
 import io.pm.finlight.Account
-import io.pm.finlight.AccountRepository
 import io.pm.finlight.Category
-import io.pm.finlight.CategoryRepository
-import io.pm.finlight.MerchantCategoryMappingRepository
-import io.pm.finlight.MerchantMappingRepository
-import io.pm.finlight.MerchantRenameRuleRepository
-import io.pm.finlight.SettingsRepository
 import io.pm.finlight.Tag
-import io.pm.finlight.TagRepository
 import io.pm.finlight.TestApplication
 import io.pm.finlight.Transaction
 import io.pm.finlight.TransactionDetails
-import io.pm.finlight.TransactionRepository
 import io.pm.finlight.TransactionType
 import io.pm.finlight.TransactionViewModel
 import io.pm.finlight.TravelModeSettings
 import io.pm.finlight.TripType
 import io.pm.finlight.data.model.MerchantPrediction
 import io.pm.finlight.ui.components.MerchantPredictionSheet
-import io.pm.finlight.ui.screens.addtransaction.AddTransactionBottomSheet
+import io.pm.finlight.ui.MASKED_CURRENCY
+import io.pm.finlight.ui.MerchantComposerSheetHost
+import io.pm.finlight.ui.createTestTransactionViewModel
+import io.pm.finlight.ui.assertTextsAbsent
+import io.pm.finlight.ui.setThemedContent
 import io.pm.finlight.ui.screens.addtransaction.AddTransactionDialogs
 import io.pm.finlight.ui.screens.addtransaction.AmountComposer
 import io.pm.finlight.ui.screens.addtransaction.ComposerSheet
@@ -58,8 +49,6 @@ import io.pm.finlight.ui.screens.addtransaction.PredictionCarousel
 import io.pm.finlight.ui.screens.addtransaction.QuickFillCarousel
 import io.pm.finlight.ui.screens.addtransaction.TransactionHistorySheet
 import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
-import io.pm.finlight.utils.DefaultDispatcherProvider
-import kotlinx.coroutines.flow.flowOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -244,23 +233,39 @@ class AddTransactionScreenTest {
         assertTrue(attachClicked)
     }
 
+    private fun renderQuickFill(
+        isPrivacyModeEnabled: Boolean = false,
+        onQuickFillSelected: (TransactionDetails) -> Unit = {},
+        onViewAllClick: () -> Unit = {},
+    ) {
+        val details = sampleDetails(id = 201, description = "Weekly Grocery", amount = 1450.0)
+        composeTestRule.setThemedContent(isPrivacyModeEnabled) {
+            QuickFillCarousel(
+                recentTransactions = listOf(details),
+                onQuickFillSelected = onQuickFillSelected,
+                onViewAllClick = onViewAllClick,
+            )
+        }
+    }
+
+    @Test
+    fun quickFillCarousel_privacyModeEnabled_masksRecentAmounts() {
+        renderQuickFill(isPrivacyModeEnabled = true)
+
+        composeTestRule.onNodeWithText("Weekly Grocery").assertIsDisplayed()
+        composeTestRule.assertTextsAbsent("1,450.00")
+        composeTestRule.onNodeWithText(MASKED_CURRENCY).assertIsDisplayed()
+    }
+
     @Test
     fun quickFillCarousel_rendersItemsAndHandlesSelection() {
-        val details = sampleDetails(id = 201, description = "Weekly Grocery", amount = 1450.0)
         var selectedItem: TransactionDetails? = null
         var viewAllClicked = false
 
-        composeTestRule.setContent {
-            PersonalFinanceAppTheme {
-                QuickFillCarousel(
-                    recentTransactions = listOf(details),
-                    onQuickFillSelected = { selectedItem = it },
-                    onViewAllClick = { viewAllClicked = true },
-                )
-            }
-        }
+        renderQuickFill(onQuickFillSelected = { selectedItem = it }, onViewAllClick = { viewAllClicked = true })
 
         composeTestRule.onNodeWithText("Quick Fill from Recent").assertIsDisplayed()
+        composeTestRule.onNodeWithText("₹1,450.00").assertIsDisplayed()
         composeTestRule.onNodeWithText("Weekly Grocery").assertIsDisplayed().performClick()
         assertNotNull(selectedItem)
         assertEquals(201, selectedItem?.transaction?.id)
@@ -362,76 +367,13 @@ class AddTransactionScreenTest {
         assertEquals(initialTimeInMillis, initialCalendar.timeInMillis)
     }
 
-    private fun createTestTransactionViewModel(predictions: List<MerchantPrediction>): TransactionViewModel {
-        val application = ApplicationProvider.getApplicationContext<Application>()
-        val transactionRepo =
-            mockk<TransactionRepository>(relaxed = true).apply {
-                every { searchMerchants(any()) } returns flowOf(predictions)
-                every { getRecentManualTransactions(any()) } returns flowOf(emptyList())
-                every { getTransactionDetailsForRange(any(), any(), any(), any(), any()) } returns flowOf(emptyList())
-                every { getFinancialSummaryForRangeFlow(any(), any()) } returns flowOf(null)
-                every { getSpendingByCategoryForMonth(any(), any(), any(), any(), any(), any()) } returns flowOf(emptyList())
-                every { getSpendingByMerchantForMonth(any(), any(), any(), any(), any(), any()) } returns flowOf(emptyList())
-                every { getFirstTransactionDate() } returns flowOf(null)
-                every { getMonthlyTrends(any()) } returns flowOf(emptyList())
-            }
-        val accountRepo =
-            mockk<AccountRepository>(relaxed = true).apply {
-                every { allAccounts } returns flowOf(listOf(sampleAccount))
-            }
-        val categoryRepo =
-            mockk<CategoryRepository>(relaxed = true).apply {
-                every { allCategories } returns flowOf(listOf(sampleCategory))
-                coEvery { getAllCategoriesSnapshot() } returns listOf(sampleCategory)
-            }
-        val tagRepo =
-            mockk<TagRepository>(relaxed = true).apply {
-                every { allTags } returns flowOf(listOf(sampleTag))
-            }
-        val settingsRepo =
-            mockk<SettingsRepository>(relaxed = true).apply {
-                every { getHasSeenOnboarding() } returns flowOf(true)
-                every { getGoalIncomeThreshold() } returns flowOf(5000)
-                every { getTravelModeSettings() } returns flowOf(null)
-                every { getPrivacyModeEnabled() } returns flowOf(false)
-                every { getOverallBudgetForMonth(any(), any()) } returns flowOf(0f)
-            }
-        val merchantRenameRepo =
-            mockk<MerchantRenameRuleRepository>(relaxed = true).apply {
-                every { getAliasesAsMap() } returns flowOf(emptyMap())
-                every { getAllRules() } returns flowOf(emptyList())
-            }
-        val merchantCatRepo =
-            mockk<MerchantCategoryMappingRepository>(relaxed = true).apply {
-                every { getAllMappings() } returns flowOf(emptyList())
-            }
-        val merchantMapRepo =
-            mockk<MerchantMappingRepository>(relaxed = true).apply {
-                every { allMappings } returns flowOf(emptyList())
-            }
-        return TransactionViewModel(
-            application = application,
-            transactionRepository = transactionRepo,
-            accountRepository = accountRepo,
-            categoryRepository = categoryRepo,
-            tagRepository = tagRepo,
-            settingsRepository = settingsRepo,
-            smsRepository = mockk(relaxed = true),
-            merchantRenameRuleRepository = merchantRenameRepo,
-            merchantCategoryMappingRepository = merchantCatRepo,
-            merchantMappingRepository = merchantMapRepo,
-            splitTransactionRepository = mockk(relaxed = true),
-            resolveTravelModeTagUseCase = mockk(relaxed = true),
-            mergeTransactionsUseCase = mockk(relaxed = true),
-            dispatcherProvider = DefaultDispatcherProvider(),
-            manageReimbursementUseCase = mockk(relaxed = true),
-            autoSaveSmsTransactionUseCase = mockk(relaxed = true),
-            customSmsRuleRepository = mockk(relaxed = true),
-            ignoreRuleRepository = mockk(relaxed = true),
-            smsParseTemplateRepository = mockk(relaxed = true),
-            savedStateHandle = SavedStateHandle(),
+    private fun createTestTransactionViewModel(predictions: List<MerchantPrediction>): TransactionViewModel =
+        createTestTransactionViewModel(
+            predictions = predictions,
+            accounts = listOf(sampleAccount),
+            categories = listOf(sampleCategory),
+            tags = listOf(sampleTag),
         )
-    }
 
     private fun waitForPredictionText(text: String) {
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
@@ -448,9 +390,11 @@ class AddTransactionScreenTest {
     ) {
         composeTestRule.setContent {
             PersonalFinanceAppTheme {
+                var query by remember { mutableStateOf(TextFieldValue("")) }
                 MerchantPredictionSheet(
                     viewModel = viewModel,
-                    initialDescription = "",
+                    query = query,
+                    onQueryValueChange = { query = it },
                     onQueryChanged = { queryChanges.add(it) },
                     onPredictionSelected = onPredictionSelected,
                     onManualSave = onManualSave,
@@ -531,26 +475,15 @@ class AddTransactionScreenTest {
             val merchantDescription by viewModel.addTransactionDescription.collectAsState()
             val selectedCategory by viewModel.addTransactionCategory.collectAsState()
             PersonalFinanceAppTheme {
-                AddTransactionBottomSheet(
+                MerchantComposerSheetHost(
+                    viewModel = viewModel,
                     activeSheet = activeSheet,
                     onDismissSheet = { activeSheet = null },
-                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                    containerColor = Color.White,
+                    merchantDescription = merchantDescription,
                     accounts = listOf(sampleAccount),
                     categories = listOf(sampleCategory),
                     selectedCategory = selectedCategory,
                     allTags = listOf(sampleTag),
-                    selectedTags = emptySet(),
-                    notes = "",
-                    historyTransactions = emptyList(),
-                    merchantDescription = merchantDescription,
-                    viewModel = viewModel,
-                    isCategoryNudgeActive = false,
-                    onCategoryNudgeSave = {},
-                    onNotesConfirmed = {},
-                    onQuickFillSelected = {},
-                    onOpenCreateAccount = {},
-                    onOpenCreateCategory = {},
                 )
             }
         }

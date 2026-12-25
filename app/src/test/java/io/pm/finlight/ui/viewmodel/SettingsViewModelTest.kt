@@ -6,8 +6,13 @@ package io.pm.finlight.ui.viewmodel
 import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
+import android.content.ContentResolver
 import android.net.Uri
 import android.os.Build
+import android.util.Log
+import kotlinx.coroutines.CancellationException
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 import androidx.core.content.ContextCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -27,13 +32,17 @@ import io.pm.finlight.ml.SmsClassifier
 import io.pm.finlight.ml.SmsEntityExtractor
 import io.pm.finlight.ui.theme.AppTheme
 import io.pm.finlight.utils.IWorkScheduler
+import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.utils.TestDispatcherProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -54,6 +63,7 @@ import org.mockito.kotlin.eq
 import org.mockito.kotlin.whenever
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import java.io.ByteArrayInputStream
 import java.util.Calendar
 
@@ -174,6 +184,7 @@ class SettingsViewModelTest : BaseViewModelTest() {
         `when`(settingsRepository.getAppLockEnabled()).thenReturn(flowOf(false))
         `when`(settingsRepository.getUnknownTransactionPopupEnabled()).thenReturn(flowOf(true))
         `when`(settingsRepository.getAutoCaptureNotificationEnabled()).thenReturn(flowOf(true))
+        `when`(settingsRepository.getSmsIngestionEnabled()).thenReturn(flowOf(true))
         `when`(settingsRepository.getDailyReportTime()).thenReturn(flowOf(Pair(9, 0)))
         `when`(settingsRepository.getWeeklyReportTime()).thenReturn(flowOf(Triple(1, 9, 0)))
         `when`(settingsRepository.getMonthlyReportTime()).thenReturn(flowOf(Triple(1, 9, 0)))
@@ -189,10 +200,11 @@ class SettingsViewModelTest : BaseViewModelTest() {
 
     private fun initializeViewModel(
         customNerExtractorProvider: (() -> SmsEntityExtractor)? = null,
+        application: Application = applicationContext,
     ) {
         viewModel =
             SettingsViewModel(
-                application = applicationContext,
+                application = application,
                 settingsRepository = settingsRepository,
                 transactionRepository = transactionRepository,
                 merchantMappingRepository = merchantMappingRepository,
@@ -309,41 +321,49 @@ class SettingsViewModelTest : BaseViewModelTest() {
                 ,,2025-10-09 11:00:00,Groceries,2000.0,expense,NewCategory,NewAccount,,false,
                 ,,invalid-date,Stuff,10.0,expense,Food,Savings,,false,
                 """.trimIndent()
-            val mockUri: Uri = Uri.parse("content://test/test.csv")
+            val report = validateCsv(csvContent)
 
-            // FIX: Use Robolectric's shadowOf to mock the ContentResolver correctly.
-            val shadowContentResolver = shadowOf(applicationContext.contentResolver)
-            shadowContentResolver.registerInputStream(mockUri, ByteArrayInputStream(csvContent.toByteArray()))
+            assertEquals(3, report.totalRowCount)
+            assertEquals(3, report.reviewableRows.size)
+            assertEquals(CsvRowStatus.VALID, report.reviewableRows[0].status)
+            assertEquals(CsvRowStatus.NEEDS_BOTH_CREATION, report.reviewableRows[1].status)
+            assertEquals(CsvRowStatus.INVALID_DATE, report.reviewableRows[2].status)
+        }
 
-            `when`(accountRepository.getAllAccountsSnapshot()).thenReturn(listOf(Account(1, "Savings", "Bank")))
-            `when`(categoryRepository.getAllCategoriesSnapshot()).thenReturn(listOf(Category(1, "Food", "", "")))
+    /** Registers [csvContent] as a content URI, runs [SettingsViewModel.validateCsvFile] and returns its report. */
+    private suspend fun TestScope.validateCsv(
+        csvContent: String,
+        accounts: List<Account> = listOf(Account(1, "Savings", "Bank")),
+    ): CsvValidationReport {
+        val mockUri: Uri = Uri.parse("content://test/test.csv")
+        shadowOf(applicationContext.contentResolver).registerInputStream(mockUri, ByteArrayInputStream(csvContent.toByteArray()))
+        `when`(accountRepository.getAllAccountsSnapshot()).thenReturn(accounts)
+        `when`(categoryRepository.getAllCategoriesSnapshot()).thenReturn(listOf(Category(1, "Food", "", "")))
+        initializeViewModel()
 
-            initializeViewModel()
+        viewModel.validateCsvFile(mockUri)
+        advanceUntilIdle()
 
-            // Act
-            viewModel.validateCsvFile(mockUri)
-            advanceUntilIdle()
+        return viewModel.csvValidationReport.filterNotNull().first()
+    }
 
-            // Assert
-            viewModel.csvValidationReport.test {
-                var report = awaitItem()
-                while (report == null) {
-                    report = awaitItem()
-                }
-                assertNotNull(report) // This should now pass.
-                assertEquals(3, report!!.totalRowCount)
-                assertEquals(3, report.reviewableRows.size)
+    @Test
+    fun `validateCsvFile restores neutralised formula fields and keeps genuine apostrophes`() =
+        runTest {
+            val csvContent =
+                """
+                Id,ParentId,Date,Description,Amount,Type,Category,Account,Notes,IsExcluded,Tags
+                ,,2025-10-09 10:00:00,'=1+1,150.0,expense,Food,'@acct,'-paid in cash,false,'Tis
+                """.trimIndent()
 
-                val validRow = report.reviewableRows[0]
-                assertEquals(CsvRowStatus.VALID, validRow.status)
+            val report = validateCsv(csvContent, accounts = listOf(Account(1, "@acct", "Bank")))
 
-                val newItemsRow = report.reviewableRows[1]
-                assertEquals(CsvRowStatus.NEEDS_BOTH_CREATION, newItemsRow.status)
-
-                val invalidDateRow = report.reviewableRows[2]
-                assertEquals(CsvRowStatus.INVALID_DATE, invalidDateRow.status)
-                cancelAndIgnoreRemainingEvents()
-            }
+            val row = report.reviewableRows.single()
+            assertEquals(CsvRowStatus.VALID, row.status)
+            assertEquals("=1+1", row.rowData[3])
+            assertEquals("@acct", row.rowData[7])
+            assertEquals("-paid in cash", row.rowData[8])
+            assertEquals("'Tis", row.rowData[10])
         }
 
     @Test
@@ -2011,6 +2031,42 @@ class SettingsViewModelTest : BaseViewModelTest() {
         }
 
     @Test
+    fun `setSmsIngestionEnabled calls repository`() =
+        runTest {
+            initializeViewModel()
+
+            viewModel.setSmsIngestionEnabled(false)
+            advanceUntilIdle()
+            verify(settingsRepository).saveSmsIngestionEnabled(false)
+
+            viewModel.setSmsIngestionEnabled(true)
+            advanceUntilIdle()
+            verify(settingsRepository).saveSmsIngestionEnabled(true)
+        }
+
+    @Test
+    fun `isSmsIngestionEnabled emits null initially then reflects repository flow`() =
+        runTest {
+            val ingestionFlow = MutableSharedFlow<Boolean>(replay = 0)
+            `when`(settingsRepository.getSmsIngestionEnabled()).thenReturn(ingestionFlow)
+            initializeViewModel()
+
+            assertNull(viewModel.isSmsIngestionEnabled.value)
+
+            viewModel.isSmsIngestionEnabled.test {
+                assertNull(awaitItem())
+
+                ingestionFlow.emit(false)
+                assertEquals(false, awaitItem())
+
+                ingestionFlow.emit(true)
+                assertEquals(true, awaitItem())
+
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
+
+    @Test
     fun `clearCsvValidationReport sets flow to null`() =
         runTest {
             // Arrange
@@ -2674,4 +2730,214 @@ class SettingsViewModelTest : BaseViewModelTest() {
                 io.mockk.unmockkObject(io.pm.finlight.data.health.DatabaseHealthChecker)
             }
         }
+
+    @Test
+    fun `csv validation failure and orphan split warning omit uri and raw row payload`() =
+        runTest {
+            initializeViewModel()
+            val secretUri = Uri.parse("content://com.secret.provider/private_bank_statement.csv")
+            `when`(accountRepository.getAllAccountsSnapshot()).thenThrow(RuntimeException("Secret failure"))
+
+            val header = "Id,ParentId,Date,Description,Amount,Type,Category,Account,Notes,IsExcluded,Tags".split(',')
+            val orphanRow =
+                ReviewableRow(
+                    lineNumber = 2,
+                    rowData = "11,999,2025-10-09 10:00:00,SecretSplitMerchant,9999.0,expense,Groceries,SecretAcct,PrivateNote,false,".split(','),
+                    status = CsvRowStatus.VALID,
+                    statusMessage = "",
+                )
+            try {
+                SecureLog.isDebugProvider = { true }
+                ShadowLog.clear()
+
+                viewModel.validateCsvFile(secretUri)
+                advanceUntilIdle()
+
+                setCsvValidationReport(viewModel, CsvValidationReport(header = header, reviewableRows = listOf(orphanRow)))
+                org.mockito.Mockito.doReturn(emptyList<Account>()).`when`(accountRepository).getAllAccountsSnapshot()
+                org.mockito.Mockito.doReturn(emptyList<Category>()).`when`(categoryRepository).getAllCategoriesSnapshot()
+                viewModel.commitCsvImport(listOf(orphanRow))
+                advanceUntilIdle()
+
+                val vmLogs = ShadowLog.getLogsForTag("SettingsViewModel")
+                val csvLogs = ShadowLog.getLogsForTag("CsvImport")
+                assertTrue(vmLogs.any { it.type == Log.ERROR })
+                assertTrue(csvLogs.any { it.type == Log.WARN })
+                assertFalse(vmLogs.any { it.msg.contains("private_bank_statement.csv") })
+                assertFalse(csvLogs.any { it.msg.contains("SecretSplitMerchant") || it.msg.contains("9999.0") || it.msg.contains("PrivateNote") })
+            } finally {
+                SecureLog.isDebugProvider = { BuildConfig.DEBUG }
+                ShadowLog.clear()
+            }
+        }
+
+    @Test
+    fun `exportDataToJson emits success and error events and rethrows cancellation`() =
+        runTest {
+            initializeViewModel()
+            mockkObject(DataExportService)
+            val uri = Uri.parse("content://com.finlight.test/export.json")
+            val resolver = mockkResolverWithNullAndStream()
+
+            viewModel.uiEvent.test {
+                // Success
+                coEvery { DataExportService.exportToJson(any(), any()) } returns true
+                viewModel.exportDataToJson(uri)
+                advanceUntilIdle()
+                assertEquals("Data exported successfully!", awaitItem())
+
+                // exportToJson returns false
+                coEvery { DataExportService.exportToJson(any(), any()) } returns false
+                viewModel.exportDataToJson(uri)
+                advanceUntilIdle()
+                assertEquals("Error exporting data.", awaitItem())
+
+                // openOutputStream throws IOException
+                io.mockk.every { resolver.openOutputStream(uri) } throws IOException("disk full")
+                viewModel.exportDataToJson(uri)
+                advanceUntilIdle()
+                assertEquals("Error saving file.", awaitItem())
+
+                // openOutputStream returns null
+                io.mockk.every { resolver.openOutputStream(uri) } returns null
+                viewModel.exportDataToJson(uri)
+                advanceUntilIdle()
+                assertEquals("Error saving file.", awaitItem())
+
+                // CancellationException is rethrown without emitting an error event
+                io.mockk.every { resolver.openOutputStream(uri) } returns ByteArrayOutputStream()
+                coEvery { DataExportService.exportToJson(any(), any()) } throws CancellationException("cancelled")
+                viewModel.exportDataToJson(uri)
+                advanceUntilIdle()
+                expectNoEvents()
+            }
+        }
+
+    @Test
+    fun `exportDataToCsv emits success and error events and rethrows cancellation`() =
+        runTest {
+            initializeViewModel()
+            mockkObject(DataExportService)
+            val uri = Uri.parse("content://com.finlight.test/export.csv")
+            val resolver = mockkResolverWithNullAndStream()
+
+            viewModel.uiEvent.test {
+                // Success
+                val out = ByteArrayOutputStream()
+                io.mockk.every { resolver.openOutputStream(uri) } returns out
+                coEvery { DataExportService.exportToCsvString(any()) } returns "a,b\n1,2\n"
+                viewModel.exportDataToCsv(uri)
+                advanceUntilIdle()
+                assertEquals("CSV exported successfully!", awaitItem())
+                assertEquals("a,b\n1,2\n", out.toString(Charsets.UTF_8.name()))
+
+                // exportToCsvString returns null
+                coEvery { DataExportService.exportToCsvString(any()) } returns null
+                viewModel.exportDataToCsv(uri)
+                advanceUntilIdle()
+                assertEquals("Error exporting CSV data.", awaitItem())
+
+                // exportToCsvString throws non-cancellation exception (outer catch)
+                coEvery { DataExportService.exportToCsvString(any()) } throws IOException("db read failed")
+                viewModel.exportDataToCsv(uri)
+                advanceUntilIdle()
+                assertEquals("Error exporting CSV data.", awaitItem())
+
+                // openOutputStream returns null (must emit error, never silent success)
+                coEvery { DataExportService.exportToCsvString(any()) } returns "a,b\n"
+                io.mockk.every { resolver.openOutputStream(uri) } returns null
+                viewModel.exportDataToCsv(uri)
+                advanceUntilIdle()
+                assertEquals("Error saving CSV file.", awaitItem())
+
+                // openOutputStream throws IOException
+                io.mockk.every { resolver.openOutputStream(uri) } throws IOException("write failed")
+                viewModel.exportDataToCsv(uri)
+                advanceUntilIdle()
+                assertEquals("Error saving CSV file.", awaitItem())
+
+                // exportToCsvString throws CancellationException
+                coEvery { DataExportService.exportToCsvString(any()) } throws CancellationException("cancelled")
+                viewModel.exportDataToCsv(uri)
+                advanceUntilIdle()
+                expectNoEvents()
+            }
+        }
+
+    @Test
+    fun `saveCsvTemplate emits success and error events and rethrows cancellation`() =
+        runTest {
+            initializeViewModel()
+            mockkObject(DataExportService)
+            val uri = Uri.parse("content://com.finlight.test/template.csv")
+            val resolver = mockkResolverWithNullAndStream()
+
+            viewModel.uiEvent.test {
+                val out = ByteArrayOutputStream()
+                io.mockk.every { resolver.openOutputStream(uri) } returns out
+                io.mockk.every { DataExportService.getCsvTemplateString() } returns "header\n"
+                viewModel.saveCsvTemplate(uri)
+                advanceUntilIdle()
+                assertEquals("Template saved!", awaitItem())
+                assertEquals("header\n", out.toString(Charsets.UTF_8.name()))
+
+                // openOutputStream returns null (must emit error, never silent success)
+                io.mockk.every { resolver.openOutputStream(uri) } returns null
+                viewModel.saveCsvTemplate(uri)
+                advanceUntilIdle()
+                assertEquals("Error saving template.", awaitItem())
+
+                // openOutputStream throws IOException
+                io.mockk.every { resolver.openOutputStream(uri) } throws IOException("no space")
+                viewModel.saveCsvTemplate(uri)
+                advanceUntilIdle()
+                assertEquals("Error saving template.", awaitItem())
+
+                // CancellationException is rethrown without emitting
+                io.mockk.every { resolver.openOutputStream(uri) } returns ByteArrayOutputStream()
+                io.mockk.every { DataExportService.getCsvTemplateString() } throws CancellationException("cancelled")
+                viewModel.saveCsvTemplate(uri)
+                advanceUntilIdle()
+                expectNoEvents()
+            }
+        }
+
+    @Test
+    fun `importDataFromJson emits success and failure events and rethrows cancellation`() =
+        runTest {
+            initializeViewModel()
+            mockkObject(DataExportService)
+            val uri = Uri.parse("content://com.finlight.test/import.json")
+
+            viewModel.uiEvent.test {
+                coEvery { DataExportService.importDataFromJson(any(), uri) } returns true
+                viewModel.importDataFromJson(uri)
+                advanceUntilIdle()
+                assertEquals("Data imported successfully! Please restart the app.", awaitItem())
+
+                coEvery { DataExportService.importDataFromJson(any(), uri) } returns false
+                viewModel.importDataFromJson(uri)
+                advanceUntilIdle()
+                assertEquals("Failed to import data.", awaitItem())
+
+                coEvery { DataExportService.importDataFromJson(any(), uri) } throws IOException("corrupt")
+                viewModel.importDataFromJson(uri)
+                advanceUntilIdle()
+                assertEquals("Failed to import data.", awaitItem())
+
+                coEvery { DataExportService.importDataFromJson(any(), uri) } throws CancellationException("cancelled")
+                viewModel.importDataFromJson(uri)
+                advanceUntilIdle()
+                expectNoEvents()
+            }
+        }
+
+    private fun mockkResolverWithNullAndStream(): ContentResolver {
+        val resolver = io.mockk.mockk<ContentResolver>(relaxed = true)
+        io.mockk.every { resolver.openOutputStream(any()) } returns ByteArrayOutputStream()
+        val spyApp = io.mockk.spyk(applicationContext)
+        io.mockk.every { spyApp.contentResolver } returns resolver
+        initializeViewModel(application = spyApp)
+        return resolver
+    }
 }
