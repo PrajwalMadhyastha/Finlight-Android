@@ -29,12 +29,12 @@ import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.ui.MASKED_CURRENCY
 import io.pm.finlight.ui.assertTextCount
 import io.pm.finlight.ui.assertTextsAbsent
+import io.pm.finlight.ui.currencyViewModelStub
 import io.pm.finlight.ui.privacyTestDetails
 import io.pm.finlight.ui.privacyTestTransaction
 import io.pm.finlight.ui.setThemedContent
 import io.pm.finlight.ui.viewmodel.AnalysisUiState
 import io.pm.finlight.ui.viewmodel.AnalysisViewModel
-import io.pm.finlight.ui.viewmodel.CurrencyViewModel
 import io.pm.finlight.ui.viewmodel.HistoricTripsViewModel
 import io.pm.finlight.ui.viewmodel.MonthlyBreakdown
 import io.pm.finlight.ui.viewmodel.SearchUiState
@@ -212,15 +212,7 @@ class PrivacyModeReportsAndTravelTest {
     }
 
     private fun renderCurrencyTravel(isPrivacyModeEnabled: Boolean) {
-        val currencyVm =
-            mockk<CurrencyViewModel>(relaxed = true) {
-                every { homeCurrency } returns MutableStateFlow("INR")
-                every { travelModeSettings } returns MutableStateFlow(null)
-                every { tripToEdit } returns MutableStateFlow(null)
-                every { allTags } returns MutableStateFlow(emptyList())
-                every { historicTrips } returns MutableStateFlow(listOf(sampleTrip))
-                every { uiEvent } returns emptyFlow()
-            }
+        val currencyVm = currencyViewModelStub(historicTrips = listOf(sampleTrip))
         renderTall(isPrivacyModeEnabled) {
             CurrencyTravelScreen(navController = navController, tripId = null, viewModel = currencyVm)
         }

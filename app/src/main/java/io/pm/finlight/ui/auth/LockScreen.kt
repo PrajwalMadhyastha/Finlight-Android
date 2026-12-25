@@ -123,6 +123,9 @@ fun FinanceAppWithLockScreen(
     // content window can ever stack above the lock window. Saveable state survives in contentStateHolder.
     val shouldComposeContent = !shouldObscureContent
     val contentStateHolder = rememberSaveableStateHolder()
+    // Read by RouteExitEffect inside the disposals of the relock frame, so a hidden-but-visible screen keeps its state.
+    val contentHiddenState = rememberUpdatedState(shouldObscureContent)
+    val isContentHidden: () -> Boolean = remember(contentHiddenState) { { contentHiddenState.value } }
 
     val focusManager = LocalFocusManager.current
     LaunchedEffect(shouldObscureContent) {
@@ -135,7 +138,10 @@ fun FinanceAppWithLockScreen(
         if (shouldComposeContent) {
             Box(modifier = Modifier.fillMaxSize()) {
                 contentStateHolder.SaveableStateProvider(APP_CONTENT_STATE_KEY) {
-                    CompositionLocalProvider(LocalAppContentObscured provides shouldObscureContent) {
+                    CompositionLocalProvider(
+                        LocalAppContentObscured provides shouldObscureContent,
+                        LocalAppContentHidden provides isContentHidden,
+                    ) {
                         content()
                     }
                 }

@@ -319,6 +319,9 @@ android {
         unitTests {
             isIncludeAndroidResources = true
             isReturnDefaultValues = true
+            // The whole Robolectric suite runs in one worker JVM; Gradle's default 512 MiB heap is exhausted
+            // near the end of the run (OutOfMemoryError surfacing in PotentialTransactionNavArgTest).
+            all { it.maxHeapSize = "2g" }
         }
     }
 }

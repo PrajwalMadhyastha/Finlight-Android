@@ -33,7 +33,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -41,6 +40,7 @@ import androidx.compose.runtime.livedata.observeAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +55,8 @@ import io.pm.finlight.TransactionImage
 import io.pm.finlight.TransactionType
 import io.pm.finlight.TransactionViewModel
 import io.pm.finlight.di.FinlightViewModelFactory
+import io.pm.finlight.ui.auth.RouteExitEffect
+import io.pm.finlight.ui.common.TransactionDetailSheetSaver
 import io.pm.finlight.ui.components.GlassPanel
 import io.pm.finlight.ui.components.HelpActionIcon
 import io.pm.finlight.ui.components.LinkedAsReimbursementBadge
@@ -161,7 +163,7 @@ fun TransactionDetailScreen(
     var showTimePicker by remember { mutableStateOf(false) }
     var showImageViewer by remember { mutableStateOf<Uri?>(null) }
     var showImageDeleteDialog by remember { mutableStateOf<TransactionImage?>(null) }
-    var activeSheetContent by remember { mutableStateOf<SheetContent?>(null) }
+    var activeSheetContent by rememberSaveable(stateSaver = TransactionDetailSheetSaver) { mutableStateOf<SheetContent?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showCreateAccountDialog by remember { mutableStateOf(false) }
     var showCreateCategoryDialog by remember { mutableStateOf(false) }
@@ -185,11 +187,9 @@ fun TransactionDetailScreen(
         viewModel.loadTransactionForDetailScreen(transactionId)
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            viewModel.clearSelectedTags()
-            viewModel.clearOriginalSms()
-        }
+    RouteExitEffect {
+        viewModel.clearSelectedTags()
+        viewModel.clearOriginalSms()
     }
 
     if (details == null) {

@@ -13,6 +13,7 @@ import io.pm.finlight.Tag
 import io.pm.finlight.TransactionDetails
 import io.pm.finlight.TransactionViewModel
 import io.pm.finlight.ui.components.MerchantPredictionSheet
+import io.pm.finlight.ui.components.rememberMerchantSheetQuery
 import io.pm.finlight.ui.components.pickers.AccountPickerBottomSheet
 import io.pm.finlight.ui.components.pickers.CategoryPickerBottomSheet
 import io.pm.finlight.ui.components.pickers.TagPickerBottomSheet
@@ -55,6 +56,9 @@ fun AddTransactionBottomSheet(
     onOpenCreateCategory: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // Held here, outside the ModalBottomSheet popup, so the query survives an App Lock relock (issue #525).
+    val merchantQuery =
+        if (activeSheet == ComposerSheet.Merchant) rememberMerchantSheetQuery(viewModel, merchantDescription) else null
     if (activeSheet != null) {
         ModalBottomSheet(
             onDismissRequest = {
@@ -121,28 +125,31 @@ fun AddTransactionBottomSheet(
                         },
                     )
                 is ComposerSheet.Merchant ->
-                    MerchantPredictionSheet(
-                        viewModel = viewModel,
-                        initialDescription = merchantDescription,
-                        onQueryChanged = {},
-                        onPredictionSelected = { prediction ->
-                            viewModel.onAddTransactionDescriptionChanged(prediction.description)
-                            prediction.categoryId?.let { catId ->
-                                val cat = categories.find { it.id == catId }
-                                viewModel.onAddTransactionCategoryChanged(cat)
-                            }
-                            prediction.accountId?.let { accId ->
-                                val acc = accounts.find { it.id == accId }
-                                viewModel.onAddTransactionAccountChanged(acc)
-                            }
-                            onDismissSheet()
-                        },
-                        onManualSave = { newDescription ->
-                            viewModel.onAddTransactionDescriptionChanged(newDescription)
-                            onDismissSheet()
-                        },
-                        onDismiss = onDismissSheet,
-                    )
+                    merchantQuery?.let { query ->
+                        MerchantPredictionSheet(
+                            viewModel = viewModel,
+                            query = query.value,
+                            onQueryValueChange = { query.value = it },
+                            onQueryChanged = {},
+                            onPredictionSelected = { prediction ->
+                                viewModel.onAddTransactionDescriptionChanged(prediction.description)
+                                prediction.categoryId?.let { catId ->
+                                    val cat = categories.find { it.id == catId }
+                                    viewModel.onAddTransactionCategoryChanged(cat)
+                                }
+                                prediction.accountId?.let { accId ->
+                                    val acc = accounts.find { it.id == accId }
+                                    viewModel.onAddTransactionAccountChanged(acc)
+                                }
+                                onDismissSheet()
+                            },
+                            onManualSave = { newDescription ->
+                                viewModel.onAddTransactionDescriptionChanged(newDescription)
+                                onDismissSheet()
+                            },
+                            onDismiss = onDismissSheet,
+                        )
+                    }
                 is ComposerSheet.History ->
                     TransactionHistorySheet(
                         transactions = historyTransactions,

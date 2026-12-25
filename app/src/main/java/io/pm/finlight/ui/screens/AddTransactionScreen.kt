@@ -49,6 +49,7 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import io.pm.finlight.TransactionType
 import io.pm.finlight.TransactionViewModel
+import io.pm.finlight.ui.common.ComposerSheetSaver
 import io.pm.finlight.ui.components.HelpActionIcon
 import io.pm.finlight.ui.components.TransactionTypeToggle
 import io.pm.finlight.ui.screens.addtransaction.AddTransactionBottomSheet
@@ -162,7 +163,7 @@ fun AddTransactionScreen(
 
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
-    var activeSheet by remember { mutableStateOf<ComposerSheet?>(null) }
+    var activeSheet by rememberSaveable(stateSaver = ComposerSheetSaver) { mutableStateOf<ComposerSheet?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showCreateAccountDialog by remember { mutableStateOf(false) }
     var showCreateCategoryDialog by remember { mutableStateOf(false) }
@@ -241,7 +242,8 @@ fun AddTransactionScreen(
     }
 
     LaunchedEffect(categoryNudgeData) {
-        if (categoryNudgeData != null) {
+        // Never replaces an open sheet, e.g. a merchant sheet restored after an App Lock relock.
+        if (categoryNudgeData != null && activeSheet == null) {
             activeSheet = ComposerSheet.Category
         }
     }
