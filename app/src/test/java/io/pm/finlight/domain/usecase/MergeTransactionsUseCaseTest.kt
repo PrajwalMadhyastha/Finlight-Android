@@ -32,6 +32,7 @@ import io.pm.finlight.data.db.entity.DeletedSmsHash
 import io.pm.finlight.data.db.entity.MergeRecord
 import io.pm.finlight.data.db.entity.MergeType
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -43,6 +44,7 @@ import org.mockito.Mock
 import org.mockito.Mockito.`when`
 import org.mockito.Mockito.verify
 import org.mockito.kotlin.any
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.never
 import org.robolectric.annotation.Config
@@ -301,19 +303,38 @@ class MergeTransactionsUseCaseTest : BaseViewModelTest() {
             coVerify(exactly = 1) { db.withTransaction<Any?>(this.any()) }
         }
 
+    private suspend fun withInMemoryDb(block: suspend (AppDatabase) -> Unit) {
+        unmockkStatic("androidx.room.RoomDatabaseKt")
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val inMemoryDb =
+            Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
+        try {
+            inMemoryDb.accountDao().insert(Account(id = 1, name = "Test Wallet", type = "Wallet"))
+            inMemoryDb.categoryDao().insert(Category(id = 1, name = "Food", iconKey = "food", colorKey = "red"))
+            block(inMemoryDb)
+        } finally {
+            inMemoryDb.close()
+        }
+    }
+
+    private fun realUseCase(
+        inMemoryDb: AppDatabase,
+        writeDao: TransactionWriteDao = inMemoryDb.transactionWriteDao(),
+    ) = MergeTransactionsUseCase(
+        transactionQueryDao = inMemoryDb.transactionQueryDao(),
+        transactionWriteDao = writeDao,
+        transactionReimbursementDao = inMemoryDb.transactionReimbursementDao(),
+        mergeRecordDao = inMemoryDb.mergeRecordDao(),
+        deletedSmsHashDao = inMemoryDb.deletedSmsHashDao(),
+        db = inMemoryDb,
+    )
+
     @Test
     fun `autoMerge rolls back all writes when child delete fails`() =
         runTest {
-            unmockkStatic("androidx.room.RoomDatabaseKt")
-            val context = ApplicationProvider.getApplicationContext<Context>()
-            val inMemoryDb =
-                Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
-                    .allowMainThreadQueries()
-                    .build()
-            try {
-                inMemoryDb.accountDao().insert(Account(id = 1, name = "Test Wallet", type = "Wallet"))
-                inMemoryDb.categoryDao().insert(Category(id = 1, name = "Food", iconKey = "food", colorKey = "red"))
-
+            withInMemoryDb { inMemoryDb ->
                 val parentTxn = sampleTransaction(id = 1, amount = 100.0, date = 1000L, notes = "Parent note")
                 val childTxn =
                     sampleTransaction(
@@ -329,15 +350,7 @@ class MergeTransactionsUseCaseTest : BaseViewModelTest() {
                 val spyWriteDao = spyk(inMemoryDb.transactionWriteDao())
                 coEvery { spyWriteDao.delete(this.any()) } throws SQLiteException("simulated failure")
 
-                val realUseCase =
-                    MergeTransactionsUseCase(
-                        transactionQueryDao = inMemoryDb.transactionQueryDao(),
-                        transactionWriteDao = spyWriteDao,
-                        transactionReimbursementDao = inMemoryDb.transactionReimbursementDao(),
-                        mergeRecordDao = inMemoryDb.mergeRecordDao(),
-                        deletedSmsHashDao = inMemoryDb.deletedSmsHashDao(),
-                        db = inMemoryDb,
-                    )
+                val realUseCase = realUseCase(inMemoryDb, writeDao = spyWriteDao)
 
                 assertFailsWith<SQLiteException> {
                     realUseCase.autoMerge(parentTxnId = 1, childTxnId = 2)
@@ -355,8 +368,6 @@ class MergeTransactionsUseCaseTest : BaseViewModelTest() {
 
                 assertTrue(inMemoryDb.mergeRecordDao().getAllForParentAnyType(1).isEmpty())
                 assertFalse(inMemoryDb.deletedSmsHashDao().existsByHash("hash-rollback"))
-            } finally {
-                inMemoryDb.close()
             }
         }
 
@@ -557,13 +568,16 @@ class MergeTransactionsUseCaseTest : BaseViewModelTest() {
     private fun manualRecord(
         childAmount: Double,
         childType: TransactionType,
+        originalParentAmount: Double = 0.0,
+        id: Int = 1,
+        childDescription: String = "Child",
     ) = MergeRecord(
-        id = 1,
+        id = id,
         parentTxnId = 1,
-        originalParentAmount = 0.0,
+        originalParentAmount = originalParentAmount,
         originalParentDate = 1000L,
         originalParentNotes = null,
-        childDescription = "Child",
+        childDescription = childDescription,
         childAmount = childAmount,
         childDate = 2000L,
         childAccountId = 1,
@@ -582,19 +596,25 @@ class MergeTransactionsUseCaseTest : BaseViewModelTest() {
         mergeType = MergeType.MANUAL,
     )
 
-    /** Unmerges a reimbursed EXPENSE parent currently stored as [parentAmount] from [record]. */
+    /** Unmerges a parent currently stored as [parentAmount]/[parentType] from [record] (and any [extraRecords]). */
     private suspend fun unmergeReimbursedParent(
         parentAmount: Double,
         record: MergeRecord,
+        parentType: TransactionType = TransactionType.EXPENSE,
+        reimbursementsCount: Int = 1,
+        verifyTypeUnchanged: Boolean = true,
+        extraRecords: List<MergeRecord> = emptyList(),
     ) {
         `when`(mergeRecordDao.getForParentSync(1)).thenReturn(record)
-        `when`(mergeRecordDao.getAllForGroup(record.mergeGroupId)).thenReturn(listOf(record))
-        `when`(transactionQueryDao.getTransactionByIdSync(1)).thenReturn(typedTransaction(1, parentAmount, TransactionType.EXPENSE))
-        `when`(transactionReimbursementDao.getReimbursementsCountSync(1)).thenReturn(1)
+        `when`(mergeRecordDao.getAllForGroup(record.mergeGroupId)).thenReturn(listOf(record) + extraRecords)
+        `when`(transactionQueryDao.getTransactionByIdSync(1)).thenReturn(typedTransaction(1, parentAmount, parentType))
+        `when`(transactionReimbursementDao.getReimbursementsCountSync(1)).thenReturn(reimbursementsCount)
 
         useCase.unmerge(1)
 
-        verify(transactionWriteDao, never()).updateTransactionType(any(), any())
+        if (verifyTypeUnchanged) {
+            verify(transactionWriteDao, never()).updateTransactionType(any(), any())
+        }
     }
 
     @Test
@@ -613,6 +633,170 @@ class MergeTransactionsUseCaseTest : BaseViewModelTest() {
             unmergeReimbursedParent(-50.0, manualRecord(50.0, TransactionType.EXPENSE))
 
             verify(transactionWriteDao).updateAmount(1, -100.0)
+        }
+
+    // ── Issue #540: repair reimbursed merges stored unsigned before #519 ──
+
+    @Test
+    fun `unmerge MANUAL restores original amount for reimbursed merge stored unsigned before 519`() =
+        runTest {
+            // Reimbursed EXPENSE 10.0 merged with INCOME 100.0 was stored as EXPENSE 90.0 before #519.
+            unmergeReimbursedParent(90.0, manualRecord(100.0, TransactionType.INCOME, originalParentAmount = 10.0))
+
+            verify(transactionWriteDao).updateAmount(1, 10.0)
+            val insertedCaptor = argumentCaptor<Transaction>()
+            verify(transactionWriteDao).insert(insertedCaptor.capture())
+            assertEquals(100.0, insertedCaptor.firstValue.amount)
+            assertEquals(TransactionType.INCOME, insertedCaptor.firstValue.transactionType)
+        }
+
+    @Test
+    fun `unmerge on real Room restores reimbursed expense damaged before 519`() =
+        runTest {
+            withInMemoryDb { inMemoryDb ->
+                val writeDao = inMemoryDb.transactionWriteDao()
+                writeDao.insert(typedTransaction(1, 90.0, TransactionType.EXPENSE))
+                writeDao.insert(
+                    typedTransaction(2, 5.0, TransactionType.INCOME).copy(
+                        parentReimbursementId = 1,
+                        isExcluded = true,
+                    ),
+                )
+                inMemoryDb.mergeRecordDao().insert(
+                    manualRecord(
+                        childAmount = 100.0,
+                        childType = TransactionType.INCOME,
+                        originalParentAmount = 10.0,
+                        id = 0,
+                        childDescription = "Refund",
+                    ).copy(mergeGroupId = "g-540"),
+                )
+
+                realUseCase(inMemoryDb).unmerge(1)
+
+                val anchor = inMemoryDb.transactionQueryDao().getTransactionByIdSync(1)
+                assertNotNull(anchor)
+                assertEquals(10.0, anchor.amount)
+                assertEquals(TransactionType.EXPENSE, anchor.transactionType)
+
+                val allTxns = inMemoryDb.transactionQueryDao().getAllTransactionsSimple().first()
+                val restoredChild = allTxns.find { it.description == "Refund" }
+                assertNotNull(restoredChild)
+                assertEquals(100.0, restoredChild.amount)
+                assertEquals(TransactionType.INCOME, restoredChild.transactionType)
+
+                val reimbursement = inMemoryDb.transactionQueryDao().getTransactionByIdSync(2)
+                assertNotNull(reimbursement)
+                assertEquals(1, reimbursement.parentReimbursementId)
+                assertTrue(inMemoryDb.mergeRecordDao().getAllForParentAnyType(1).isEmpty())
+            }
+        }
+
+    @Test
+    fun `unmerge MANUAL skips snapshot repair when parent amount was edited after merge`() =
+        runTest {
+            // Stored amount 85.0 != mergedNet 90.0 -> user edited after merge; keep delta math (-85 - 100 = -185 -> 185).
+            unmergeReimbursedParent(85.0, manualRecord(100.0, TransactionType.INCOME, originalParentAmount = 10.0))
+
+            verify(transactionWriteDao).updateAmount(1, 185.0)
+        }
+
+    @Test
+    fun `unmerge MANUAL keeps delta math for post-519 reimbursed merge`() =
+        runTest {
+            // mergedNet = 20 - 50 = -30 <= 0 -> fingerprint does not match; delta restores 50.0.
+            unmergeReimbursedParent(30.0, manualRecord(20.0, TransactionType.INCOME, originalParentAmount = 50.0))
+
+            verify(transactionWriteDao).updateAmount(1, 50.0)
+        }
+
+    @Test
+    fun `unmerge on real Room round-trips post-519 reimbursed manual merge`() =
+        runTest {
+            withInMemoryDb { inMemoryDb ->
+                val writeDao = inMemoryDb.transactionWriteDao()
+                writeDao.insert(typedTransaction(1, 50.0, TransactionType.EXPENSE))
+                writeDao.insert(
+                    typedTransaction(2, 5.0, TransactionType.INCOME).copy(
+                        parentReimbursementId = 1,
+                        isExcluded = true,
+                    ),
+                )
+                writeDao.insert(typedTransaction(3, 20.0, TransactionType.INCOME))
+
+                val real = realUseCase(inMemoryDb)
+                real.manualMerge(1, listOf(3))
+                real.unmerge(1)
+
+                val anchor = inMemoryDb.transactionQueryDao().getTransactionByIdSync(1)
+                assertNotNull(anchor)
+                assertEquals(50.0, anchor.amount)
+                assertEquals(TransactionType.EXPENSE, anchor.transactionType)
+                assertTrue(inMemoryDb.mergeRecordDao().getAllForParentAnyType(1).isEmpty())
+            }
+        }
+
+    @Test
+    fun `unmerge MANUAL without reimbursements does not apply snapshot repair`() =
+        runTest {
+            unmergeReimbursedParent(
+                parentAmount = 90.0,
+                record = manualRecord(100.0, TransactionType.INCOME, originalParentAmount = 10.0),
+                reimbursementsCount = 0,
+            )
+
+            verify(transactionWriteDao).updateAmount(1, 190.0)
+        }
+
+    @Test
+    fun `unmerge MANUAL skips snapshot repair when parent type changed to INCOME after merge`() =
+        runTest {
+            unmergeReimbursedParent(
+                parentAmount = 50.0,
+                record = manualRecord(100.0, TransactionType.INCOME, originalParentAmount = 10.0),
+                parentType = TransactionType.INCOME,
+                verifyTypeUnchanged = false,
+            )
+
+            verify(transactionWriteDao).updateAmount(1, 50.0)
+            verify(transactionWriteDao).updateTransactionType(1, TransactionType.EXPENSE)
+        }
+
+    @Test
+    fun `unmerge MANUAL restores original amount for multi-child damaged reimbursed group`() =
+        runTest {
+            // childrenSigned = 60 + 50 = 110; mergedNet = 110 - 10 = 100.
+            unmergeReimbursedParent(
+                parentAmount = 100.0,
+                record = manualRecord(60.0, TransactionType.INCOME, originalParentAmount = 10.0, id = 1, childDescription = "Refund 1"),
+                extraRecords = listOf(manualRecord(50.0, TransactionType.INCOME, originalParentAmount = 10.0, id = 2, childDescription = "Refund 2")),
+            )
+
+            verify(transactionWriteDao).updateAmount(1, 10.0)
+        }
+
+    @Test
+    fun `unmerge MANUAL applies snapshot repair within tolerance`() =
+        runTest {
+            unmergeReimbursedParent(90.0005, manualRecord(100.0, TransactionType.INCOME, originalParentAmount = 10.0))
+
+            verify(transactionWriteDao).updateAmount(1, 10.0)
+        }
+
+    @Test
+    fun `unmerge MANUAL skips snapshot repair at exact tolerance boundary`() =
+        runTest {
+            unmergeReimbursedParent(90.001, manualRecord(100.0, TransactionType.INCOME, originalParentAmount = 10.0))
+
+            verify(transactionWriteDao).updateAmount(1, 190.001)
+        }
+
+    @Test
+    fun `unmerge MANUAL skips snapshot repair when merged net is exactly zero`() =
+        runTest {
+            unmergeReimbursedParent(0.0, manualRecord(10.0, TransactionType.INCOME, originalParentAmount = 10.0))
+
+            verify(transactionWriteDao).updateAmount(1, 10.0)
         }
 
     @Test

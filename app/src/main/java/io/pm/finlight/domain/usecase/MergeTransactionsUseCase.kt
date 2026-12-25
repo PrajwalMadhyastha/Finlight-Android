@@ -339,7 +339,9 @@ class MergeTransactionsUseCase(
      *
      * For AUTO merges (legacy 1-to-1): restores parent + re-inserts the single child.
      * For MANUAL merges (N-to-1): restores parent to its pre-merge state + re-inserts ALL children
-     * using the shared [MergeRecord.mergeGroupId].
+     * using the shared [MergeRecord.mergeGroupId]. When a reimbursed parent still carries the exact
+     * unsigned net-income amount written before #519, restores [MergeRecord.originalParentAmount]
+     * instead of applying the delta formula.
      */
     suspend fun unmerge(parentTxnId: Int) {
         val record = mergeRecordDao.getForParentSync(parentTxnId) ?: return
@@ -378,10 +380,20 @@ class MergeTransactionsUseCase(
                         currentParent.transactionType
                     }
 
-                // Reimbursed parents keep the signed MIGRATION_53_54 convention (amount = -net), never abs().
-                val finalAmount = if (hasReimbursements) -newSigned else kotlin.math.abs(newSigned)
-
                 val first = allRecords.first()
+                // Reimbursed parents keep the signed MIGRATION_53_54 convention (amount = -net), never abs().
+                val finalAmount =
+                    if (hasReimbursements &&
+                        hasPre519UnsignedMergeAmount(currentParent, first.originalParentAmount, childrenSigned)
+                    ) {
+                        // #540: stored value lost its sign before #519; restore the pre-merge snapshot
+                        first.originalParentAmount
+                    } else if (hasReimbursements) {
+                        -newSigned
+                    } else {
+                        kotlin.math.abs(newSigned)
+                    }
+
                 transactionWriteDao.updateAmount(parentTxnId, finalAmount)
                 if (currentParent.transactionType != finalType) {
                     transactionWriteDao.updateTransactionType(parentTxnId, finalType)
@@ -472,6 +484,21 @@ class MergeTransactionsUseCase(
         )
     }
 
+    /**
+     * True when [parent] carries the exact value the pre-#519 manualMerge stored for a reimbursed anchor whose
+     * merged net was income: EXPENSE with amount +net instead of -net (net = childrenSigned - originalParentAmount).
+     */
+    private fun hasPre519UnsignedMergeAmount(
+        parent: Transaction,
+        originalParentAmount: Double,
+        childrenSigned: Double,
+    ): Boolean {
+        val mergedNet = childrenSigned - originalParentAmount
+        return parent.transactionType == TransactionType.EXPENSE &&
+            mergedNet > 0.0 &&
+            kotlin.math.abs(parent.amount - mergedNet) < UNSIGNED_MERGE_AMOUNT_TOLERANCE
+    }
+
     private fun restoreTransactionFromMergeRecord(r: MergeRecord): Transaction {
         return Transaction(
             description = r.childDescription,
@@ -491,5 +518,9 @@ class MergeTransactionsUseCase(
             conversionRate = r.childConversionRate,
             mergeDismissed = false,
         )
+    }
+
+    private companion object {
+        const val UNSIGNED_MERGE_AMOUNT_TOLERANCE: Double = 0.001
     }
 }
