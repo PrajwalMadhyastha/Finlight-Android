@@ -37,6 +37,7 @@ class DataSettingsScreenTest {
     private fun createMockSettingsViewModel(
         lastBackupTimestamp: Long = 0L,
         showBackupSuccessDialog: Boolean = false,
+        autoBackupEnabled: Boolean = false,
     ): SettingsViewModel =
         mockk<SettingsViewModel>(relaxed = true).also { vm ->
             every { vm.appLockEnabled } returns MutableStateFlow(false)
@@ -44,7 +45,7 @@ class DataSettingsScreenTest {
             every { vm.isCheckingHealth } returns MutableStateFlow(false)
             every { vm.isRepairingDb } returns MutableStateFlow(false)
             every { vm.repairResultMessage } returns MutableStateFlow(null)
-            every { vm.autoBackupEnabled } returns MutableStateFlow(false)
+            every { vm.autoBackupEnabled } returns MutableStateFlow(autoBackupEnabled)
             every { vm.privacyModeEnabled } returns MutableStateFlow(false)
             every { vm.lastBackupTimestamp } returns MutableStateFlow(lastBackupTimestamp)
             every { vm.showBackupSuccessDialog } returns MutableStateFlow(showBackupSuccessDialog)
@@ -74,7 +75,11 @@ class DataSettingsScreenTest {
     @Test
     fun dataSettingsScreen_backupSnapshotSuccessDialogDescribesCloudAndD2dAccurately() {
         val navController = mockk<NavController>(relaxed = true)
-        val settingsViewModel = createMockSettingsViewModel(showBackupSuccessDialog = true)
+        val settingsViewModel =
+            createMockSettingsViewModel(
+                showBackupSuccessDialog = true,
+                autoBackupEnabled = true,
+            )
 
         composeTestRule.setContent {
             DataSettingsScreen(
@@ -84,11 +89,36 @@ class DataSettingsScreenTest {
         }
 
         composeTestRule.onNodeWithText("Your local snapshot is ready.", substring = true).assertExists()
+        composeTestRule.onNodeWithText("Android Backup has been notified", substring = true).assertExists()
         composeTestRule.onNodeWithText("receipt photos are excluded from cloud backup", substring = true).assertExists()
         composeTestRule
             .onNode(hasText("phone-to-phone transfer", substring = true) and hasAnyAncestor(isDialog()))
             .assertExists()
         composeTestRule.onNodeWithText("Google Drive", substring = true, ignoreCase = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun dataSettingsScreen_backupSnapshotSuccessDialogSaysSnapshotStaysOutOfGoogleBackupWhenAutoBackupOff() {
+        val navController = mockk<NavController>(relaxed = true)
+        val settingsViewModel =
+            createMockSettingsViewModel(
+                showBackupSuccessDialog = true,
+                autoBackupEnabled = false,
+            )
+
+        composeTestRule.setContent {
+            DataSettingsScreen(
+                navController = navController,
+                settingsViewModel = settingsViewModel,
+            )
+        }
+
+        composeTestRule.onNodeWithText("Automatic Daily Backup is off", substring = true).assertExists()
+        composeTestRule.onNodeWithText("Android Backup has been notified", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Back up now", substring = true).assertDoesNotExist()
+        composeTestRule
+            .onNode(hasText("phone-to-phone transfer", substring = true) and hasAnyAncestor(isDialog()))
+            .assertExists()
     }
 
     @Test
