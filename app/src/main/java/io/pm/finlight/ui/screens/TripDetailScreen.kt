@@ -43,11 +43,11 @@ fun TripDetailScreen(
     navController: NavController,
     tripId: Int,
     tagId: Int,
+    transactionViewModel: TransactionViewModel,
 ) {
     val application = LocalContext.current.applicationContext as Application
     val factory = FinlightViewModelFactory.createTripDetailFactory(application, tripId, tagId)
     val viewModel: TripDetailViewModel = viewModel(factory = factory)
-    val transactionViewModel: TransactionViewModel = viewModel() // For category change sheet
 
     val tripDetails by viewModel.tripDetails.collectAsState()
     val transactions by viewModel.transactions.collectAsState()
