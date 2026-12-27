@@ -157,7 +157,7 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
         tripType: io.pm.finlight.TripType = io.pm.finlight.TripType.INTERNATIONAL,
         startDate: Long = 0L,
         endDate: Long = Long.MAX_VALUE,
-        currencyCode: String = "USD",
+        currencyCode: String? = "USD",
         conversionRate: Float = 80f,
         homeCurrency: String? = null,
     ): io.pm.finlight.TravelModeSettings {
@@ -855,28 +855,57 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
             verify(atLeast = 1) { mockNerExtractor.close() }
         }
 
+    /** Parses and processes one travel-mode SMS with [detectedCurrencyCode]; asserts the run succeeds. */
+    private suspend fun processTravelSms(
+        detectedCurrencyCode: String?,
+        sourceSmsHash: String,
+    ): PotentialTransaction {
+        val body = "Spent 100 ${detectedCurrencyCode.orEmpty()} at Starbucks"
+        val txn =
+            createPotentialTransaction(
+                smsSender = "AM-HDFCBK",
+                merchantName = "Starbucks",
+                originalMessage = body,
+                sourceSmsHash = sourceSmsHash,
+                detectedCurrencyCode = detectedCurrencyCode,
+            )
+        coEvery { SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any()) } returns ParseResult.Success(txn)
+
+        val result = buildWorker("AM-HDFCBK", body).doWork()
+
+        assertEquals(ListenableWorker.Result.success(), result)
+        return txn
+    }
+
+    private suspend fun assertTravelSmsSavedUnconverted(
+        detectedCurrencyCode: String,
+        sourceSmsHash: String,
+    ) {
+        processTravelSms(detectedCurrencyCode, sourceSmsHash)
+
+        val captor = slot<Transaction>()
+        coVerify { mockTransactionRepo.insertTransactionWithTags(capture(captor), any()) }
+        assertNull(captor.captured.currencyCode)
+        assertEquals(100.0, captor.captured.amount, 0.001)
+    }
+
+    private suspend fun assertTravelSmsPromptedNotSaved(
+        travelSettings: io.pm.finlight.TravelModeSettings,
+        detectedCurrencyCode: String?,
+        sourceSmsHash: String,
+    ) {
+        val txn = processTravelSms(detectedCurrencyCode, sourceSmsHash)
+
+        coVerify(exactly = 0) { mockTransactionRepo.insertTransactionWithTags(any(), any()) }
+        verify { NotificationHelper.showTravelModeSmsNotification(context, txn, travelSettings) }
+    }
+
     @Test
     fun `travel mode with home currency saves non-foreign transaction`() =
         runTest {
             setupTravelMode(homeCurrency = "INR")
 
-            val txn =
-                createPotentialTransaction(
-                    smsSender = "AM-HDFCBK",
-                    merchantName = "Starbucks",
-                    originalMessage = "Spent 100 INR at Starbucks",
-                    sourceSmsHash = "hashHomeCurrency",
-                    detectedCurrencyCode = "INR",
-                )
-            coEvery { SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any()) } returns ParseResult.Success(txn)
-
-            val result = buildWorker("AM-HDFCBK", "Spent 100 INR at Starbucks").doWork()
-
-            assertEquals(ListenableWorker.Result.success(), result)
-            val captor = slot<Transaction>()
-            coVerify { mockTransactionRepo.insertTransactionWithTags(capture(captor), any()) }
-            assertNull(captor.captured.currencyCode)
-            assertEquals(100.0, captor.captured.amount, 0.001)
+            assertTravelSmsSavedUnconverted(detectedCurrencyCode = "INR", sourceSmsHash = "hashHomeCurrency")
         }
 
     @Test
@@ -884,21 +913,16 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
         runTest {
             val travelSettings = setupTravelMode(homeCurrency = "INR")
 
-            val txn =
-                createPotentialTransaction(
-                    smsSender = "AM-HDFCBK",
-                    merchantName = "Starbucks",
-                    originalMessage = "Spent 100 EUR at Starbucks",
-                    sourceSmsHash = "hashEUR",
-                    detectedCurrencyCode = "EUR",
-                )
-            coEvery { SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any()) } returns ParseResult.Success(txn)
+            assertTravelSmsPromptedNotSaved(travelSettings, detectedCurrencyCode = "EUR", sourceSmsHash = "hashEUR")
+        }
 
-            val result = buildWorker("AM-HDFCBK", "Spent 100 EUR at Starbucks").doWork()
+    @Test
+    fun `international trip without currency code prompts instead of saving SMS with no detected currency`() =
+        runTest {
+            // Malformed settings: before #557 this saved a foreign row with currencyCode = null.
+            val travelSettings = setupTravelMode(currencyCode = null, homeCurrency = "INR")
 
-            assertEquals(ListenableWorker.Result.success(), result)
-            coVerify(exactly = 0) { mockTransactionRepo.insertTransactionWithTags(any(), any()) }
-            verify { NotificationHelper.showTravelModeSmsNotification(context, txn, travelSettings) }
+            assertTravelSmsPromptedNotSaved(travelSettings, detectedCurrencyCode = null, sourceSmsHash = "hashNoTripCurrency")
         }
 
     @Test
@@ -906,23 +930,7 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
         runTest {
             setupTravelMode(endDate = System.currentTimeMillis() - 1_000L, homeCurrency = "INR")
 
-            val txn =
-                createPotentialTransaction(
-                    smsSender = "AM-HDFCBK",
-                    merchantName = "Starbucks",
-                    originalMessage = "Spent 100 USD at Starbucks",
-                    sourceSmsHash = "hashExpiredTrip",
-                    detectedCurrencyCode = "USD",
-                )
-            coEvery { SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any()) } returns ParseResult.Success(txn)
-
-            val result = buildWorker("AM-HDFCBK", "Spent 100 USD at Starbucks").doWork()
-
-            assertEquals(ListenableWorker.Result.success(), result)
-            val captor = slot<Transaction>()
-            coVerify { mockTransactionRepo.insertTransactionWithTags(capture(captor), any()) }
-            assertNull(captor.captured.currencyCode)
-            assertEquals(100.0, captor.captured.amount, 0.001)
+            assertTravelSmsSavedUnconverted(detectedCurrencyCode = "USD", sourceSmsHash = "hashExpiredTrip")
         }
 
     @Test
