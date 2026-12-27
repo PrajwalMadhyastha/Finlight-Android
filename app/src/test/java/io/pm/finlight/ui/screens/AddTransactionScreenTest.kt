@@ -23,6 +23,7 @@ import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.google.gson.Gson
 import io.mockk.mockk
 import io.pm.finlight.Account
 import io.pm.finlight.Category
@@ -39,6 +40,7 @@ import io.pm.finlight.ui.components.MerchantPredictionSheet
 import io.pm.finlight.ui.MASKED_CURRENCY
 import io.pm.finlight.ui.MerchantComposerSheetHost
 import io.pm.finlight.ui.createTestTransactionViewModel
+import io.pm.finlight.ui.goalViewModelStub
 import io.pm.finlight.ui.assertTextsAbsent
 import io.pm.finlight.ui.setThemedContent
 import io.pm.finlight.ui.screens.addtransaction.AddTransactionDialogs
@@ -555,5 +557,32 @@ class AddTransactionScreenTest {
         // Subsequent input must append at the end ("Milk!") rather than mid-word ("Mi!lk")
         descriptionField.performTextInput("!")
         assertEquals("Milk!", description)
+    }
+
+    @Test
+    fun csvEdit_prefillsAmountWithoutDroppingInnerZeros() {
+        val vm = createTestTransactionViewModel(predictions = emptyList())
+        val json =
+            Gson().toJson(
+                mapOf(
+                    "Description" to "Coffee",
+                    "Amount" to "100.05",
+                    "Account" to sampleAccount.name,
+                    "Category" to sampleCategory.name,
+                ),
+            )
+
+        composeTestRule.setThemedContent {
+            AddTransactionScreen(
+                navController = mockk(relaxed = true),
+                viewModel = vm,
+                goalViewModel = goalViewModelStub(),
+                isCsvEdit = true,
+                initialDataJson = json,
+            )
+        }
+        composeTestRule.waitForIdle()
+
+        assertEquals("100.05", vm.addTransactionAmount.value)
     }
 }
