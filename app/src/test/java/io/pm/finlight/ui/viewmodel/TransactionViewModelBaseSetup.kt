@@ -17,10 +17,13 @@ import io.pm.finlight.MerchantCategoryMappingRepository
 import io.pm.finlight.MerchantMappingRepository
 import io.pm.finlight.MerchantRenameRuleRepository
 import io.pm.finlight.SettingsRepository
+import io.pm.finlight.SmsMessage
 import io.pm.finlight.SmsRepository
 import io.pm.finlight.SplitTransactionRepository
+import io.pm.finlight.Tag
 import io.pm.finlight.TagRepository
 import io.pm.finlight.TestApplication
+import io.pm.finlight.Transaction
 import io.pm.finlight.TransactionRepository
 import io.pm.finlight.TransactionViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -155,6 +158,28 @@ abstract class TransactionViewModelBaseSetup : BaseViewModelTest() {
                 }
             }
         }
+    }
+
+    /**
+     * Stubs everything [TransactionViewModel.loadTransactionForDetailScreen] reads for transaction [id]: its [tags]
+     * and, when [smsId] is set, an original SMS with [smsBody].
+     */
+    protected suspend fun stubDetailLoad(
+        id: Int,
+        tags: List<Tag> = emptyList(),
+        smsId: Long? = null,
+        smsBody: String = "",
+    ) {
+        val transaction =
+            Transaction(
+                id = id, description = "Txn $id", amount = 1.0, date = 0, accountId = 1, categoryId = 1, notes = null,
+                sourceSmsId = smsId, originalDescription = "Txn $id",
+            )
+        whenever(transactionRepository.getTransactionById(id)).thenReturn(flowOf(transaction))
+        whenever(transactionRepository.getTagsForTransaction(id)).thenReturn(flowOf(tags))
+        whenever(transactionRepository.getImagesForTransaction(id)).thenReturn(flowOf(emptyList()))
+        whenever(transactionRepository.getTransactionCountForMerchant(anyString())).thenReturn(flowOf(0))
+        smsId?.let { whenever(smsRepository.getSmsDetailsById(it)).thenReturn(SmsMessage(it, "Sender", smsBody, 0L)) }
     }
 
     protected fun initializeViewModel() {

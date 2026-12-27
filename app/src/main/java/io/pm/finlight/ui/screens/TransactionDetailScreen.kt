@@ -182,15 +182,14 @@ fun TransactionDetailScreen(
             contract = ActivityResultContracts.GetContent(),
         ) { uri: Uri? -> uri?.let { viewModel.attachPhotoToTransaction(transactionId, it) } }
 
+    // One key per composition of this entry: a leaving detail screen must not clear state another one loaded (#552).
+    val detailOwnerKey = remember { Any() }
     LaunchedEffect(transactionId) {
         NotificationManagerCompat.from(context).cancel(transactionId)
-        viewModel.loadTransactionForDetailScreen(transactionId)
+        viewModel.loadTransactionForDetailScreen(transactionId, detailOwnerKey)
     }
 
-    RouteExitEffect {
-        viewModel.clearSelectedTags()
-        viewModel.clearOriginalSms()
-    }
+    RouteExitEffect { viewModel.clearDetailScreenState(detailOwnerKey) }
 
     if (details == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

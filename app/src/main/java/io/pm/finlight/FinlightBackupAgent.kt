@@ -3,12 +3,15 @@
 // =================================================================
 package io.pm.finlight
 
+import android.app.backup.BackupAgent
 import android.app.backup.BackupAgentHelper
 import android.app.backup.BackupDataInput
 import android.app.backup.BackupDataOutput
 import android.app.backup.FileBackupHelper
 import android.app.backup.FullBackupDataOutput
+import android.os.Build
 import android.os.ParcelFileDescriptor
+import androidx.annotation.VisibleForTesting
 import io.pm.finlight.data.DataExportService
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.utils.NotificationHelper
@@ -28,7 +31,11 @@ class FinlightBackupAgent : BackupAgentHelper() {
         private const val SNAPSHOT_FILE_NAME = DataExportService.SNAPSHOT_FILE_NAME
         private const val FILES_BACKUP_KEY = "finlight_files"
         private const val SNAPSHOT_TIMEOUT_MS = 30_000L
+        private const val SETTING_READ_TIMEOUT_MS = 5_000L
     }
+
+    @VisibleForTesting
+    internal var settingReadTimeoutMs: Long = SETTING_READ_TIMEOUT_MS
 
     override fun onCreate() {
         super.onCreate()
@@ -48,6 +55,7 @@ class FinlightBackupAgent : BackupAgentHelper() {
     }
 
     override fun onFullBackup(data: FullBackupDataOutput?) {
+        if (isCloudBackupOptedOut("onFullBackup", isDeviceToDeviceTransfer(data))) return
         performBackupWithSnapshot("onFullBackup") {
             super.onFullBackup(data)
         }
@@ -58,9 +66,46 @@ class FinlightBackupAgent : BackupAgentHelper() {
         data: BackupDataOutput?,
         newState: ParcelFileDescriptor?,
     ) {
+        if (isCloudBackupOptedOut("onBackup", isDeviceToDeviceTransfer(data))) return
         performBackupWithSnapshot("onBackup") {
             super.onBackup(oldState, data, newState)
         }
+    }
+
+    private fun isDeviceToDeviceTransfer(data: FullBackupDataOutput?): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            data != null &&
+            data.transportFlags and BackupAgent.FLAG_DEVICE_TO_DEVICE_TRANSFER != 0
+
+    private fun isDeviceToDeviceTransfer(data: BackupDataOutput?): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            data != null &&
+            data.transportFlags and BackupAgent.FLAG_DEVICE_TO_DEVICE_TRANSFER != 0
+
+    /** True when this run is a cloud backup and the user turned Automatic Daily Backup off. */
+    private fun isCloudBackupOptedOut(
+        label: String,
+        isDeviceTransfer: Boolean,
+    ): Boolean {
+        if (isDeviceTransfer) return false
+        val enabled: Boolean? =
+            try {
+                runBlocking {
+                    withTimeoutOrNull(settingReadTimeoutMs) {
+                        ServiceLocator.provideBackupSettingsRepository(applicationContext).getAutoBackupEnabled().first()
+                    }
+                }
+            } catch (e: Exception) {
+                SecureLog.e(TAG, "$label: Failed to read automatic backup setting", e)
+                true
+            }
+        if (enabled == null) {
+            SecureLog.e(TAG, "$label: Timed out reading automatic backup setting")
+        }
+        if (enabled == false) {
+            SecureLog.i(TAG, "$label: Automatic backup is off; skipping cloud backup.")
+        }
+        return enabled == false
     }
 
     private fun performBackupWithSnapshot(
