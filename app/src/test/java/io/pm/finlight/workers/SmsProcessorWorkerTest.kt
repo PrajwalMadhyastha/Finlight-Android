@@ -902,6 +902,30 @@ class SmsProcessorWorkerTest : BaseViewModelTest() {
         }
 
     @Test
+    fun `expired international trip saves unconverted because processor checks run time`() =
+        runTest {
+            setupTravelMode(endDate = System.currentTimeMillis() - 1_000L, homeCurrency = "INR")
+
+            val txn =
+                createPotentialTransaction(
+                    smsSender = "AM-HDFCBK",
+                    merchantName = "Starbucks",
+                    originalMessage = "Spent 100 USD at Starbucks",
+                    sourceSmsHash = "hashExpiredTrip",
+                    detectedCurrencyCode = "USD",
+                )
+            coEvery { SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any()) } returns ParseResult.Success(txn)
+
+            val result = buildWorker("AM-HDFCBK", "Spent 100 USD at Starbucks").doWork()
+
+            assertEquals(ListenableWorker.Result.success(), result)
+            val captor = slot<Transaction>()
+            coVerify { mockTransactionRepo.insertTransactionWithTags(capture(captor), any()) }
+            assertNull(captor.captured.currencyCode)
+            assertEquals(100.0, captor.captured.amount, 0.001)
+        }
+
+    @Test
     fun `auto-link fixed bill with null recurringRuleId does not update rule`() =
         runTest {
             val savedTxn = createTestTransaction(id = 10, amount = 149.0, date = 100L)

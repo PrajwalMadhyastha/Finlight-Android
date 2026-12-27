@@ -26,6 +26,8 @@ import io.pm.finlight.SmsMessage
 import io.pm.finlight.SmsParser
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.domain.usecase.ResolveTravelModeTagUseCase
+import io.pm.finlight.domain.usecase.SmsCurrencyRoute
+import io.pm.finlight.domain.usecase.SmsCurrencyRouter
 import io.pm.finlight.ml.MlModelFactory
 import io.pm.finlight.ml.NerExtractor
 import io.pm.finlight.ml.SmsClassifier
@@ -158,8 +160,9 @@ class SmsCatchupWorker(
             val smsParseTemplateProvider =
                 SmsProviderHelper.createPreCachedSmsParseTemplateProvider(allTemplates, templatesBySignature)
 
-            // Load travel settings once for the entire scan batch.
+            // Load travel settings and home currency once for the entire scan batch.
             val travelSettings = settingsRepository.getCurrentTravelModeSettings()
+            val homeCurrency = settingsRepository.getHomeCurrency().first()
 
             // Track hashes we save during this run so we don't double-save within one batch.
             val savedHashesThisRun = mutableSetOf<String>()
@@ -243,10 +246,23 @@ class SmsCatchupWorker(
                         continue
                     }
 
+                    val route =
+                        SmsCurrencyRouter.route(
+                            potentialTxn = potentialTxn,
+                            travelSettings = travelSettings,
+                            homeCurrency = homeCurrency,
+                            atMillis = potentialTxn.date,
+                        )
+                    if (route == SmsCurrencyRoute.Unresolved) {
+                        SecureLog.d(tag, "Skipping unresolved currency SMS during international trip.")
+                        continue
+                    }
+
                     // Save silently — no notifications for catch-up transactions.
                     val newId =
                         saver.resolveAndSaveTransaction(
                             potentialTxn = potentialTxn,
+                            isForeign = route == SmsCurrencyRoute.Foreign,
                             travelSettings = travelSettings,
                             source = "Auto-Recovered",
                         )

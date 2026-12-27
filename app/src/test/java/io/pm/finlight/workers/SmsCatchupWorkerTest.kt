@@ -27,12 +27,14 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import io.pm.finlight.core.NerEntity
+import io.pm.finlight.utils.NotificationHelper
 import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.utils.throwingPreferencesDataStore
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -151,6 +153,9 @@ class SmsCatchupWorkerTest : BaseViewModelTest() {
         mockkObject(MlModelFactory)
         every { MlModelFactory.getClassifier(any()) } returns mockClassifier
         every { MlModelFactory.getNerExtractor(any()) } returns mockNerExtractor
+
+        mockkObject(NotificationHelper)
+        every { NotificationHelper.showTravelModeSmsNotification(any(), any(), any()) } just runs
 
         mockkObject(SmsParser)
         every { SmsParser.computeLegacySmsHash(any(), any()) } answers { callOriginal() }
@@ -931,5 +936,159 @@ class SmsCatchupWorkerTest : BaseViewModelTest() {
 
             assertEquals(ListenableWorker.Result.success(), result)
             coVerify(exactly = 0) { smsRepository.fetchAllSms(any(), any()) }
+        }
+
+    private val hourMs = 60L * 60 * 1000L
+
+    private fun stubTrip(
+        now: Long,
+        tripType: TripType = TripType.INTERNATIONAL,
+        startOffsetMs: Long = -10L * 24 * hourMs,
+        endOffsetMs: Long = 10L * 24 * hourMs,
+    ) {
+        val settings =
+            TravelModeSettings(
+                isEnabled = true,
+                tripName = "Abroad",
+                tripType = tripType,
+                startDate = now + startOffsetMs,
+                endDate = now + endOffsetMs,
+                currencyCode = "USD",
+                conversionRate = 80f,
+            )
+        coEvery { anyConstructed<SettingsRepository>().getCurrentTravelModeSettings() } returns settings
+    }
+
+    private fun stubMissedSms(
+        detectedCurrencyCode: String?,
+        smsDate: Long,
+    ) {
+        val sms = SmsMessage(10L, "AM-HDFCBK", "Spent 50 at CoffeeShop", smsDate)
+        coEvery { smsRepository.fetchAllSms(any(), any()) } returns listOf(sms)
+        val parsed =
+            PotentialTransaction(
+                sourceSmsId = 10L,
+                smsSender = "AM-HDFCBK",
+                amount = 50.0,
+                transactionType = "expense",
+                merchantName = "CoffeeShop",
+                originalMessage = sms.body,
+                sourceSmsHash = "travel_hash",
+                detectedCurrencyCode = detectedCurrencyCode,
+                date = smsDate,
+            )
+        coEvery { SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any()) } returns ParseResult.Success(parsed)
+    }
+
+    /** Runs catch-up and returns the single saved transaction, or null when nothing was inserted. */
+    private suspend fun runCatchupCapturingInsert(): Transaction? {
+        val captor = slot<Transaction>()
+        coEvery { transactionWriteDao.insert(capture(captor)) } returns 42L
+
+        val result = TestListenableWorkerBuilder<SmsCatchupWorker>(context).build().doWork()
+
+        assertEquals(ListenableWorker.Result.success(), result)
+        return if (captor.isCaptured) captor.captured else null
+    }
+
+    private fun assertSavedConverted(saved: Transaction?) {
+        assertNotNull(saved)
+        assertEquals("USD", saved!!.currencyCode)
+        assertEquals(4000.0, saved.amount, 0.001)
+        assertEquals(50.0, saved.originalAmount)
+        assertEquals(80.0, saved.conversionRate)
+        assertEquals("Auto-Recovered", saved.source)
+    }
+
+    private fun assertSavedUnconverted(saved: Transaction?) {
+        assertNotNull(saved)
+        assertNull(saved!!.currencyCode)
+        assertEquals(50.0, saved.amount, 0.001)
+    }
+
+    private fun assertNothingSavedOrNotified(saved: Transaction?) {
+        assertNull(saved)
+        coVerify(exactly = 0) { transactionWriteDao.insert(any()) }
+        verify(exactly = 0) { NotificationHelper.showTravelModeSmsNotification(any(), any(), any()) }
+    }
+
+    @Test
+    fun `international trip saves missed SMS detected in travel currency as converted`() =
+        runTest {
+            val now = System.currentTimeMillis()
+            stubTrip(now)
+            stubMissedSms(detectedCurrencyCode = "USD", smsDate = now - hourMs)
+
+            assertSavedConverted(runCatchupCapturingInsert())
+        }
+
+    @Test
+    fun `international trip saves missed SMS detected in home currency unconverted`() =
+        runTest {
+            val now = System.currentTimeMillis()
+            stubTrip(now)
+            stubMissedSms(detectedCurrencyCode = "INR", smsDate = now - hourMs)
+
+            assertSavedUnconverted(runCatchupCapturingInsert())
+        }
+
+    @Test
+    fun `international trip does not save or notify for SMS with null currency`() =
+        runTest {
+            val now = System.currentTimeMillis()
+            stubTrip(now)
+            stubMissedSms(detectedCurrencyCode = null, smsDate = now - hourMs)
+
+            assertNothingSavedOrNotified(runCatchupCapturingInsert())
+        }
+
+    @Test
+    fun `international trip does not save or notify for third currency SMS`() =
+        runTest {
+            val now = System.currentTimeMillis()
+            stubTrip(now)
+            stubMissedSms(detectedCurrencyCode = "EUR", smsDate = now - hourMs)
+
+            assertNothingSavedOrNotified(runCatchupCapturingInsert())
+        }
+
+    @Test
+    fun `ended but uncleared trip does not save SMS dated inside trip with null currency`() =
+        runTest {
+            val now = System.currentTimeMillis()
+            stubTrip(now, endOffsetMs = -24L * hourMs)
+            stubMissedSms(detectedCurrencyCode = null, smsDate = now - 30L * hourMs)
+
+            assertNothingSavedOrNotified(runCatchupCapturingInsert())
+        }
+
+    @Test
+    fun `ended but uncleared trip converts SMS dated inside trip in travel currency`() =
+        runTest {
+            val now = System.currentTimeMillis()
+            stubTrip(now, endOffsetMs = -24L * hourMs)
+            stubMissedSms(detectedCurrencyCode = "USD", smsDate = now - 30L * hourMs)
+
+            assertSavedConverted(runCatchupCapturingInsert())
+        }
+
+    @Test
+    fun `international trip saves SMS dated before trip start as home currency`() =
+        runTest {
+            val now = System.currentTimeMillis()
+            stubTrip(now, startOffsetMs = -10L * hourMs, endOffsetMs = 24L * hourMs)
+            stubMissedSms(detectedCurrencyCode = null, smsDate = now - 20L * hourMs)
+
+            assertSavedUnconverted(runCatchupCapturingInsert())
+        }
+
+    @Test
+    fun `domestic trip saves missed SMS unconverted`() =
+        runTest {
+            val now = System.currentTimeMillis()
+            stubTrip(now, tripType = TripType.DOMESTIC)
+            stubMissedSms(detectedCurrencyCode = null, smsDate = now - hourMs)
+
+            assertSavedUnconverted(runCatchupCapturingInsert())
         }
 }

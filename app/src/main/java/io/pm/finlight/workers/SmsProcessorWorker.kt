@@ -24,15 +24,15 @@ import io.pm.finlight.SmsMessage
 import io.pm.finlight.SmsParser
 import io.pm.finlight.Transaction
 import io.pm.finlight.TransactionType
-import io.pm.finlight.TripType
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.domain.usecase.ResolveTravelModeTagUseCase
+import io.pm.finlight.domain.usecase.SmsCurrencyRoute
+import io.pm.finlight.domain.usecase.SmsCurrencyRouter
 import io.pm.finlight.ml.MlModelFactory
 import io.pm.finlight.utils.NotificationHelper
 import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.utils.SmsProviderHelper
 import io.pm.finlight.utils.SmsTransactionSaver
-import java.util.Date
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
@@ -174,26 +174,27 @@ class SmsProcessorWorker(
             // --- Travel mode routing ---
             val travelSettings = settingsRepository.getCurrentTravelModeSettings()
             val homeCurrency = settingsRepository.getHomeCurrency().first()
-            val isTravelModeActive =
-                travelSettings?.isEnabled == true &&
-                    Date().time in travelSettings.startDate..travelSettings.endDate
-
             val newTransactionId: Long? =
-                if (isTravelModeActive &&
-                    travelSettings.tripType == TripType.INTERNATIONAL
-                ) {
-                    when (potentialTxn.detectedCurrencyCode) {
-                        travelSettings.currencyCode ->
+                if (travelSettings == null) {
+                    saver.resolveAndSaveTransaction(potentialTxn, isForeign = false, travelSettings = null)
+                } else {
+                    when (
+                        SmsCurrencyRouter.route(
+                            potentialTxn = potentialTxn,
+                            travelSettings = travelSettings,
+                            homeCurrency = homeCurrency,
+                            atMillis = System.currentTimeMillis(),
+                        )
+                    ) {
+                        SmsCurrencyRoute.Foreign ->
                             saver.resolveAndSaveTransaction(potentialTxn, isForeign = true, travelSettings = travelSettings)
-                        homeCurrency ->
+                        SmsCurrencyRoute.Home ->
                             saver.resolveAndSaveTransaction(potentialTxn, isForeign = false, travelSettings = travelSettings)
-                        else -> {
+                        SmsCurrencyRoute.Unresolved -> {
                             NotificationHelper.showTravelModeSmsNotification(context, potentialTxn, travelSettings)
                             null
                         }
                     }
-                } else {
-                    saver.resolveAndSaveTransaction(potentialTxn, isForeign = false, travelSettings = travelSettings)
                 }
 
             newTransactionId ?: return Result.success()
