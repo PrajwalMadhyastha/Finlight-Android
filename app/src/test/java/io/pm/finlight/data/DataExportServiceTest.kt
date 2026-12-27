@@ -24,6 +24,8 @@ import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.utils.arrangePendingRestore
 import io.pm.finlight.utils.assertSnapshotBytes
 import io.pm.finlight.utils.clearPendingRestore
+import io.pm.finlight.utils.csvDetails
+import io.pm.finlight.utils.exportCsvString
 import io.pm.finlight.utils.stubFirstLaunchState
 import io.pm.finlight.utils.unimportedSnapshotFiles
 import io.pm.finlight.data.db.dao.*
@@ -2921,49 +2923,13 @@ class DataExportServiceTest : BaseViewModelTest() {
 
     // --- Issue #519 F2: text cells that start with a formula trigger are exported as literal text ---
 
-    private fun csvDetails(
-        id: Int,
-        description: String,
-        account: String? = "Savings",
-        category: String? = "Food",
-        notes: String? = null,
-        isSplit: Boolean = false,
-    ) = TransactionDetails(
-        transaction =
-            Transaction(
-                id = id,
-                description = description,
-                amount = 150.0,
-                date = 1672531200000L,
-                accountId = 1,
-                categoryId = 1,
-                notes = notes,
-                isSplit = isSplit,
-                transactionType = TransactionType.EXPENSE,
-                isExcluded = false,
-            ),
-        images = emptyList(),
-        accountName = account,
-        categoryName = category,
-        categoryIconKey = null,
-        categoryColorKey = null,
-        tagNames = null,
-    )
-
     /** Exports [rows] as CSV and returns every data row split into cells (no field in these tests contains a comma). */
     private suspend fun exportCsvCells(
         vararg rows: TransactionDetails,
         tags: Map<Int, List<String>> = emptyMap(),
         splits: Map<Int, List<SplitTransactionDetails>> = emptyMap(),
     ): List<List<String>> {
-        coEvery { transactionQueryDao.getAllTransactions() } returns flowOf(rows.toList())
-        rows.forEach { row ->
-            val id = row.transaction.id
-            coEvery { transactionQueryDao.getTagsForTransactionSimple(id) } returns
-                tags[id].orEmpty().mapIndexed { index, name -> Tag(id = index + 1, name = name) }
-            coEvery { splitTransactionDao.getSplitsForParentSimple(id) } returns splits[id].orEmpty()
-        }
-        val csv = DataExportService.exportToCsvString(context)!!
+        val csv = exportCsvString(context, transactionQueryDao, splitTransactionDao, *rows, tags = tags, splits = splits)
         return csv.split("\n").drop(1).filter { it.isNotEmpty() }.map { it.split(',') }
     }
 
@@ -3035,6 +3001,34 @@ class DataExportServiceTest : BaseViewModelTest() {
 
         cases.forEach { (input, expected) ->
             assertEquals(expected, DataExportService.restoreCsvFormulaField(input), "input=$input")
+        }
+    }
+
+    @Test
+    fun `decodeCsvField unescapes only quoted cells and then restores formula fields`() {
+        val cases =
+            mapOf(
+                "\"'-paid \"\"cash\"\"\"" to "-paid \"cash\"",
+                "\"Dinner at \"\"Joe's\"\"\"" to "Dinner at \"Joe's\"",
+                "\"''=x\"\"y\"" to "'=x\"y",
+                "\"'\ta \"\"b\"\"\"" to "\ta \"b\"",
+                "\"Coffee, large\"" to "Coffee, large",
+                " \"a\"\"b\" " to "a\"b",
+                "\"\"\"\"" to "\"",
+                "\"x\"\"\"" to "x\"",
+                "\"\"" to "",
+                "a\"\"b" to "a\"\"b",
+                "abc\"" to "abc\"",
+                "\"abc" to "\"abc",
+                "\"" to "\"",
+                " 'Tis " to "'Tis",
+                "'=x" to "=x",
+                "plain" to "plain",
+                "" to "",
+            )
+
+        cases.forEach { (input, expected) ->
+            assertEquals(expected, DataExportService.decodeCsvField(input), "input=$input")
         }
     }
 }
