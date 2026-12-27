@@ -11,6 +11,8 @@ import androidx.compose.ui.test.onNodeWithText
 import io.pm.finlight.Transaction
 import io.pm.finlight.TransactionDetails
 import io.pm.finlight.TransactionType
+import io.pm.finlight.TripType
+import io.pm.finlight.data.db.dao.TripWithStats
 import io.pm.finlight.ui.screens.transactiondetail.TransactionSpotlightHeader
 import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
 import org.junit.Assert.assertEquals
@@ -104,6 +106,21 @@ fun privacyTestTransaction(
     notes = null,
     transactionType = type,
 )
+
+/** Shared sample domestic trip ("Goa Trip", trip 1, tag 10) for travel UI tests. */
+fun sampleTripWithStats(transactionCount: Int = 4) =
+    TripWithStats(
+        tripId = 1,
+        tripName = "Goa Trip",
+        startDate = 1700000000000L,
+        endDate = 1700400000000L,
+        totalSpend = 18500.5,
+        transactionCount = transactionCount,
+        tagId = 10,
+        tripType = TripType.DOMESTIC,
+        currencyCode = null,
+        conversionRate = null,
+    )
 
 /** Wraps [transaction] in [TransactionDetails] with a fixed account/category for UI tests. */
 fun privacyTestDetails(

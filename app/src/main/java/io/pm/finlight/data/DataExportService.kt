@@ -985,6 +985,18 @@ object DataExportService {
         return if (rest.length < field.length && needsFormulaNeutralising(rest)) rest else field
     }
 
+    /**
+     * Decodes one cell of a Finlight CSV row: the exact inverse of [escapeCsvField]. Trims the raw cell; when it is
+     * quoted (starts and ends with `"`, length >= 2) strips the outer quotes and turns every `""` into `"`; then
+     * applies [restoreCsvFormulaField]. Unquoted cells are not unescaped.
+     */
+    internal fun decodeCsvField(rawCell: String): String {
+        val trimmed = rawCell.trim()
+        val isQuoted = trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')
+        val unquoted = if (isQuoted) trimmed.substring(1, trimmed.length - 1).replace("\"\"", "\"") else trimmed
+        return restoreCsvFormulaField(unquoted)
+    }
+
     private fun escapeCsvField(field: String): String {
         val safe = neutraliseCsvFormula(field)
         if (safe.contains(",") || safe.contains("\"") || safe.contains("\n") || safe.contains("\r")) {

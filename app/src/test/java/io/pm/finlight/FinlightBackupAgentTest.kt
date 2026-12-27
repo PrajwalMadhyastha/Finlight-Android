@@ -1,7 +1,9 @@
 package io.pm.finlight
 
+import android.app.backup.BackupAgent
 import android.app.backup.BackupDataInput
 import android.app.backup.BackupDataOutput
+import android.app.backup.FullBackupDataOutput
 import android.content.Context
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -20,6 +22,7 @@ import io.pm.finlight.utils.clearPendingRestore
 import io.pm.finlight.utils.stubEmptyBackupExport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.TestDispatcher
@@ -144,9 +147,7 @@ class FinlightBackupAgentTest {
         invokeBackup: () -> Unit,
     ) {
         coEvery { DataExportService.createBackupSnapshot(any()) } throws error
-        coEvery { mockBackupSettingsRepository.getAutoBackupNotificationEnabled() } returns flowOf(true)
-        mockkObject(NotificationHelper)
-        every { NotificationHelper.showAutoBackupNotification(any(), any()) } just runs
+        stubBackupNotifications(enabled = true)
 
         invokeBackup()
 
@@ -174,8 +175,57 @@ class FinlightBackupAgentTest {
         coEvery { DataExportService.createBackupSnapshot(any()) } returns true
 
         mockBackupSettingsRepository = mockk(relaxed = true)
+        every { mockBackupSettingsRepository.getAutoBackupEnabled() } returns flowOf(true)
         coEvery { mockBackupSettingsRepository.saveLastBackupTimestamp(any()) } just runs
         ServiceLocator.setBackupSettingsRepository(mockBackupSettingsRepository)
+    }
+
+    private fun stubBackupNotifications(enabled: Boolean) {
+        every { mockBackupSettingsRepository.getAutoBackupNotificationEnabled() } returns flowOf(enabled)
+        mockkObject(NotificationHelper)
+        every { NotificationHelper.showAutoBackupNotification(any(), any()) } just runs
+    }
+
+    private fun arrangeAutoBackup(enabled: Boolean) {
+        every { mockBackupSettingsRepository.getAutoBackupEnabled() } returns flowOf(enabled)
+        stubBackupNotifications(enabled = true)
+    }
+
+    private fun fullBackupOutput(flags: Int): FullBackupDataOutput =
+        mockk<FullBackupDataOutput>(relaxed = true).also { every { it.transportFlags } returns flags }
+
+    private fun keyValueOutput(flags: Int): BackupDataOutput =
+        mockk<BackupDataOutput>(relaxed = true).also { every { it.transportFlags } returns flags }
+
+    private fun assertBackupOutcome(
+        label: String,
+        expectedCalls: Int,
+        expectSkippedLog: Boolean,
+    ) {
+        coVerify(exactly = expectedCalls) { DataExportService.createBackupSnapshot(any()) }
+        coVerify(exactly = expectedCalls) { mockBackupSettingsRepository.saveLastBackupTimestamp(any()) }
+        verify(exactly = expectedCalls) { NotificationHelper.showAutoBackupNotification(any(), any()) }
+        val logs = ShadowLog.getLogsForTag("FinlightBackup")
+        assertFalse(
+            "$label must not log system backup helper failure",
+            logs.any { it.type == Log.ERROR && it.msg.contains("$label: System backup helper failed") },
+        )
+        assertEquals(
+            "$label skip log presence mismatch",
+            expectSkippedLog,
+            logs.any { it.type == Log.INFO && it.msg == "$label: Automatic backup is off; skipping cloud backup." },
+        )
+    }
+
+    private fun assertCloudBackupSkipped(label: String) =
+        assertBackupOutcome(label, expectedCalls = 0, expectSkippedLog = true)
+
+    private fun assertBackupRan(label: String) =
+        assertBackupOutcome(label, expectedCalls = 1, expectSkippedLog = false)
+
+    private fun assertTransferRan(label: String) {
+        assertBackupRan(label)
+        verify(exactly = 0) { mockBackupSettingsRepository.getAutoBackupEnabled() }
     }
 
     @After
@@ -205,6 +255,121 @@ class FinlightBackupAgentTest {
     }
 
     @Test
+    fun `onFullBackup skips snapshot transport timestamp and notification for a cloud backup when automatic backup is off`() =
+        runTest {
+            arrangeAutoBackup(enabled = false)
+
+            agent.onFullBackup(null)
+
+            assertCloudBackupSkipped("onFullBackup")
+        }
+
+    @Test
+    fun `onFullBackup still skips a cloud backup with non-D2D transport flags when automatic backup is off`() =
+        runTest {
+            arrangeAutoBackup(enabled = false)
+
+            agent.onFullBackup(fullBackupOutput(BackupAgent.FLAG_CLIENT_SIDE_ENCRYPTION_ENABLED))
+
+            assertCloudBackupSkipped("onFullBackup")
+        }
+
+    @Test
+    fun `onFullBackup runs the full phone-to-phone transfer when automatic backup is off even with other transport flags set`() =
+        runTest {
+            arrangeAutoBackup(enabled = false)
+
+            agent.onFullBackup(
+                fullBackupOutput(
+                    BackupAgent.FLAG_DEVICE_TO_DEVICE_TRANSFER or BackupAgent.FLAG_CLIENT_SIDE_ENCRYPTION_ENABLED,
+                ),
+            )
+
+            assertTransferRan("onFullBackup")
+        }
+
+    @Test
+    fun `onFullBackup backs up when the automatic backup setting cannot be read`() =
+        runTest {
+            arrangeAutoBackup(enabled = false)
+            every { mockBackupSettingsRepository.getAutoBackupEnabled() } returns
+                flow { throw IllegalStateException("prefs unavailable") }
+
+            agent.onFullBackup(fullBackupOutput(0))
+
+            assertBackupRan("onFullBackup")
+            assertTrue(
+                ShadowLog.getLogsForTag("FinlightBackup")
+                    .any { it.type == Log.ERROR && it.msg == "onFullBackup: Failed to read automatic backup setting" },
+            )
+        }
+
+    @Test
+    fun `onFullBackup backs up when reading the automatic backup setting times out`() =
+        runTest {
+            arrangeAutoBackup(enabled = false)
+            every { mockBackupSettingsRepository.getAutoBackupEnabled() } returns
+                flow { awaitCancellation() }
+            agent.settingReadTimeoutMs = 50L
+
+            agent.onFullBackup(fullBackupOutput(0))
+
+            assertBackupRan("onFullBackup")
+            assertTrue(
+                ShadowLog.getLogsForTag("FinlightBackup")
+                    .any { it.type == Log.ERROR && it.msg == "onFullBackup: Timed out reading automatic backup setting" },
+            )
+        }
+
+    @Test
+    fun `onBackup skips a cloud backup when automatic backup is off`() =
+        runTest {
+            arrangeAutoBackup(enabled = false)
+
+            agent.onBackup(null, null, null)
+
+            assertCloudBackupSkipped("onBackup")
+        }
+
+    @Test
+    fun `onBackup skips a key-value cloud backup with non-D2D flags when automatic backup is off`() =
+        runTest {
+            arrangeAutoBackup(enabled = false)
+
+            agent.onBackup(null, keyValueOutput(BackupAgent.FLAG_CLIENT_SIDE_ENCRYPTION_ENABLED), null)
+
+            assertCloudBackupSkipped("onBackup")
+        }
+
+    @Test
+    fun `onBackup runs when automatic backup is off and the key-value output reports a phone-to-phone transfer`() =
+        runTest {
+            arrangeAutoBackup(enabled = false)
+
+            withTempStatePfds { oldPfd, newPfd ->
+                agent.onBackup(oldPfd, keyValueOutput(BackupAgent.FLAG_DEVICE_TO_DEVICE_TRANSFER), newPfd)
+            }
+
+            assertTransferRan("onBackup")
+        }
+
+    @Test
+    @Config(sdk = [Build.VERSION_CODES.O_MR1])
+    fun `backup callbacks treat every run as cloud below API 28`() =
+        runTest {
+            arrangeAutoBackup(enabled = false)
+
+            agent.onFullBackup(mockk<FullBackupDataOutput>(relaxed = true))
+            assertCloudBackupSkipped("onFullBackup")
+
+            clearMocks(DataExportService, mockBackupSettingsRepository, NotificationHelper, answers = false)
+            ShadowLog.clear()
+
+            agent.onBackup(null, mockk<BackupDataOutput>(relaxed = true), null)
+            assertCloudBackupSkipped("onBackup")
+        }
+
+    @Test
     fun `onFullBackup refreshes snapshot saves timestamp and invokes notification when enabled`() =
         runTest {
             coEvery { mockBackupSettingsRepository.getAutoBackupNotificationEnabled() } returns flowOf(true)
@@ -216,6 +381,8 @@ class FinlightBackupAgentTest {
             val mockOutput = mockk<android.app.backup.FullBackupDataOutput>(relaxed = true)
 
             agent.onFullBackup(mockOutput)
+
+            verify(exactly = 1) { mockBackupSettingsRepository.getAutoBackupEnabled() }
 
             coVerify(exactly = 1) { DataExportService.createBackupSnapshot(any()) }
             coVerify(exactly = 1) { mockBackupSettingsRepository.saveLastBackupTimestamp(capture(timestampCaptor)) }

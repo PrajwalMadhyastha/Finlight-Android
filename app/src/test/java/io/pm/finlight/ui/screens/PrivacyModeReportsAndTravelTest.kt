@@ -21,8 +21,6 @@ import io.pm.finlight.MerchantSpendingSummary
 import io.pm.finlight.MonthlySummaryItem
 import io.pm.finlight.TestApplication
 import io.pm.finlight.TransactionType
-import io.pm.finlight.TripType
-import io.pm.finlight.data.db.dao.TripWithStats
 import io.pm.finlight.data.model.SpendingAnalysisItem
 import io.pm.finlight.data.model.TimePeriod
 import io.pm.finlight.di.ServiceLocator
@@ -32,6 +30,7 @@ import io.pm.finlight.ui.assertTextsAbsent
 import io.pm.finlight.ui.currencyViewModelStub
 import io.pm.finlight.ui.privacyTestDetails
 import io.pm.finlight.ui.privacyTestTransaction
+import io.pm.finlight.ui.sampleTripWithStats
 import io.pm.finlight.ui.setThemedContent
 import io.pm.finlight.ui.viewmodel.AnalysisUiState
 import io.pm.finlight.ui.viewmodel.AnalysisViewModel
@@ -57,19 +56,7 @@ class PrivacyModeReportsAndTravelTest {
 
     private val navController: NavController = mockk(relaxed = true)
 
-    private val sampleTrip =
-        TripWithStats(
-            tripId = 1,
-            tripName = "Goa Trip",
-            startDate = 1700000000000L,
-            endDate = 1700400000000L,
-            totalSpend = 18500.5,
-            transactionCount = 4,
-            tagId = 10,
-            tripType = TripType.DOMESTIC,
-            currencyCode = null,
-            conversionRate = null,
-        )
+    private val sampleTrip = sampleTripWithStats()
 
     @After
     fun tearDown() {

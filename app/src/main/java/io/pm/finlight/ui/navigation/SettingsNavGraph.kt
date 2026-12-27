@@ -8,6 +8,7 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import androidx.navigation.navDeepLink
+import io.pm.finlight.TransactionViewModel
 import io.pm.finlight.di.FinlightViewModelFactory
 import io.pm.finlight.ui.BottomNavItem
 import io.pm.finlight.ui.screens.CsvValidationScreen
@@ -129,10 +130,13 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavController) {
     ) { backStackEntry ->
         val tripId = backStackEntry.arguments?.getInt("tripId") ?: 0
         val tagId = backStackEntry.arguments?.getInt("tagId") ?: 0
+        // Activity-scoped so category taps reach the instance MainAppScaffold observes for the category sheet.
+        val transactionViewModel: TransactionViewModel = resolveActivityViewModel()
         TripDetailScreen(
             navController = navController,
             tripId = tripId,
             tagId = tagId,
+            transactionViewModel = transactionViewModel,
         )
     }
 

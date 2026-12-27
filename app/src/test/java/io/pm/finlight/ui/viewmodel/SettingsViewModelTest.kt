@@ -19,12 +19,16 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.cash.turbine.test
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import io.pm.finlight.*
 import io.pm.finlight.data.DataExportService
 import io.pm.finlight.data.TransactionRunner
+import io.pm.finlight.data.db.AppDatabase
+import io.pm.finlight.data.db.dao.TransactionQueryDao
 import io.pm.finlight.data.health.DatabaseHealthChecker
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.domain.usecase.AutoSaveSmsTransactionUseCase
@@ -34,6 +38,8 @@ import io.pm.finlight.ui.theme.AppTheme
 import io.pm.finlight.utils.IWorkScheduler
 import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.utils.TestDispatcherProvider
+import io.pm.finlight.utils.csvDetails
+import io.pm.finlight.utils.exportCsvString
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -334,17 +340,34 @@ class SettingsViewModelTest : BaseViewModelTest() {
     private suspend fun TestScope.validateCsv(
         csvContent: String,
         accounts: List<Account> = listOf(Account(1, "Savings", "Bank")),
+        categories: List<Category> = listOf(Category(1, "Food", "", "")),
     ): CsvValidationReport {
         val mockUri: Uri = Uri.parse("content://test/test.csv")
         shadowOf(applicationContext.contentResolver).registerInputStream(mockUri, ByteArrayInputStream(csvContent.toByteArray()))
         `when`(accountRepository.getAllAccountsSnapshot()).thenReturn(accounts)
-        `when`(categoryRepository.getAllCategoriesSnapshot()).thenReturn(listOf(Category(1, "Food", "", "")))
+        `when`(categoryRepository.getAllCategoriesSnapshot()).thenReturn(categories)
         initializeViewModel()
 
         viewModel.validateCsvFile(mockUri)
         advanceUntilIdle()
 
         return viewModel.csvValidationReport.filterNotNull().first()
+    }
+
+    /** Exports [rows] through the real [DataExportService.exportToCsvString] using mocked DAOs. */
+    private suspend fun exportFinlightCsv(
+        vararg rows: TransactionDetails,
+        tags: Map<Int, List<String>> = emptyMap(),
+        splits: Map<Int, List<SplitTransactionDetails>> = emptyMap(),
+    ): String {
+        val db = mockk<AppDatabase>()
+        val transactionQueryDao = mockk<TransactionQueryDao>(relaxed = true)
+        val splitTransactionDao = mockk<SplitTransactionDao>(relaxed = true)
+        mockkObject(AppDatabase)
+        every { AppDatabase.getInstance(any()) } returns db
+        every { db.transactionQueryDao() } returns transactionQueryDao
+        every { db.splitTransactionDao() } returns splitTransactionDao
+        return exportCsvString(applicationContext, transactionQueryDao, splitTransactionDao, *rows, tags = tags, splits = splits)
     }
 
     @Test
@@ -364,6 +387,173 @@ class SettingsViewModelTest : BaseViewModelTest() {
             assertEquals("@acct", row.rowData[7])
             assertEquals("-paid in cash", row.rowData[8])
             assertEquals("'Tis", row.rowData[10])
+        }
+
+    @Test
+    fun `validateCsvFile restores quoted values from a real CSV export and matches existing names containing quotes`() =
+        runTest {
+            val quotedAccount = Account(1, "My \"Main\" Acct", "Bank")
+            val savingsAccount = Account(2, "Savings", "Bank")
+            val quotedCategory = Category(1, "Food \"Out\"", "", "")
+            val foodCategory = Category(2, "Food", "", "")
+            val accounts = listOf(quotedAccount, savingsAccount)
+            val categories = listOf(quotedCategory, foodCategory)
+            val hyperlinkTag = "=HYPERLINK(\"http://a\",\"b\")"
+            val vipTag = "\"VIP\""
+
+            val row1 =
+                csvDetails(
+                    id = 1,
+                    description = "Dinner at \"Joe's\"",
+                    account = quotedAccount.name,
+                    category = quotedCategory.name,
+                    notes = "-paid \"cash\"",
+                )
+            val row2 =
+                csvDetails(
+                    id = 2,
+                    description = "'Tis",
+                    account = savingsAccount.name,
+                    category = foodCategory.name,
+                    notes = "Coffee, large",
+                )
+            val splitParent = csvDetails(id = 3, description = "Groceries", account = savingsAccount.name, isSplit = true)
+            val splitChild =
+                SplitTransactionDetails(
+                    SplitTransaction(id = 1, parentTransactionId = 3, amount = 150.0, categoryId = 1, notes = "=SUM(\"x\")"),
+                    quotedCategory.name,
+                    null,
+                    null,
+                )
+
+            val csv =
+                exportFinlightCsv(
+                    row1,
+                    row2,
+                    splitParent,
+                    tags = mapOf(1 to listOf(hyperlinkTag, vipTag)),
+                    splits = mapOf(3 to listOf(splitChild)),
+                )
+
+            val report = validateCsv(csv, accounts = accounts, categories = categories)
+
+            assertEquals(4, report.reviewableRows.size)
+            val decoded1 = report.reviewableRows[0]
+            assertEquals(CsvRowStatus.VALID, decoded1.status)
+            assertEquals("Dinner at \"Joe's\"", decoded1.rowData[3])
+            assertEquals("Food \"Out\"", decoded1.rowData[6])
+            assertEquals("My \"Main\" Acct", decoded1.rowData[7])
+            assertEquals("-paid \"cash\"", decoded1.rowData[8])
+            assertEquals("$hyperlinkTag|$vipTag", decoded1.rowData[10])
+
+            val decoded2 = report.reviewableRows[1]
+            assertEquals(CsvRowStatus.VALID, decoded2.status)
+            assertEquals("'Tis", decoded2.rowData[3])
+            assertEquals("Coffee, large", decoded2.rowData[8])
+
+            // Pre-existing: exporter writes literal "Split Transaction" (DataExportService.kt:893) which createReviewableRow does not special-case.
+            val decodedParent = report.reviewableRows[2]
+            assertEquals(CsvRowStatus.NEEDS_CATEGORY_CREATION, decodedParent.status)
+
+            val decodedChild = report.reviewableRows[3]
+            assertEquals(CsvRowStatus.VALID, decodedChild.status)
+            assertEquals("=SUM(\"x\")", decodedChild.rowData[3])
+            assertEquals("Food \"Out\"", decodedChild.rowData[6])
+            assertEquals("=SUM(\"x\")", decodedChild.rowData[8])
+
+            `when`(categoryRepository.findByName(quotedCategory.name)).thenReturn(quotedCategory)
+            `when`(categoryRepository.findByName(foodCategory.name)).thenReturn(foodCategory)
+            `when`(tagRepository.findByName(hyperlinkTag)).thenReturn(Tag(1, hyperlinkTag))
+            `when`(tagRepository.findByName(vipTag)).thenReturn(Tag(2, vipTag))
+            `when`(transactionRepository.insertTransactionWithTags(anyObject(), anyObject())).thenReturn(1L, 2L, 3L)
+
+            viewModel.commitCsvImport(report.reviewableRows)
+            advanceUntilIdle()
+
+            val transactionCaptor = argumentCaptor<Transaction>()
+            val tagsCaptor = argumentCaptor<Set<Tag>>()
+            verify(
+                transactionRepository,
+                org.mockito.Mockito.timeout(5000).times(3),
+            ).insertTransactionWithTags(capture(transactionCaptor), capture(tagsCaptor))
+            val insertedIndex = transactionCaptor.allValues.indexOfFirst { it.description == "Dinner at \"Joe's\"" }
+            assertTrue(insertedIndex >= 0)
+            assertEquals("-paid \"cash\"", transactionCaptor.allValues[insertedIndex].notes)
+            assertEquals(setOf(Tag(1, hyperlinkTag), Tag(2, vipTag)), tagsCaptor.allValues[insertedIndex])
+
+            verify(tagRepository).findByName(hyperlinkTag)
+            verify(tagRepository).findByName(vipTag)
+            verify(tagRepository, never()).insert(anyObject())
+            verify(accountRepository, never()).insert(anyObject())
+            verify(categoryRepository, never()).insert(anyObject())
+
+            val splitsCaptor = argumentCaptor<List<SplitTransaction>>()
+            verify(
+                splitTransactionRepository,
+                org.mockito.Mockito.timeout(5000),
+            ).insertAll(capture(splitsCaptor))
+            val insertedSplit = splitsCaptor.value.single()
+            assertEquals("=SUM(\"x\")", insertedSplit.notes)
+            assertEquals(1, insertedSplit.categoryId)
+
+            // Second round trip: re-export decoded values and validate again; quotes must not double.
+            val round2Row1 =
+                csvDetails(
+                    id = 1,
+                    description = decoded1.rowData[3],
+                    category = decoded1.rowData[6],
+                    account = decoded1.rowData[7],
+                    notes = decoded1.rowData[8],
+                )
+            val round2Row2 =
+                csvDetails(
+                    id = 2,
+                    description = decoded2.rowData[3],
+                    category = decoded2.rowData[6],
+                    account = decoded2.rowData[7],
+                    notes = decoded2.rowData[8],
+                )
+            val round2Parent =
+                csvDetails(
+                    id = 3,
+                    description = decodedParent.rowData[3],
+                    account = decodedParent.rowData[7],
+                    isSplit = true,
+                )
+            val round2Child =
+                SplitTransactionDetails(
+                    SplitTransaction(
+                        id = 1,
+                        parentTransactionId = 3,
+                        amount = 150.0,
+                        categoryId = 1,
+                        notes = decodedChild.rowData[8],
+                    ),
+                    decodedChild.rowData[6],
+                    null,
+                    null,
+                )
+            val csv2 =
+                exportFinlightCsv(
+                    round2Row1,
+                    round2Row2,
+                    round2Parent,
+                    tags =
+                        mapOf(
+                            1 to decoded1.rowData[10].split('|').filter { it.isNotEmpty() },
+                            2 to decoded2.rowData[10].split('|').filter { it.isNotEmpty() },
+                        ),
+                    splits = mapOf(3 to listOf(round2Child)),
+                )
+            val report2 = validateCsv(csv2, accounts = accounts, categories = categories)
+
+            assertEquals(report.reviewableRows.size, report2.reviewableRows.size)
+            listOf(3, 6, 7, 8, 10).forEach { col ->
+                assertEquals(
+                    report.reviewableRows.map { it.rowData[col] },
+                    report2.reviewableRows.map { it.rowData[col] },
+                )
+            }
         }
 
     @Test

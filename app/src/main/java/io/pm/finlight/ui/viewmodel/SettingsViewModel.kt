@@ -819,9 +819,7 @@ class SettingsViewModel(
                 lineNumber++
                 val line = lineIterator.next()
                 val tokens =
-                    line.split(",(?=(?:[^\"]*\"[^\"]*\")*[^\"]*$)".toRegex()).map {
-                        DataExportService.restoreCsvFormulaField(it.trim().removeSurrounding("\""))
-                    }
+                    line.split(",(?=(?:[^\"]*\"[^\"]*\")*[^\"]*$)".toRegex()).map(DataExportService::decodeCsvField)
                 reviewableRows.add(createReviewableRow(lineNumber + 1, tokens, accountsMap, categoriesMap))
             }
         }

@@ -316,6 +316,7 @@ fun DataSettingsScreen(
 
     if (showBackupSuccessDialog) {
         BackupSnapshotSuccessDialog(
+            isAutoBackupEnabled = isAutoBackupEnabled,
             onDismiss = { settingsViewModel.dismissBackupSuccessDialog() },
         )
     }
@@ -441,7 +442,10 @@ fun DataSettingsScreen(
 }
 
 @Composable
-private fun BackupSnapshotSuccessDialog(onDismiss: () -> Unit) {
+private fun BackupSnapshotSuccessDialog(
+    isAutoBackupEnabled: Boolean,
+    onDismiss: () -> Unit,
+) {
     val isThemeDark = MaterialTheme.colorScheme.background.isDark()
     val popupContainerColor = if (isThemeDark) PopupSurfaceDark else PopupSurfaceLight
 
@@ -459,15 +463,22 @@ private fun BackupSnapshotSuccessDialog(onDismiss: () -> Unit) {
         title = { Text("Local Snapshot Created!", color = MaterialTheme.colorScheme.onSurface) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text(
-                    "Your local snapshot is ready. Android Backup has been notified to include your data and settings in your Google backup (receipt photos are excluded from cloud backup and only copied during phone-to-phone transfer).",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    "Please Note: Android controls when backups run. To trigger one now:\n1. Go to your phone's Settings.\n2. Search for 'Backup'.\n3. Tap 'Back up now'.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    lineHeight = 22.sp,
-                )
+                if (isAutoBackupEnabled) {
+                    Text(
+                        "Your local snapshot is ready. Android Backup has been notified to include your data and settings in your Google backup (receipt photos are excluded from cloud backup and only copied during phone-to-phone transfer).",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "Please Note: Android controls when backups run. To trigger one now:\n1. Go to your phone's Settings.\n2. Search for 'Backup'.\n3. Tap 'Back up now'.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = 22.sp,
+                    )
+                } else {
+                    Text(
+                        "Your local snapshot is ready. Automatic Daily Backup is off, so your data and settings are not included in your Google backup. Turn it on to include them (receipt photos are excluded from cloud backup and only copied during phone-to-phone transfer).",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         },
         confirmButton = {

@@ -114,6 +114,9 @@ class TransactionViewModel(
 
     private var areTagsLoadedForCurrentTxn = false
     private var currentTxnIdForTags: Int? = null
+
+    // The detail screen that loaded the tag/SMS state last; only it may clear that state on exit (#552).
+    private var detailScreenOwner: Any? = null
     private var initialTransactionStateForRetroUpdate: Transaction? = null
 
     private val _selectedMonth = MutableStateFlow(Calendar.getInstance())
@@ -315,7 +318,15 @@ class TransactionViewModel(
         }
     }
 
-    fun loadTransactionForDetailScreen(transactionId: Int) {
+    /**
+     * Loads [transactionId] for a detail screen and makes [ownerKey] the owner of the detail tag/SMS state,
+     * so only that screen's [clearDetailScreenState] clears it.
+     */
+    fun loadTransactionForDetailScreen(
+        transactionId: Int,
+        ownerKey: Any = transactionId,
+    ) {
+        detailScreenOwner = ownerKey
         viewModelScope.launch {
             initialTransactionStateForRetroUpdate = transactionRepository.getTransactionById(transactionId).first()
             initialTransactionStateForRetroUpdate?.let {
@@ -980,6 +991,14 @@ class TransactionViewModel(
             areTagsLoadedForCurrentTxn = true
             currentTxnIdForTags = transactionId
         }
+    }
+
+    /** Clears detail tag/SMS state only if [ownerKey] is the detail screen that loaded it last. */
+    fun clearDetailScreenState(ownerKey: Any) {
+        if (detailScreenOwner != ownerKey) return
+        detailScreenOwner = null
+        clearSelectedTags()
+        clearOriginalSms()
     }
 
     fun clearSelectedTags() {

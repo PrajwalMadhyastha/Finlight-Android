@@ -194,7 +194,7 @@ fun AddTransactionScreen(
                     }
                 }
                 viewModel.onAddTransactionDescriptionChanged(initialDataMap["Description"] ?: "")
-                viewModel.onAddTransactionAmountChanged((initialDataMap["Amount"] ?: "").replace(".0", ""))
+                viewModel.onAddTransactionAmountChanged(FormatUtils.csvAmountForEditing(initialDataMap["Amount"] ?: ""))
                 transactionType = initialDataMap["Type"]?.let { TransactionType.fromStringOrNull(it) } ?: TransactionType.EXPENSE
                 val categoryName = initialDataMap["Category"] ?: ""
                 val accountName = initialDataMap["Account"] ?: ""
