@@ -1213,37 +1213,72 @@ class NotificationHelperTest : BaseViewModelTest() {
         assertEquals(expected, notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
     }
 
-    @Test
-    fun `showReimbursedMergeRefusedNotification_replacesMergePrompt`() {
-        val childId = 10
+    private fun assertMergeRefusedReplacesPrompt(
+        childId: Int,
+        postRefusal: (Int) -> Unit,
+        expectedText: String,
+    ) {
         postMergeNotification(childId = childId)
 
-        NotificationHelper.showReimbursedMergeRefusedNotification(context, childId)
+        postRefusal(childId)
 
         val notification = shadowNotificationManager.getNotification(childId + 10000)
         assertNotNull(notification)
         assertEquals(1, shadowNotificationManager.allNotifications.size)
         val title = notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
         assertEquals("Can't merge", title)
-        val expected = "This transaction has linked reimbursements. Unlink them first, then merge it from the app."
-        assertEquals(expected, contentText(notification))
-        assertEquals(expected, bigText(notification))
+        assertEquals(expectedText, contentText(notification))
+        assertEquals(expectedText, bigText(notification))
         assertTrue("Refusal notice has no actions", notification.actions.isNullOrEmpty())
         assertNull(notification.contentIntent)
         assertEquals(Notification.VISIBILITY_SECRET, notification.visibility)
         assertEquals(MainApplication.TRANSACTION_CHANNEL_ID, notification.channelId)
-        listOf(title, expected).forEach { shown ->
+        listOf(title, expectedText).forEach { shown ->
             assertFalse("No digits or currency expected in \"$shown\"", shown.any { it.isDigit() || it == '₹' })
         }
     }
 
-    @Test
-    fun `showReimbursedMergeRefusedNotification_skipsWhenNotificationsNotAllowed`() {
+    private fun assertMergeRefusedSkippedWithoutPermission(
+        childId: Int,
+        postRefusal: (Int) -> Unit,
+    ) {
         shadowOf(context).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
 
-        NotificationHelper.showReimbursedMergeRefusedNotification(context, 11)
+        postRefusal(childId)
 
-        assertNull(shadowNotificationManager.getNotification(11 + 10000))
+        assertNull(shadowNotificationManager.getNotification(childId + 10000))
+    }
+
+    @Test
+    fun `showReimbursedMergeRefusedNotification_replacesMergePrompt`() {
+        assertMergeRefusedReplacesPrompt(
+            childId = 10,
+            postRefusal = { NotificationHelper.showReimbursedMergeRefusedNotification(context, it) },
+            expectedText = "This transaction has linked reimbursements. Unlink them first, then merge it from the app.",
+        )
+    }
+
+    @Test
+    fun `showReimbursedMergeRefusedNotification_skipsWhenNotificationsNotAllowed`() {
+        assertMergeRefusedSkippedWithoutPermission(11) {
+            NotificationHelper.showReimbursedMergeRefusedNotification(context, it)
+        }
+    }
+
+    @Test
+    fun `showLinkedReimbursementMergeRefusedNotification_replacesMergePrompt`() {
+        assertMergeRefusedReplacesPrompt(
+            childId = 12,
+            postRefusal = { NotificationHelper.showLinkedReimbursementMergeRefusedNotification(context, it) },
+            expectedText = "This transaction is linked as a reimbursement. Unlink it first, then merge it from the app.",
+        )
+    }
+
+    @Test
+    fun `showLinkedReimbursementMergeRefusedNotification_skipsWhenNotificationsNotAllowed`() {
+        assertMergeRefusedSkippedWithoutPermission(13) {
+            NotificationHelper.showLinkedReimbursementMergeRefusedNotification(context, it)
+        }
     }
 
     @Test
@@ -1424,6 +1459,9 @@ class NotificationHelperTest : BaseViewModelTest() {
             "showReimbursedMergeRefusedNotification" to {
                 NotificationHelper.showReimbursedMergeRefusedNotification(context, secretTransaction.id)
             },
+            "showLinkedReimbursementMergeRefusedNotification" to {
+                NotificationHelper.showLinkedReimbursementMergeRefusedNotification(context, secretTransaction.id)
+            },
             "showDailyReportNotification" to {
                 NotificationHelper.showDailyReportNotification(context, "Daily Report", SECRET_AMOUNT, categories, 0L)
             },
@@ -1512,9 +1550,12 @@ class NotificationHelperTest : BaseViewModelTest() {
                 "showGoalSurplusNotification" to "surplus_nudge".hashCode(),
                 "showGoalMilestoneNotification" to "milestone_SecretGoal".hashCode(),
             )
-        // The merge prompt and its refusal notice are VISIBILITY_SECRET and have their own tests.
+        // The merge prompt and its refusal notices are VISIBILITY_SECRET and have their own tests.
         val privatePosters =
-            notificationPosters() - "showMergeTransactionNotification" - "showReimbursedMergeRefusedNotification"
+            notificationPosters() -
+                "showMergeTransactionNotification" -
+                "showReimbursedMergeRefusedNotification" -
+                "showLinkedReimbursementMergeRefusedNotification"
         assertEquals(expectedIds.keys, privatePosters.keys)
 
         privatePosters.forEach { (name, post) ->

@@ -37,9 +37,11 @@ import java.util.Calendar
 import java.util.Locale
 import kotlin.math.roundToLong
 
+import io.pm.finlight.domain.usecase.LinkedReimbursementChildMergeException
 import io.pm.finlight.domain.usecase.MergeTransactionsUseCase
 import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
 import io.pm.finlight.domain.usecase.ReimbursedNetIncomeMergeException
+import io.pm.finlight.ui.viewmodel.delegate.LINKED_REIMBURSEMENT_CHILD_MERGE_MESSAGE
 import io.pm.finlight.ui.viewmodel.delegate.REIMBURSED_CHILD_MERGE_MESSAGE
 import io.pm.finlight.utils.SecureLog
 
@@ -535,6 +537,8 @@ class DashboardViewModel(
                 mergeTransactionsUseCase.manualMerge(parentTxnId, childTxnIds)
             } catch (e: ReimbursedChildMergeException) {
                 _uiEvent.send(REIMBURSED_CHILD_MERGE_MESSAGE)
+            } catch (e: LinkedReimbursementChildMergeException) {
+                _uiEvent.send(LINKED_REIMBURSEMENT_CHILD_MERGE_MESSAGE)
             } catch (e: ReimbursedNetIncomeMergeException) {
                 SecureLog.w("DashboardViewModel", "Merge suggestion rejected: anchor has linked reimbursements")
             }

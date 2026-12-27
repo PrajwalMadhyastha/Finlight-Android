@@ -36,6 +36,15 @@ class ReimbursedNetIncomeMergeException :
 class ReimbursedChildMergeException :
     IllegalStateException("A merged-away transaction has linked reimbursements")
 
+/**
+ * Thrown by [MergeTransactionsUseCase.manualMerge] and [MergeTransactionsUseCase.autoMerge] when a
+ * transaction that would be deleted by the merge (a child) is itself linked as a reimbursement
+ * (non-null parentReimbursementId). Its amount was already deducted from the expense, so the merge
+ * would count it twice; it is rejected before any write.
+ */
+class LinkedReimbursementChildMergeException :
+    IllegalStateException("A merged-away transaction is linked as a reimbursement")
+
 class MergeTransactionsUseCase(
     private val transactionQueryDao: TransactionQueryDao,
     private val transactionWriteDao: TransactionWriteDao,
@@ -47,7 +56,8 @@ class MergeTransactionsUseCase(
     /**
      * Automated / nudge merge of [childTxnId] into [parentTxnId].
      *
-     * Throws [ReimbursedChildMergeException] before any write if the child has linked reimbursements.
+     * Throws [ReimbursedChildMergeException] before any write if the child has linked reimbursements, or
+     * [LinkedReimbursementChildMergeException] if the child is itself linked as a reimbursement.
      */
     suspend fun autoMerge(
         parentTxnId: Int,
@@ -59,7 +69,7 @@ class MergeTransactionsUseCase(
             var activeParentId = parentTxnId
             var parentTxn = transactionQueryDao.getTransactionByIdSync(activeParentId)
             val childTxn = transactionQueryDao.getTransactionByIdSync(childTxnId) ?: return@withTransaction
-            requireNoLinkedReimbursements(listOf(childTxnId))
+            requireNoLinkedReimbursements(listOf(childTxn))
 
             if (parentTxn == null) {
                 val timeWindowStart = childTxn.date - (3 * 60 * 60 * 1000L)
@@ -138,12 +148,17 @@ class MergeTransactionsUseCase(
     }
 
     /**
-     * Rejects a merge that would delete a transaction other rows still point at as their reimbursed expense.
-     * Runs before any write, so a refused merge leaves the database untouched.
+     * Rejects a merge that would delete a transaction other rows still point at as their reimbursed expense
+     * ([ReimbursedChildMergeException]), or a transaction that is itself linked as a reimbursement
+     * ([LinkedReimbursementChildMergeException]). Runs before any write, so a refused merge leaves the
+     * database untouched.
      */
-    private fun requireNoLinkedReimbursements(childTxnIds: Collection<Int>) {
-        if (childTxnIds.any { transactionReimbursementDao.getReimbursementsCountSync(it) > 0 }) {
+    private fun requireNoLinkedReimbursements(children: Collection<Transaction>) {
+        if (children.any { transactionReimbursementDao.getReimbursementsCountSync(it.id) > 0 }) {
             throw ReimbursedChildMergeException()
+        }
+        if (children.any { it.parentReimbursementId != null }) {
+            throw LinkedReimbursementChildMergeException()
         }
     }
 
@@ -170,6 +185,9 @@ class MergeTransactionsUseCase(
      *      so that [unmerge] restores the anchor's exact original amount.
      *  3b. If any child has linked reimbursements the merge is rejected with [ReimbursedChildMergeException]
      *      before any write (checked before 3a), since deleting the child would leave them dangling.
+     *      If any child is itself linked as a reimbursement (non-null parentReimbursementId), it is rejected
+     *      with [LinkedReimbursementChildMergeException] before any write (checked after [ReimbursedChildMergeException]
+     *      and before 3a), since its amount was already deducted from the expense.
      *  4. Date = most recent date across all transactions.
      *  5. Tags = union of all tags from anchor + all children.
      *  6. Notes = anchor's notes + appended block per child.
@@ -185,7 +203,7 @@ class MergeTransactionsUseCase(
             val anchorTxn = transactionQueryDao.getTransactionByIdSync(anchorTxnId) ?: return@withTransaction
             val childTxns = childTxnIds.mapNotNull { transactionQueryDao.getTransactionByIdSync(it) }
             if (childTxns.isEmpty()) return@withTransaction
-            requireNoLinkedReimbursements(childTxns.map { it.id })
+            requireNoLinkedReimbursements(childTxns)
 
             val groupId = UUID.randomUUID().toString()
             val sdf = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault())

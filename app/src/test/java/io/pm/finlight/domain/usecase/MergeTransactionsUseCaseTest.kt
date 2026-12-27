@@ -565,6 +565,70 @@ class MergeTransactionsUseCaseTest : BaseViewModelTest() {
             verifyNothingWritten()
         }
 
+    // ── Issue #548: a linked reimbursement is never merged away ──
+
+    private fun linkedReimbursementChild(
+        id: Int,
+        amount: Double = 30.0,
+    ) = typedTransaction(id, amount, TransactionType.INCOME).copy(parentReimbursementId = 99)
+
+    private suspend fun stubTransactions(vararg transactions: Transaction) {
+        transactions.forEach {
+            `when`(transactionQueryDao.getTransactionByIdSync(it.id)).thenReturn(it)
+        }
+    }
+
+    @Test
+    fun `manualMerge rejects a child that is a linked reimbursement before any write`() =
+        runTest {
+            stubTransactions(
+                typedTransaction(1, 100.0, TransactionType.EXPENSE),
+                typedTransaction(2, 10.0, TransactionType.EXPENSE),
+                linkedReimbursementChild(3),
+            )
+
+            assertFailsWith<LinkedReimbursementChildMergeException> { useCase.manualMerge(1, listOf(2, 3)) }
+
+            verifyNothingWritten()
+        }
+
+    @Test
+    fun `autoMerge rejects a child that is a linked reimbursement before any write`() =
+        runTest {
+            stubTransactions(
+                typedTransaction(1, 50.0, TransactionType.INCOME),
+                linkedReimbursementChild(2),
+            )
+
+            assertFailsWith<LinkedReimbursementChildMergeException> { useCase(parentTxnId = 1, childTxnId = 2) }
+
+            verifyNothingWritten()
+        }
+
+    @Test
+    fun `manualMerge reports the reimbursed-child refusal before the linked-reimbursement refusal`() =
+        runTest {
+            // Put the linked reimbursement FIRST and the reimbursed expense SECOND to prove the #539 check runs over all children first.
+            val linkedChild = linkedReimbursementChild(2)
+            val reimbursedChild = typedTransaction(3, 20.0, TransactionType.EXPENSE)
+            stubReimbursedChild(reimbursedChild, typedTransaction(1, 100.0, TransactionType.EXPENSE), linkedChild)
+
+            assertFailsWith<ReimbursedChildMergeException> { useCase.manualMerge(1, listOf(linkedChild.id, reimbursedChild.id)) }
+
+            verifyNothingWritten()
+        }
+
+    @Test
+    fun `manualMerge merges an excluded child that is not linked`() =
+        runTest {
+            val excludedUnlinkedChild = typedTransaction(2, 20.0, TransactionType.INCOME).copy(isExcluded = true)
+            stubTransactions(typedTransaction(1, 100.0, TransactionType.EXPENSE), excludedUnlinkedChild)
+
+            useCase.manualMerge(1, listOf(excludedUnlinkedChild.id))
+
+            verify(transactionWriteDao).delete(excludedUnlinkedChild)
+        }
+
     private fun manualRecord(
         childAmount: Double,
         childType: TransactionType,
