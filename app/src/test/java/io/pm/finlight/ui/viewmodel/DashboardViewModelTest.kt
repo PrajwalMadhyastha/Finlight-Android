@@ -6,8 +6,10 @@ import app.cash.turbine.awaitItem
 import app.cash.turbine.test
 import io.pm.finlight.*
 import io.pm.finlight.data.repository.*
+import io.pm.finlight.domain.usecase.LinkedReimbursementChildMergeException
 import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
 import io.pm.finlight.domain.usecase.ReimbursedNetIncomeMergeException
+import io.pm.finlight.ui.viewmodel.delegate.LINKED_REIMBURSEMENT_CHILD_MERGE_MESSAGE
 import io.pm.finlight.ui.viewmodel.delegate.REIMBURSED_CHILD_MERGE_MESSAGE
 import io.pm.finlight.utils.TimeProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1057,6 +1059,14 @@ open class DashboardViewModelTest : BaseViewModelTest() {
             executeRejectedMerge(ReimbursedChildMergeException())
 
             viewModel.uiEvent.test { assertEquals(REIMBURSED_CHILD_MERGE_MESSAGE, awaitItem()) }
+        }
+
+    @Test
+    fun `executeMerge announces linked reimbursement rejection via uiEvent`() =
+        runTest {
+            executeRejectedMerge(LinkedReimbursementChildMergeException())
+
+            viewModel.uiEvent.test { assertEquals(LINKED_REIMBURSEMENT_CHILD_MERGE_MESSAGE, awaitItem()) }
         }
 
     /** Initializes the ViewModel with the suggested merge of 2 into 1 throwing [error], and runs it. */

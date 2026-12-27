@@ -16,6 +16,7 @@
 // =================================================================================
 package io.pm.finlight.ui.screens
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -95,6 +96,12 @@ fun TransactionListScreen(
     val isPrivacyModeEnabled by viewModel.isPrivacyModeEnabled.collectAsState()
 
     val context = LocalContext.current
+
+    LaunchedEffect(Unit) {
+        viewModel.uiEvent.collect { message ->
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        }
+    }
 
     RouteExitEffect { viewModel.clearSelectionMode() }
 

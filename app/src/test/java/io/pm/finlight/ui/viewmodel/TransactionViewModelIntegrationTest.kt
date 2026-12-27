@@ -12,6 +12,7 @@ import io.pm.finlight.*
 import io.pm.finlight.core.*
 import io.pm.finlight.data.db.AppDatabase
 import io.pm.finlight.data.db.entity.MergeType
+import io.pm.finlight.domain.usecase.LinkedReimbursementChildMergeException
 import io.pm.finlight.domain.usecase.ManageReimbursementUseCase
 import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
 import io.pm.finlight.domain.usecase.ReimbursedNetIncomeMergeException
@@ -420,6 +421,7 @@ class TransactionViewModelIntegrationTest : BaseViewModelTest() {
         description: String,
         amount: Double,
         type: TransactionType,
+        sourceSmsHash: String? = null,
     ): Int =
         transactionRepository.insertTransactionWithTagsAndImages(
             Transaction(
@@ -430,20 +432,28 @@ class TransactionViewModelIntegrationTest : BaseViewModelTest() {
                 categoryId = 1,
                 notes = null,
                 transactionType = type,
+                sourceSmsHash = sourceSmsHash,
             ),
             emptySet(),
             emptyList(),
         ).toInt()
 
-    /** Seeds an EXPENSE of [expenseAmount] with a linked INCOME reimbursement of [reimbursedAmount]; returns the expense id. */
-    private suspend fun seedReimbursedAnchor(
+    /** Seeds an EXPENSE of [expenseAmount] with a linked INCOME reimbursement of [reimbursedAmount]; returns (expenseId, reimbursementId). */
+    private suspend fun seedLinkedReimbursement(
         expenseAmount: Double,
         reimbursedAmount: Double,
-    ): Int {
+        reimbursementSmsHash: String? = null,
+    ): Pair<Int, Int> {
         db.accountDao().insert(Account(id = 1, name = "Test Wallet", type = "Wallet"))
         db.categoryDao().insert(Category(id = 1, name = "Food", iconKey = "food", colorKey = "red"))
         val anchorId = insertTransaction("Reimbursed Anchor", expenseAmount, TransactionType.EXPENSE)
-        val reimbursementId = insertTransaction("Reimbursement", reimbursedAmount, TransactionType.INCOME)
+        val reimbursementId =
+            insertTransaction(
+                "Reimbursement",
+                reimbursedAmount,
+                TransactionType.INCOME,
+                sourceSmsHash = reimbursementSmsHash,
+            )
         ManageReimbursementUseCase(
             transactionQueryDao = db.transactionQueryDao(),
             transactionWriteDao = db.transactionWriteDao(),
@@ -451,8 +461,14 @@ class TransactionViewModelIntegrationTest : BaseViewModelTest() {
             db = db,
             dispatcherProvider = TestDispatcherProvider(testDispatcher),
         ).linkReimbursement(incomeId = reimbursementId, expenseId = anchorId)
-        return anchorId
+        return anchorId to reimbursementId
     }
+
+    /** Seeds an EXPENSE of [expenseAmount] with a linked INCOME reimbursement of [reimbursedAmount]; returns the expense id. */
+    private suspend fun seedReimbursedAnchor(
+        expenseAmount: Double,
+        reimbursedAmount: Double,
+    ): Int = seedLinkedReimbursement(expenseAmount, reimbursedAmount).first
 
     private suspend fun assertAnchor(
         anchorId: Int,
@@ -509,6 +525,18 @@ class TransactionViewModelIntegrationTest : BaseViewModelTest() {
         return anchorId to childId
     }
 
+    private suspend fun assertAnchorUnchangedAndNoMergeRecord(
+        anchorId: Int,
+        expectedAmount: Double,
+        expectedType: TransactionType? = null,
+    ) {
+        val anchor = transactionRepository.getTransactionSync(anchorId)!!
+        assertEquals(expectedAmount, anchor.amount, 0.001)
+        expectedType?.let { assertEquals(it, anchor.transactionType) }
+        assertNull("Anchor notes must be unchanged", anchor.notes)
+        assertTrue("No merge record may be written", db.mergeRecordDao().getAll().isEmpty())
+    }
+
     private suspend fun assertReimbursedChildMergeRefused(
         anchorId: Int,
         childId: Int,
@@ -527,10 +555,7 @@ class TransactionViewModelIntegrationTest : BaseViewModelTest() {
         all.mapNotNull { it.parentReimbursementId }.forEach { parentId ->
             assertTrue("parentReimbursementId=$parentId points at a deleted transaction", parentId in existingIds)
         }
-        val anchor = transactionRepository.getTransactionSync(anchorId)!!
-        assertEquals(50.0, anchor.amount, 0.001)
-        assertNull("Anchor notes must be unchanged", anchor.notes)
-        assertTrue("No merge record may be written", db.mergeRecordDao().getAll().isEmpty())
+        assertAnchorUnchangedAndNoMergeRecord(anchorId, 50.0)
     }
 
     @Test
@@ -556,4 +581,73 @@ class TransactionViewModelIntegrationTest : BaseViewModelTest() {
 
             assertReimbursedChildMergeRefused(anchorId, childId)
         }
+
+    // ── Issue #548: a linked reimbursement is never merged away ──
+
+    private suspend fun assertLinkedReimbursementMergeRefused(
+        expenseId: Int,
+        incomeId: Int,
+        anchorId: Int,
+        anchorAmount: Double,
+        anchorType: TransactionType,
+    ) {
+        val expense = transactionRepository.getTransactionSync(expenseId)!!
+        assertEquals(700.0, expense.amount, 0.001)
+        assertEquals(TransactionType.EXPENSE, expense.transactionType)
+        val income = transactionRepository.getTransactionSync(incomeId)
+        assertNotNull("Linked reimbursement must survive a refused merge", income)
+        assertEquals(300.0, income!!.amount, 0.001)
+        assertEquals(expenseId, income.parentReimbursementId)
+        assertTrue("Linked reimbursement must stay excluded", income.isExcluded)
+        assertFalse("Refused merge must not flag the reimbursement as merged", income.mergeDismissed)
+        assertAnchorUnchangedAndNoMergeRecord(anchorId, anchorAmount, anchorType)
+        val hashes = db.deletedSmsHashDao().getAllHashes()
+        assertFalse("Refused merge must not insert deleted SMS hash", hashes.contains(REIMBURSEMENT_SMS_HASH))
+        assertTrue("No deleted SMS hashes may be written", hashes.isEmpty())
+    }
+
+    @Test
+    fun `integration manualMerge refuses merging a linked reimbursement into its own expense and writes nothing`() =
+        runTest {
+            val (expenseId, incomeId) =
+                seedLinkedReimbursement(1000.0, 300.0, reimbursementSmsHash = REIMBURSEMENT_SMS_HASH)
+
+            assertFailsWith<LinkedReimbursementChildMergeException> {
+                mergeTransactionsUseCase.manualMerge(expenseId, listOf(incomeId))
+            }
+
+            assertLinkedReimbursementMergeRefused(expenseId, incomeId, expenseId, 700.0, TransactionType.EXPENSE)
+        }
+
+    @Test
+    fun `integration manualMerge refuses merging a linked reimbursement into an unrelated income and writes nothing`() =
+        runTest {
+            val (expenseId, incomeId) =
+                seedLinkedReimbursement(1000.0, 300.0, reimbursementSmsHash = REIMBURSEMENT_SMS_HASH)
+            val salaryId = insertTransaction("Salary", 500.0, TransactionType.INCOME)
+
+            assertFailsWith<LinkedReimbursementChildMergeException> {
+                mergeTransactionsUseCase.manualMerge(salaryId, listOf(incomeId))
+            }
+
+            assertLinkedReimbursementMergeRefused(expenseId, incomeId, salaryId, 500.0, TransactionType.INCOME)
+        }
+
+    @Test
+    fun `integration autoMerge refuses a linked reimbursement child and writes nothing`() =
+        runTest {
+            val (expenseId, incomeId) =
+                seedLinkedReimbursement(1000.0, 300.0, reimbursementSmsHash = REIMBURSEMENT_SMS_HASH)
+            val salaryId = insertTransaction("Salary", 500.0, TransactionType.INCOME)
+
+            assertFailsWith<LinkedReimbursementChildMergeException> {
+                mergeTransactionsUseCase(parentTxnId = salaryId, childTxnId = incomeId)
+            }
+
+            assertLinkedReimbursementMergeRefused(expenseId, incomeId, salaryId, 500.0, TransactionType.INCOME)
+        }
+
+    private companion object {
+        const val REIMBURSEMENT_SMS_HASH = "hash_548_reimbursement"
+    }
 }

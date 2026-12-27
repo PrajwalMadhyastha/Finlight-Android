@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationManagerCompat
 import io.pm.finlight.di.ServiceLocator
+import io.pm.finlight.domain.usecase.LinkedReimbursementChildMergeException
 import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
 import io.pm.finlight.utils.NotificationHelper
 import io.pm.finlight.utils.SecureLog
@@ -59,6 +60,9 @@ class MergeActionReceiver : BroadcastReceiver() {
                 // transaction's own notification (childTxnId) stays because the transaction was not merged.
                 SecureLog.w(TAG, "Merge refused: transaction has linked reimbursements")
                 NotificationHelper.showReimbursedMergeRefusedNotification(context, childTxnId)
+            } catch (e: LinkedReimbursementChildMergeException) {
+                SecureLog.w(TAG, "Merge refused: transaction is linked as a reimbursement")
+                NotificationHelper.showLinkedReimbursementMergeRefusedNotification(context, childTxnId)
             } catch (t: Throwable) {
                 SecureLog.e(TAG, "Failed to handle merge notification action", t)
             } finally {

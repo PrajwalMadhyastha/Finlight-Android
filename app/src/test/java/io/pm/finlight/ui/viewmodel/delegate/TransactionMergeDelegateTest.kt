@@ -4,6 +4,7 @@ import io.pm.finlight.Transaction
 import io.pm.finlight.TransactionDetails
 import io.pm.finlight.TransactionType
 import io.pm.finlight.data.model.MergedTransactionItem
+import io.pm.finlight.domain.usecase.LinkedReimbursementChildMergeException
 import io.pm.finlight.domain.usecase.MergeTransactionsUseCase
 import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
 import io.pm.finlight.domain.usecase.ReimbursedNetIncomeMergeException
@@ -159,6 +160,15 @@ class TransactionMergeDelegateTest {
     fun `confirmManualMerge reports reimbursed child rejection and keeps sheet open`() =
         runTest(testDispatcher) {
             assertRejectionKeepsSheetOpen(ReimbursedChildMergeException(), REIMBURSED_CHILD_MERGE_MESSAGE)
+        }
+
+    @Test
+    fun `confirmManualMerge reports linked reimbursement rejection and keeps sheet open`() =
+        runTest(testDispatcher) {
+            assertRejectionKeepsSheetOpen(
+                LinkedReimbursementChildMergeException(),
+                LINKED_REIMBURSEMENT_CHILD_MERGE_MESSAGE,
+            )
         }
 
     @Test
