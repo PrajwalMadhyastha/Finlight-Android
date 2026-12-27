@@ -62,25 +62,38 @@ class TransactionViewModelSaveAndEditTest : TransactionViewModelBaseSetup() {
             assertEquals(expectedId, capturedId)
         }
 
+    private fun raiseCategoryNudge(
+        description: String = "Lunch",
+        amountStr: String = "250.0",
+        notes: String? = "With friends",
+        date: Long = 12345L,
+        onSaveComplete: (Long?) -> Unit = {},
+    ) {
+        viewModel.onSaveTapped(
+            description = description,
+            amountStr = amountStr,
+            accountId = 1,
+            categoryId = null,
+            notes = notes,
+            date = date,
+            transactionType = "expense",
+            imageUris = emptyList(),
+            onSaveComplete = onSaveComplete,
+        )
+    }
+
     @Test
     fun `onSaveTapped with description and amount shows category nudge`() =
         runTest {
             // ARRANGE
-            val accountId = 1
             var callbackInvoked = false
 
             // ACT
-            viewModel.onSaveTapped(
-                // Description is present
+            raiseCategoryNudge(
                 description = "Coffee",
                 amountStr = "100.0",
-                accountId = accountId,
-                // No category selected yet
-                categoryId = null,
                 notes = null,
                 date = 0L,
-                transactionType = "expense",
-                imageUris = emptyList(),
             ) { callbackInvoked = true }
             advanceUntilIdle()
 
@@ -104,16 +117,7 @@ class TransactionViewModelSaveAndEditTest : TransactionViewModelBaseSetup() {
             whenever(transactionRepository.insertTransactionWithTagsAndImages(any(), any(), any())).thenReturn(expectedId)
 
             // First, trigger the nudge
-            viewModel.onSaveTapped(
-                description = "Lunch",
-                amountStr = "250.0",
-                accountId = accountId,
-                categoryId = null,
-                notes = "With friends",
-                date = 12345L,
-                transactionType = "expense",
-                imageUris = emptyList(),
-            ) {}
+            raiseCategoryNudge()
             advanceUntilIdle()
             assertNotNull(viewModel.showCategoryNudge.value)
 
@@ -133,6 +137,32 @@ class TransactionViewModelSaveAndEditTest : TransactionViewModelBaseSetup() {
             assertEquals(250.0, savedTransaction.originalAmount)
             assertEquals(expectedId, capturedId)
             assertNull(viewModel.showCategoryNudge.value) // Nudge should be cleared
+        }
+
+    @Test
+    fun `cancelCategoryNudge clears the pending save so nothing stale is saved and the same form nudges again`() =
+        runTest {
+            // ARRANGE: raise the nudge
+            raiseCategoryNudge()
+            advanceUntilIdle()
+            assertNotNull(viewModel.showCategoryNudge.value)
+
+            // ACT & ASSERT: cancel clears nudge synchronously, then subsequent saves/re-taps behave cleanly
+            viewModel.cancelCategoryNudge()
+            assertNull(viewModel.showCategoryNudge.value)
+
+            viewModel.saveWithSelectedCategory(5) {}
+            advanceUntilIdle()
+            verify(transactionRepository, never()).insertTransactionWithTagsAndImages(any(), any(), any())
+
+            viewModel.showCategoryNudge.test {
+                assertNull(awaitItem())
+                raiseCategoryNudge()
+                val reEmitted = awaitItem()
+                assertNotNull(reEmitted)
+                assertEquals("250.0", reEmitted?.amountStr)
+                cancelAndIgnoreRemainingEvents()
+            }
         }
 
     @Test
