@@ -35,8 +35,10 @@ import com.canhub.cropper.CropImageContractOptions
 import com.canhub.cropper.CropImageView
 import io.mockk.MockKVerificationScope
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
 import io.mockk.mockkStatic
+import io.mockk.runs
 import io.mockk.spyk
 import io.mockk.unmockkStatic
 import io.mockk.verify
@@ -288,8 +290,8 @@ class RelockStateRetentionTest {
         composeTestRule.onNodeWithText("Select Category").assertDoesNotExist()
     }
 
-    private fun setTransactionDetailContent(): TransactionViewModel {
-        val vm = mockk<TransactionViewModel>(relaxed = true)
+    private fun setTransactionDetailContent(stubs: TransactionViewModel.() -> Unit = {}): TransactionViewModel {
+        val vm = mockk<TransactionViewModel>(relaxed = true).apply(stubs)
         stubTransactionScreenFlows(vm, details = privacyTestDetails(privacyTestTransaction(description = "Dinner")))
         ServiceLocator.setSettingsViewModel(harness.settingsViewModel)
         setRouteContent {
@@ -311,12 +313,12 @@ class RelockStateRetentionTest {
     @Test
     fun transactionDetail_keepsTagsAndSmsAcrossRelock_andClearsOnExit() =
         relockTest {
-            val vm = setTransactionDetailContent()
+            val ownerKeys = mutableListOf<Any>()
+            val vm = setTransactionDetailContent { every { loadTransactionForDetailScreen(1, capture(ownerKeys)) } just runs }
 
-            assertClearSkippedOnRelockAndRunOnExit {
-                vm.clearSelectedTags()
-                vm.clearOriginalSms()
-            }
+            assertClearSkippedOnRelockAndRunOnExit { vm.clearDetailScreenState(any()) }
+            // The exit clears with the key of the composition restored after unlock, never a stale pre-lock one.
+            verify(exactly = 1) { vm.clearDetailScreenState(ownerKeys.last()) }
         }
 
     @Test
