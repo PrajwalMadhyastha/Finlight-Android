@@ -21,7 +21,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.mockito.ArgumentMatchers.anyString
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.eq
@@ -335,17 +334,8 @@ class TransactionViewModelSmsTest : TransactionViewModelBaseSetup() {
         runTest {
             // Arrange
             val transactionId = 1
-            val smsId = 123L
             val smsBody = "This is the original SMS body"
-            val transaction =
-                Transaction(id = transactionId, description = "Test", amount = 1.0, date = 0, accountId = 1, categoryId = 1, notes = null, sourceSmsId = smsId, originalDescription = "Test")
-
-            // Mocks for loadTransactionForDetailScreen
-            whenever(transactionRepository.getTransactionById(transactionId)).thenReturn(flowOf(transaction))
-            whenever(transactionRepository.getTagsForTransaction(transactionId)).thenReturn(flowOf(emptyList()))
-            whenever(transactionRepository.getImagesForTransaction(transactionId)).thenReturn(flowOf(emptyList()))
-            whenever(smsRepository.getSmsDetailsById(smsId)).thenReturn(SmsMessage(smsId, "Sender", smsBody, 0L))
-            whenever(transactionRepository.getTransactionCountForMerchant(anyString())).thenReturn(flowOf(0))
+            stubDetailLoad(transactionId, smsId = 123L, smsBody = smsBody)
 
             initializeViewModel()
 
