@@ -4,6 +4,7 @@ import io.pm.finlight.TransactionDetails
 import io.pm.finlight.TransactionStatus
 import io.pm.finlight.data.db.entity.MergeRecord
 import io.pm.finlight.data.model.MergedTransactionItem
+import io.pm.finlight.domain.usecase.LinkedReimbursementChildMergeException
 import io.pm.finlight.domain.usecase.MergeTransactionsUseCase
 import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
 import io.pm.finlight.domain.usecase.ReimbursedNetIncomeMergeException
@@ -26,6 +27,10 @@ internal const val REIMBURSED_NET_INCOME_MERGE_MESSAGE: String =
 internal const val REIMBURSED_CHILD_MERGE_MESSAGE: String =
     "Can't merge: a transaction being merged into another has linked reimbursements. " +
         "Make it the main transaction or unlink its reimbursements first."
+
+internal const val LINKED_REIMBURSEMENT_CHILD_MERGE_MESSAGE: String =
+    "Can't merge: a transaction being merged into another is linked as a reimbursement. " +
+        "Unlink the reimbursement first."
 
 class TransactionMergeDelegate(
     private val coroutineScope: CoroutineScope,
@@ -109,6 +114,8 @@ class TransactionMergeDelegate(
                 onClearSelection()
             } catch (e: ReimbursedChildMergeException) {
                 onEvent(REIMBURSED_CHILD_MERGE_MESSAGE)
+            } catch (e: LinkedReimbursementChildMergeException) {
+                onEvent(LINKED_REIMBURSEMENT_CHILD_MERGE_MESSAGE)
             } catch (e: ReimbursedNetIncomeMergeException) {
                 onEvent(REIMBURSED_NET_INCOME_MERGE_MESSAGE)
             } catch (e: Exception) {

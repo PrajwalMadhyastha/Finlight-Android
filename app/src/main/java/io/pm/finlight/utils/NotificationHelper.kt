@@ -682,9 +682,35 @@ object NotificationHelper {
         context: Context,
         childTxnId: Int,
     ) {
+        postMergeRefusedNotification(
+            context = context,
+            childTxnId = childTxnId,
+            contentText = "This transaction has linked reimbursements. Unlink them first, then merge it from the app.",
+        )
+    }
+
+    /**
+     * Replaces the merge prompt for [childTxnId] with a notice that the merge was refused because the
+     * transaction is itself linked as a reimbursement. Carries no amount or merchant text.
+     */
+    fun showLinkedReimbursementMergeRefusedNotification(
+        context: Context,
+        childTxnId: Int,
+    ) {
+        postMergeRefusedNotification(
+            context = context,
+            childTxnId = childTxnId,
+            contentText = "This transaction is linked as a reimbursement. Unlink it first, then merge it from the app.",
+        )
+    }
+
+    private fun postMergeRefusedNotification(
+        context: Context,
+        childTxnId: Int,
+        contentText: String,
+    ) {
         if (!canPostNotifications(context)) return
 
-        val contentText = "This transaction has linked reimbursements. Unlink them first, then merge it from the app."
         val builder =
             NotificationCompat.Builder(context, MainApplication.TRANSACTION_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_notification_logo)
