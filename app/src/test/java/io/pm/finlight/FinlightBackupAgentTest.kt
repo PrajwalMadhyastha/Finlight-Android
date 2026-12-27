@@ -197,35 +197,31 @@ class FinlightBackupAgentTest {
     private fun keyValueOutput(flags: Int): BackupDataOutput =
         mockk<BackupDataOutput>(relaxed = true).also { every { it.transportFlags } returns flags }
 
-    private fun assertCloudBackupSkipped(label: String) {
-        coVerify(exactly = 0) { DataExportService.createBackupSnapshot(any()) }
-        coVerify(exactly = 0) { mockBackupSettingsRepository.saveLastBackupTimestamp(any()) }
-        verify(exactly = 0) { NotificationHelper.showAutoBackupNotification(any(), any()) }
-        val logs = ShadowLog.getLogsForTag("FinlightBackup")
-        assertFalse(
-            "$label must not invoke system backup helper when cloud backup is skipped",
-            logs.any { it.type == Log.ERROR && it.msg.contains("$label: System backup helper failed") },
-        )
-        assertTrue(
-            "$label must log that cloud backup was skipped",
-            logs.any { it.type == Log.INFO && it.msg == "$label: Automatic backup is off; skipping cloud backup." },
-        )
-    }
-
-    private fun assertBackupRan(label: String) {
-        coVerify(exactly = 1) { DataExportService.createBackupSnapshot(any()) }
-        coVerify(exactly = 1) { mockBackupSettingsRepository.saveLastBackupTimestamp(any()) }
-        verify(exactly = 1) { NotificationHelper.showAutoBackupNotification(any(), any()) }
+    private fun assertBackupOutcome(
+        label: String,
+        expectedCalls: Int,
+        expectSkippedLog: Boolean,
+    ) {
+        coVerify(exactly = expectedCalls) { DataExportService.createBackupSnapshot(any()) }
+        coVerify(exactly = expectedCalls) { mockBackupSettingsRepository.saveLastBackupTimestamp(any()) }
+        verify(exactly = expectedCalls) { NotificationHelper.showAutoBackupNotification(any(), any()) }
         val logs = ShadowLog.getLogsForTag("FinlightBackup")
         assertFalse(
             "$label must not log system backup helper failure",
             logs.any { it.type == Log.ERROR && it.msg.contains("$label: System backup helper failed") },
         )
-        assertFalse(
-            "$label must not log that cloud backup was skipped",
+        assertEquals(
+            "$label skip log presence mismatch",
+            expectSkippedLog,
             logs.any { it.type == Log.INFO && it.msg == "$label: Automatic backup is off; skipping cloud backup." },
         )
     }
+
+    private fun assertCloudBackupSkipped(label: String) =
+        assertBackupOutcome(label, expectedCalls = 0, expectSkippedLog = true)
+
+    private fun assertBackupRan(label: String) =
+        assertBackupOutcome(label, expectedCalls = 1, expectSkippedLog = false)
 
     private fun assertTransferRan(label: String) {
         assertBackupRan(label)

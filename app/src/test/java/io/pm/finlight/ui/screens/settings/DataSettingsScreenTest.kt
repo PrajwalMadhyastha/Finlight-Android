@@ -114,6 +114,7 @@ class DataSettingsScreenTest {
         }
 
         composeTestRule.onNodeWithText("Automatic Daily Backup is off", substring = true).assertExists()
+        composeTestRule.onNodeWithText("not included in your Google backup", substring = true).assertExists()
         composeTestRule.onNodeWithText("Android Backup has been notified", substring = true).assertDoesNotExist()
         composeTestRule.onNodeWithText("Back up now", substring = true).assertDoesNotExist()
         composeTestRule
