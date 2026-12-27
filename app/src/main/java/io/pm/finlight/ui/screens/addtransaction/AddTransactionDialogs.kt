@@ -13,6 +13,8 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -122,9 +124,15 @@ fun AddTransactionDialogs(
     }
 
     if (showCreateCategoryDialog) {
+        // Reset automatically: the remember leaves composition when the dialog closes.
+        val confirmSubmitted = remember { mutableStateOf(false) }
         CreateCategoryDialog(
-            onDismiss = onDismissCreateCategory,
+            onDismiss = {
+                if (isCategoryNudgeActive && !confirmSubmitted.value) viewModel.cancelCategoryNudge()
+                onDismissCreateCategory()
+            },
             onConfirm = { name, iconKey, colorKey ->
+                confirmSubmitted.value = true
                 viewModel.createCategory(name, iconKey, colorKey) { newCategory ->
                     viewModel.onAddTransactionCategoryChanged(newCategory)
                     if (isCategoryNudgeActive) {
