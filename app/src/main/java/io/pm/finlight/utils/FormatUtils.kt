@@ -76,4 +76,21 @@ object FormatUtils {
 
     val currencyFormatter: java.text.NumberFormat
         get() = _currencyFormatter.get()!!
+
+    private const val MAX_CSV_AMOUNT_EXPANSION = 30
+
+    /**
+     * Normalises a CSV "Amount" cell for the amount composer without changing its value:
+     * trims surrounding whitespace, expands moderate scientific notation and drops only
+     * trailing fractional zeros. Returns [raw] unchanged when it is not a number or when
+     * its exponent would expand far beyond the input's length.
+     */
+    fun csvAmountForEditing(raw: String): String {
+        val trimmed = raw.trim()
+        val decimal = trimmed.toBigDecimalOrNull() ?: return raw
+        val scale = decimal.scale()
+        if (scale < -MAX_CSV_AMOUNT_EXPANSION || scale > trimmed.length + MAX_CSV_AMOUNT_EXPANSION) return raw
+        val plain = decimal.toPlainString()
+        return if (plain.contains('.')) plain.trimEnd('0').trimEnd('.') else plain
+    }
 }
