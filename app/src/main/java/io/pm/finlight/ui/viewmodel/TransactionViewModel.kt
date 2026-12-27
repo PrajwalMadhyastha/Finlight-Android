@@ -587,6 +587,11 @@ class TransactionViewModel(
         }
     }
 
+    /** Ends a pending category nudge without saving (the user cancelled out of the nudge flow). */
+    fun cancelCategoryNudge() {
+        _showCategoryNudge.value = null
+    }
+
     private suspend fun saveManualTransaction(
         data: ManualTransactionData,
         categoryId: Int?,
