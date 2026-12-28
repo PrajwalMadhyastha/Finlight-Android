@@ -638,13 +638,14 @@ class SettingsViewModelTest : BaseViewModelTest() {
             advanceUntilIdle()
             assertEquals(CsvRowStatus.INVALID_DATE, viewModel.csvValidationReport.value?.reviewableRows?.find { it.lineNumber == 1 }?.status)
 
-            // Editing with Date makes it VALID while preserving Id, IsExcluded, and Tags and inserting nothing.
+            // Editing with Date makes it VALID while preserving Id, ParentId, IsExcluded, and Tags and inserting nothing.
             viewModel.applyCsvRowEdit(1, mapOf("Date" to "2025-10-09 10:00:00"))
             advanceUntilIdle()
             val updatedRow = viewModel.csvValidationReport.value?.reviewableRows?.find { it.lineNumber == 1 }
             assertNotNull(updatedRow)
             assertEquals(CsvRowStatus.VALID, updatedRow!!.status)
             assertEquals("7", updatedRow.rowData[0])
+            assertEquals("", updatedRow.rowData[1])
             assertEquals("true", updatedRow.rowData[9])
             assertEquals("Work", updatedRow.rowData[10])
             verify(transactionRepository, never()).insertTransactionWithTags(anyObject(), anyObject())
@@ -657,10 +658,15 @@ class SettingsViewModelTest : BaseViewModelTest() {
             advanceUntilIdle()
 
             val captor = argumentCaptor<Transaction>()
-            verify(transactionRepository, org.mockito.Mockito.timeout(5000)).insertTransactionWithTags(capture(captor), anyObject())
+            val tagsCaptor = argumentCaptor<Set<Tag>>()
+            verify(
+                transactionRepository,
+                org.mockito.Mockito.timeout(5000),
+            ).insertTransactionWithTags(capture(captor), capture(tagsCaptor))
             assertEquals("Coffee", captor.value.description)
             assertEquals(10.0, captor.value.amount, 0.0)
             assertTrue(captor.value.isExcluded)
+            assertEquals(setOf(Tag(1, "Work")), tagsCaptor.value)
         }
 
     @Test
@@ -2011,7 +2017,8 @@ class SettingsViewModelTest : BaseViewModelTest() {
                     CsvRowStatus.VALID,
                     "",
                 )
-            val baseReport = CsvValidationReport(header = FINLIGHT_CSV_HEADER, reviewableRows = listOf(row1), sessionId = 10L)
+            // Use default sessionId = 0L so sub-case (iii) genuinely fails if validateCsvFile stops issuing a new id.
+            val baseReport = CsvValidationReport(header = FINLIGHT_CSV_HEADER, reviewableRows = listOf(row1), sessionId = 0L)
 
             // (i) Row removed while edit suspended
             val gate1 = gateAccountSnapshots(accounts, gatedCalls = 1)

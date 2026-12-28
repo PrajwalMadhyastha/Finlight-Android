@@ -824,15 +824,19 @@ class AddTransactionScreenTest {
         return CsvEditHarness(vm, navController, savedStateHandle)
     }
 
-    private fun clearDatePickerInputAndConfirmOk() {
-        composeTestRule.onNodeWithTag("date_select_chip").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
+    private fun switchDatePickerToTextInputClearAndConfirm() {
         composeTestRule.onNodeWithContentDescription("Switch to text input mode").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextClearance()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("OK").performClick()
         composeTestRule.waitForIdle()
+    }
+
+    private fun clearDatePickerInputAndConfirmOk() {
+        composeTestRule.onNodeWithTag("date_select_chip").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        switchDatePickerToTextInputClearAndConfirm()
     }
 
     private fun tapUpdateRowAndDecode(harness: CsvEditHarness): Map<String, String> {
@@ -935,8 +939,7 @@ class AddTransactionScreenTest {
         composeTestRule.onNodeWithText("OK").performClick()
         composeTestRule.waitForIdle()
         val returnedDate = tapUpdateRowAndDecode(readableHarness)["Date"]
-        assertNotNull(returnedDate)
-        assertTrue(returnedDate!!.startsWith("2025-10-09 "))
+        assertEquals(rawDate, returnedDate)
     }
 
     @Test
@@ -1116,12 +1119,7 @@ class AddTransactionScreenTest {
             onOpenTimePicker = { timePickerOpened++ },
             onDateConfirmed = { confirmedCount++ },
         )
-        composeTestRule.onNodeWithContentDescription("Switch to text input mode").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextClearance()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("OK").performClick()
-        composeTestRule.waitForIdle()
+        switchDatePickerToTextInputClearAndConfirm()
         assertEquals(0, confirmedCount)
         assertEquals(1, timePickerOpened)
     }
