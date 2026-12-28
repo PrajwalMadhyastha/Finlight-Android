@@ -11,6 +11,7 @@ import org.junit.runner.RunWith
 import org.mockito.Mockito.`when`
 import org.mockito.Mockito.anyString
 import org.mockito.junit.MockitoJUnitRunner
+import java.util.Collections
 import java.util.Locale
 import java.util.logging.Handler
 import java.util.logging.LogRecord
@@ -18,8 +19,19 @@ import java.util.logging.Logger
 
 @RunWith(MockitoJUnitRunner.Silent::class)
 class SmsParserSuspiciousLogicTest : BaseSmsParserTest() {
+    private fun smsMessage(
+        id: Long,
+        sender: String,
+        body: String,
+    ) = SmsMessage(
+        id = id,
+        sender = sender,
+        body = body,
+        date = System.currentTimeMillis(),
+    )
+
     private suspend fun captureSmsParserLogs(block: suspend () -> Unit): String {
-        val logRecords = mutableListOf<LogRecord>()
+        val logRecords = Collections.synchronizedList(mutableListOf<LogRecord>())
         val handler =
             object : Handler() {
                 override fun publish(record: LogRecord) {
@@ -37,7 +49,41 @@ class SmsParserSuspiciousLogicTest : BaseSmsParserTest() {
         } finally {
             julLogger.removeHandler(handler)
         }
-        return logRecords.joinToString("\n") { it.message.orEmpty() }
+        return synchronized(logRecords) {
+            logRecords.joinToString("\n") { it.message.orEmpty() }
+        }
+    }
+
+    private suspend fun captureParseLogs(
+        sms: SmsMessage,
+        nerEntities: Map<String, NerEntity>? = null,
+    ): String =
+        captureSmsParserLogs {
+            SmsParser.parse(
+                sms,
+                emptyMappings,
+                customSmsRuleProvider,
+                merchantRenameRuleProvider,
+                ignoreRuleProvider,
+                merchantCategoryMappingProvider,
+                categoryFinderProvider,
+                smsParseTemplateProvider,
+                nerEntities = nerEntities,
+            )
+        }
+
+    private fun assertSuspiciousLogSanitized(
+        logText: String,
+        sms: SmsMessage,
+        amount: String,
+        account: String,
+        merchant: String,
+    ) {
+        assertTrue("Log should contain sender hash", logText.contains("SenderHash: ${sms.sender.hashCode()}"))
+        assertFalse("Log must not contain amount", logText.contains(amount))
+        assertFalse("Log must not contain SMS body", logText.contains(sms.body))
+        assertFalse("Log must not contain sensitive account substring", logText.contains(account))
+        assertFalse("Log must not contain sensitive merchant substring", logText.contains(merchant))
     }
 
     @Test
@@ -244,82 +290,26 @@ class SmsParserSuspiciousLogicTest : BaseSmsParserTest() {
     fun `Option A - amount exceeding 100,000 does not log SMS body or amount`() =
         runBlocking {
             setupTest()
-            val sms =
-                SmsMessage(
-                    id = 1,
-                    sender = "AM-HDFCBK",
-                    body = "Rs 150000.00 debited from a/c **4321 on 12-07-25 to VPA swiggy@hdfcbank.",
-                    date = System.currentTimeMillis(),
-                )
+            val sms = smsMessage(1, "AM-HDFCBK", "Rs 150000.00 debited from a/c **4321 on 12-07-25 to VPA swiggy@hdfcbank.")
+            val nerEntities = mapOf("AMOUNT" to NerEntity("150000.00", 0.95f), "MERCHANT" to NerEntity("swiggy@hdfcbank", 0.90f))
 
-            val nerEntities =
-                mapOf(
-                    "AMOUNT" to NerEntity("150000.00", 0.95f),
-                    "MERCHANT" to NerEntity("swiggy@hdfcbank", 0.90f),
-                )
+            val logText = captureParseLogs(sms, nerEntities)
 
-            val logText =
-                captureSmsParserLogs {
-                    SmsParser.parse(
-                        sms,
-                        emptyMappings,
-                        customSmsRuleProvider,
-                        merchantRenameRuleProvider,
-                        ignoreRuleProvider,
-                        merchantCategoryMappingProvider,
-                        categoryFinderProvider,
-                        smsParseTemplateProvider,
-                        nerEntities = nerEntities,
-                    )
-                }
-
-            assertTrue("Log should contain sender hash", logText.contains("SenderHash: ${sms.sender.hashCode()}"))
             assertTrue("Log should contain large amount warning", logText.contains("[Suspicious] Amount exceeds threshold"))
-            assertFalse("Log must not contain amount", logText.contains("150000"))
-            assertFalse("Log must not contain SMS body", logText.contains(sms.body))
-            assertFalse("Log must not contain sensitive account substring", logText.contains("**4321"))
-            assertFalse("Log must not contain sensitive merchant substring", logText.contains("swiggy@hdfcbank"))
+            assertSuspiciousLogSanitized(logText, sms, amount = "150000", account = "**4321", merchant = "swiggy@hdfcbank")
         }
 
     @Test
     fun `Option D - NER confidence below threshold does not log SMS body or amount`() =
         runBlocking {
             setupTest()
-            val sms =
-                SmsMessage(
-                    id = 3,
-                    sender = "AM-AXIS",
-                    body = "INR 450.00 sent from Axis Bank A/C XX6789 to VPA zomato@icici.",
-                    date = System.currentTimeMillis(),
-                )
+            val sms = smsMessage(3, "AM-AXIS", "INR 450.00 sent from Axis Bank A/C XX6789 to VPA zomato@icici.")
+            val nerEntities = mapOf("AMOUNT" to NerEntity("450.00", 0.65f), "MERCHANT" to NerEntity("zomato@icici", 0.90f))
 
-            val nerEntities =
-                mapOf(
-                    "AMOUNT" to NerEntity("450.00", 0.65f),
-                    "MERCHANT" to NerEntity("zomato@icici", 0.90f),
-                )
+            val logText = captureParseLogs(sms, nerEntities)
 
-            val logText =
-                captureSmsParserLogs {
-                    SmsParser.parse(
-                        sms,
-                        emptyMappings,
-                        customSmsRuleProvider,
-                        merchantRenameRuleProvider,
-                        ignoreRuleProvider,
-                        merchantCategoryMappingProvider,
-                        categoryFinderProvider,
-                        smsParseTemplateProvider,
-                        nerEntities = nerEntities,
-                    )
-                }
-
-            assertTrue("Log should contain sender hash", logText.contains("SenderHash: ${sms.sender.hashCode()}"))
-            assertFalse("Log must not contain amount", logText.contains("450"))
             assertTrue("Log should contain NER confidence", logText.contains("Low NER confidence for AMOUNT (0.65)"))
-            assertFalse("Log must not contain SMS body", logText.contains(sms.body))
-            assertFalse("Log must not contain sensitive account substring", logText.contains("XX6789"))
-            assertFalse("Log must not contain sensitive merchant substring", logText.contains("zomato@icici"))
+            assertSuspiciousLogSanitized(logText, sms, amount = "450", account = "XX6789", merchant = "zomato@icici")
         }
 
     @Test
@@ -327,13 +317,7 @@ class SmsParserSuspiciousLogicTest : BaseSmsParserTest() {
         runBlocking {
             setupTest()
             val smsBody = "Short body"
-            val sms =
-                SmsMessage(
-                    id = 5,
-                    sender = "AM-HDFCBK",
-                    body = smsBody,
-                    date = System.currentTimeMillis(),
-                )
+            val sms = smsMessage(5, "AM-HDFCBK", smsBody)
 
             val sig = SmsParser.generateSmsSignature(smsBody)
             val template =
@@ -346,19 +330,7 @@ class SmsParserSuspiciousLogicTest : BaseSmsParserTest() {
                 )
             `when`(mockSmsParseTemplateDao.getTemplatesBySignature(anyString())).thenReturn(listOf(template))
 
-            val logText =
-                captureSmsParserLogs {
-                    SmsParser.parse(
-                        sms,
-                        emptyMappings,
-                        customSmsRuleProvider,
-                        merchantRenameRuleProvider,
-                        ignoreRuleProvider,
-                        merchantCategoryMappingProvider,
-                        categoryFinderProvider,
-                        smsParseTemplateProvider,
-                    )
-                }
+            val logText = captureParseLogs(sms)
 
             assertTrue(
                 "Should log sanitized template error with exception class",
