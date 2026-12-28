@@ -357,4 +357,119 @@ class DateUtilsTest : BaseViewModelTest() {
         assertTrue(start <= after)
         assertTrue(before <= end)
     }
+
+    private fun instantIn(
+        zone: TimeZone,
+        year: Int,
+        month: Int,
+        day: Int,
+        hour: Int,
+        minute: Int,
+        second: Int,
+        millisecond: Int,
+    ): Long =
+        Calendar.getInstance(zone).apply {
+            clear()
+            set(year, month, day, hour, minute, second)
+            set(Calendar.MILLISECOND, millisecond)
+        }.timeInMillis
+
+    private fun assertPickerBoundaries(
+        zoneId: String,
+        year: Int,
+        month: Int,
+        day: Int,
+        pickerHourUtc: Int = 0,
+    ) {
+        val zone = TimeZone.getTimeZone(zoneId)
+        val utc = TimeZone.getTimeZone("UTC")
+        val pickerMillis = instantIn(utc, year, month, day, pickerHourUtc, 0, 0, 0)
+        val expectedStart = instantIn(zone, year, month, day, 0, 0, 0, 0)
+        val expectedEnd = instantIn(zone, year, month, day, 23, 59, 59, 999)
+
+        assertEquals(
+            "start mismatch for $zoneId",
+            expectedStart,
+            DateUtils.pickerUtcMillisToStartOfLocalDay(pickerMillis, zone),
+        )
+        assertEquals(
+            "end mismatch for $zoneId",
+            expectedEnd,
+            DateUtils.pickerUtcMillisToEndOfLocalDay(pickerMillis, zone),
+        )
+    }
+
+    @Test
+    fun `pickerUtcMillis conversions preserve calendar day across time zones`() {
+        listOf(
+            "America/New_York",
+            "UTC",
+            "Asia/Kolkata",
+            "Pacific/Pago_Pago",
+            "Pacific/Kiritimati",
+        ).forEach { zoneId ->
+            assertPickerBoundaries(zoneId, 2026, Calendar.NOVEMBER, 12)
+        }
+    }
+
+    @Test
+    fun `pickerUtcMillis conversions take calendar day in UTC for non-midnight input`() {
+        assertPickerBoundaries("America/New_York", 2026, Calendar.NOVEMBER, 12, pickerHourUtc = 15)
+        assertPickerBoundaries("Asia/Kolkata", 2026, Calendar.NOVEMBER, 12, pickerHourUtc = 22)
+    }
+
+    @Test
+    fun `localMillisToPickerUtcMillis maps any local time on a day to UTC midnight of that day`() {
+        val expectedUtcMidnight = 1794441600000L // 2026-11-12T00:00:00.000Z
+        listOf("America/New_York", "Asia/Kolkata").forEach { zoneId ->
+            val zone = TimeZone.getTimeZone(zoneId)
+            listOf(
+                Triple(0, 0, 0 to 0),
+                Triple(12, 0, 0 to 0),
+                Triple(23, 59, 59 to 999),
+            ).forEach { (hour, minute, secMs) ->
+                val localMillis =
+                    instantIn(zone, 2026, Calendar.NOVEMBER, 12, hour, minute, secMs.first, secMs.second)
+                assertEquals(
+                    "picker UTC mismatch for $zoneId $hour:$minute",
+                    expectedUtcMidnight,
+                    DateUtils.localMillisToPickerUtcMillis(localMillis, zone),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `picker round trip keeps start and end of local day unchanged`() {
+        val ny = TimeZone.getTimeZone("America/New_York")
+        val originalStart = instantIn(ny, 2026, Calendar.NOVEMBER, 12, 0, 0, 0, 0)
+        val originalEnd = instantIn(ny, 2026, Calendar.NOVEMBER, 12, 23, 59, 59, 999)
+
+        assertEquals(
+            originalStart,
+            DateUtils.pickerUtcMillisToStartOfLocalDay(DateUtils.localMillisToPickerUtcMillis(originalStart, ny), ny),
+        )
+        assertEquals(
+            originalEnd,
+            DateUtils.pickerUtcMillisToEndOfLocalDay(DateUtils.localMillisToPickerUtcMillis(originalEnd, ny), ny),
+        )
+    }
+
+    @Test
+    fun `pickerUtcMillis conversions handle DST transition days`() {
+        assertPickerBoundaries("America/New_York", 2026, Calendar.MARCH, 8)
+        assertPickerBoundaries("America/New_York", 2026, Calendar.NOVEMBER, 1)
+
+        // America/Santiago springs forward at local midnight on 2026-09-06;
+        // assert only that the resolved instant falls on 2026-09-06 (independent of host tzdata hour).
+        val santiago = TimeZone.getTimeZone("America/Santiago")
+        val pickerUtc = instantIn(TimeZone.getTimeZone("UTC"), 2026, Calendar.SEPTEMBER, 6, 0, 0, 0, 0)
+        val resolvedStart =
+            Calendar.getInstance(santiago).apply {
+                timeInMillis = DateUtils.pickerUtcMillisToStartOfLocalDay(pickerUtc, santiago)
+            }
+        assertEquals(2026, resolvedStart.get(Calendar.YEAR))
+        assertEquals(Calendar.SEPTEMBER, resolvedStart.get(Calendar.MONTH))
+        assertEquals(6, resolvedStart.get(Calendar.DAY_OF_MONTH))
+    }
 }

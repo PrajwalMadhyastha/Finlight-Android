@@ -52,9 +52,8 @@ import io.pm.finlight.ui.viewmodel.CurrencyViewModel
 import io.pm.finlight.utils.CurrencyHelper
 import kotlinx.coroutines.launch
 import io.pm.finlight.utils.CurrencyInfo
+import io.pm.finlight.utils.DateUtils
 import io.pm.finlight.utils.FormatUtils
-import java.time.Instant
-import java.time.ZoneId
 import java.util.*
 
 private fun Color.isDark() = (red * 0.299 + green * 0.587 + blue * 0.114) < 0.5
@@ -359,11 +358,11 @@ fun CurrencyTravelScreen(
     if (showStartDatePicker) {
         val todayMidnightUtc =
             remember {
-                java.time.LocalDate.now().atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+                DateUtils.localMillisToPickerUtcMillis(System.currentTimeMillis(), TimeZone.getDefault())
             }
         val initialStart =
             remember(startDate) {
-                startDate?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate().atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli() } ?: todayMidnightUtc
+                startDate?.let { DateUtils.localMillisToPickerUtcMillis(it, TimeZone.getDefault()) } ?: todayMidnightUtc
             }
         val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialStart)
         DatePickerDialog(
@@ -371,12 +370,7 @@ fun CurrencyTravelScreen(
             confirmButton = {
                 TextButton(onClick = {
                     datePickerState.selectedDateMillis?.let { selectedMillis ->
-                        val localDate =
-                            Instant.ofEpochMilli(selectedMillis)
-                                .atZone(ZoneId.systemDefault())
-                                .toLocalDate()
-                        val startOfDayInLocalZone = localDate.atStartOfDay(ZoneId.systemDefault())
-                        startDate = startOfDayInLocalZone.toInstant().toEpochMilli()
+                        startDate = DateUtils.pickerUtcMillisToStartOfLocalDay(selectedMillis, TimeZone.getDefault())
                     }
                     showStartDatePicker = false
                 }) { Text("OK") }
@@ -393,12 +387,12 @@ fun CurrencyTravelScreen(
     if (showEndDatePicker) {
         val todayMidnightUtc =
             remember {
-                java.time.LocalDate.now().atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+                DateUtils.localMillisToPickerUtcMillis(System.currentTimeMillis(), TimeZone.getDefault())
             }
         val initialEnd =
             remember(endDate, startDate) {
                 val baseMillis = endDate ?: startDate
-                baseMillis?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate().atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli() } ?: todayMidnightUtc
+                baseMillis?.let { DateUtils.localMillisToPickerUtcMillis(it, TimeZone.getDefault()) } ?: todayMidnightUtc
             }
         val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialEnd)
         DatePickerDialog(
@@ -406,14 +400,7 @@ fun CurrencyTravelScreen(
             confirmButton = {
                 TextButton(onClick = {
                     datePickerState.selectedDateMillis?.let { selectedMillis ->
-                        val localDate =
-                            Instant.ofEpochMilli(selectedMillis)
-                                .atZone(ZoneId.systemDefault())
-                                .toLocalDate()
-                        val endOfDayInLocalZone =
-                            localDate.atTime(23, 59, 59, 999_999_999)
-                                .atZone(ZoneId.systemDefault())
-                        endDate = endOfDayInLocalZone.toInstant().toEpochMilli()
+                        endDate = DateUtils.pickerUtcMillisToEndOfLocalDay(selectedMillis, TimeZone.getDefault())
                     }
                     showEndDatePicker = false
                 }) { Text("OK") }
