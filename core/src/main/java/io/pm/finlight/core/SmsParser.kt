@@ -490,14 +490,14 @@ object SmsParser {
                     if (nerAmountConf != null && nerAmountConf < NER_CONFIDENCE_THRESHOLD) {
                         needsReview = true
                         suspicionReason = "NER model uncertainty: AMOUNT confidence was ${"%.0f".format(nerAmountConf * 100)}% (threshold ${"%.0f".format(NER_CONFIDENCE_THRESHOLD * 100)}%)."
-                        logger.warning("[Suspicious] Low NER confidence for AMOUNT ($nerAmountConf). SenderHash: ${sms.sender.hashCode()}, Amount: $amount")
+                        logger.warning("[Suspicious] Low NER confidence for AMOUNT ($nerAmountConf). SenderHash: ${sms.sender.hashCode()}")
                     }
 
                     // Option A: Hard upper-bound threshold (₹1,00,000 by default)
                     if (!needsReview && amount > SUSPICIOUS_AMOUNT_THRESHOLD) {
                         needsReview = true
                         suspicionReason = "Amount (₹${"%.2f".format(amount)}) exceeds the auto-save threshold of ₹${"%.0f".format(SUSPICIOUS_AMOUNT_THRESHOLD)}."
-                        logger.warning("[Suspicious] Large amount $amount exceeds threshold. SenderHash: ${sms.sender.hashCode()}")
+                        logger.warning("[Suspicious] Amount exceeds threshold. SenderHash: ${sms.sender.hashCode()}")
                     }
                     // -------------------------------------------------------------------
 

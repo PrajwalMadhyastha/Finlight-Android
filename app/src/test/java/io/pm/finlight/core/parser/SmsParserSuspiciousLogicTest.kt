@@ -11,9 +11,35 @@ import org.junit.runner.RunWith
 import org.mockito.Mockito.`when`
 import org.mockito.Mockito.anyString
 import org.mockito.junit.MockitoJUnitRunner
+import java.util.Locale
+import java.util.logging.Handler
+import java.util.logging.LogRecord
+import java.util.logging.Logger
 
 @RunWith(MockitoJUnitRunner.Silent::class)
 class SmsParserSuspiciousLogicTest : BaseSmsParserTest() {
+    private suspend fun captureSmsParserLogs(block: suspend () -> Unit): String {
+        val logRecords = mutableListOf<LogRecord>()
+        val handler =
+            object : Handler() {
+                override fun publish(record: LogRecord) {
+                    logRecords.add(record)
+                }
+
+                override fun flush() {}
+
+                override fun close() {}
+            }
+        val julLogger = Logger.getLogger("SmsParser")
+        julLogger.addHandler(handler)
+        try {
+            block()
+        } finally {
+            julLogger.removeHandler(handler)
+        }
+        return logRecords.joinToString("\n") { it.message.orEmpty() }
+    }
+
     @Test
     fun `Option A - amount exceeding 100,000 flags transaction for review`() =
         runBlocking {
@@ -48,7 +74,10 @@ class SmsParserSuspiciousLogicTest : BaseSmsParserTest() {
 
             assertNotNull("Should parse successfully", transaction)
             assertTrue("Transaction should be flagged for review due to large amount", transaction!!.needsReview)
-            assertTrue(transaction.suspicionReason?.contains("exceeds the auto-save threshold") == true)
+            assertEquals(
+                String.format(Locale.getDefault(), "Amount (₹%.2f) exceeds the auto-save threshold of ₹%.0f.", 150000.0, 100000.0),
+                transaction.suspicionReason,
+            )
             assertEquals(150000.0, transaction.amount, 0.001)
         }
 
@@ -164,7 +193,10 @@ class SmsParserSuspiciousLogicTest : BaseSmsParserTest() {
 
             assertNotNull("Should parse successfully", transaction)
             assertTrue("Transaction should be flagged for review due to low NER confidence", transaction!!.needsReview)
-            assertTrue(transaction.suspicionReason?.contains("NER model uncertainty") == true)
+            assertEquals(
+                "NER model uncertainty: AMOUNT confidence was 65% (threshold 70%).",
+                transaction.suspicionReason,
+            )
             assertEquals(450.0, transaction.amount, 0.001)
         }
 
@@ -209,7 +241,7 @@ class SmsParserSuspiciousLogicTest : BaseSmsParserTest() {
         }
 
     @Test
-    fun `Option A - amount exceeding 100,000 does not log SMS body`() =
+    fun `Option A - amount exceeding 100,000 does not log SMS body or amount`() =
         runBlocking {
             setupTest()
             val sms =
@@ -226,45 +258,31 @@ class SmsParserSuspiciousLogicTest : BaseSmsParserTest() {
                     "MERCHANT" to NerEntity("swiggy@hdfcbank", 0.90f),
                 )
 
-            val logRecords = mutableListOf<java.util.logging.LogRecord>()
-            val handler =
-                object : java.util.logging.Handler() {
-                    override fun publish(record: java.util.logging.LogRecord) {
-                        logRecords.add(record)
-                    }
-
-                    override fun flush() {}
-
-                    override fun close() {}
+            val logText =
+                captureSmsParserLogs {
+                    SmsParser.parse(
+                        sms,
+                        emptyMappings,
+                        customSmsRuleProvider,
+                        merchantRenameRuleProvider,
+                        ignoreRuleProvider,
+                        merchantCategoryMappingProvider,
+                        categoryFinderProvider,
+                        smsParseTemplateProvider,
+                        nerEntities = nerEntities,
+                    )
                 }
-            val julLogger = java.util.logging.Logger.getLogger("SmsParser")
-            julLogger.addHandler(handler)
-            try {
-                SmsParser.parse(
-                    sms,
-                    emptyMappings,
-                    customSmsRuleProvider,
-                    merchantRenameRuleProvider,
-                    ignoreRuleProvider,
-                    merchantCategoryMappingProvider,
-                    categoryFinderProvider,
-                    smsParseTemplateProvider,
-                    nerEntities = nerEntities,
-                )
-            } finally {
-                julLogger.removeHandler(handler)
-            }
 
-            val logText = logRecords.joinToString("\n") { it.message }
             assertTrue("Log should contain sender hash", logText.contains("SenderHash: ${sms.sender.hashCode()}"))
-            assertTrue("Log should contain large amount message", logText.contains("Large amount 150000.0 exceeds threshold"))
+            assertTrue("Log should contain large amount warning", logText.contains("[Suspicious] Amount exceeds threshold"))
+            assertFalse("Log must not contain amount", logText.contains("150000"))
             assertFalse("Log must not contain SMS body", logText.contains(sms.body))
             assertFalse("Log must not contain sensitive account substring", logText.contains("**4321"))
             assertFalse("Log must not contain sensitive merchant substring", logText.contains("swiggy@hdfcbank"))
         }
 
     @Test
-    fun `Option D - NER confidence below threshold does not log SMS body`() =
+    fun `Option D - NER confidence below threshold does not log SMS body or amount`() =
         runBlocking {
             setupTest()
             val sms =
@@ -281,38 +299,23 @@ class SmsParserSuspiciousLogicTest : BaseSmsParserTest() {
                     "MERCHANT" to NerEntity("zomato@icici", 0.90f),
                 )
 
-            val logRecords = mutableListOf<java.util.logging.LogRecord>()
-            val handler =
-                object : java.util.logging.Handler() {
-                    override fun publish(record: java.util.logging.LogRecord) {
-                        logRecords.add(record)
-                    }
-
-                    override fun flush() {}
-
-                    override fun close() {}
+            val logText =
+                captureSmsParserLogs {
+                    SmsParser.parse(
+                        sms,
+                        emptyMappings,
+                        customSmsRuleProvider,
+                        merchantRenameRuleProvider,
+                        ignoreRuleProvider,
+                        merchantCategoryMappingProvider,
+                        categoryFinderProvider,
+                        smsParseTemplateProvider,
+                        nerEntities = nerEntities,
+                    )
                 }
-            val julLogger = java.util.logging.Logger.getLogger("SmsParser")
-            julLogger.addHandler(handler)
-            try {
-                SmsParser.parse(
-                    sms,
-                    emptyMappings,
-                    customSmsRuleProvider,
-                    merchantRenameRuleProvider,
-                    ignoreRuleProvider,
-                    merchantCategoryMappingProvider,
-                    categoryFinderProvider,
-                    smsParseTemplateProvider,
-                    nerEntities = nerEntities,
-                )
-            } finally {
-                julLogger.removeHandler(handler)
-            }
 
-            val logText = logRecords.joinToString("\n") { it.message }
             assertTrue("Log should contain sender hash", logText.contains("SenderHash: ${sms.sender.hashCode()}"))
-            assertTrue("Log should contain amount", logText.contains("Amount: 450.0"))
+            assertFalse("Log must not contain amount", logText.contains("450"))
             assertTrue("Log should contain NER confidence", logText.contains("Low NER confidence for AMOUNT (0.65)"))
             assertFalse("Log must not contain SMS body", logText.contains(sms.body))
             assertFalse("Log must not contain sensitive account substring", logText.contains("XX6789"))
@@ -343,35 +346,20 @@ class SmsParserSuspiciousLogicTest : BaseSmsParserTest() {
                 )
             `when`(mockSmsParseTemplateDao.getTemplatesBySignature(anyString())).thenReturn(listOf(template))
 
-            val logRecords = mutableListOf<java.util.logging.LogRecord>()
-            val handler =
-                object : java.util.logging.Handler() {
-                    override fun publish(record: java.util.logging.LogRecord) {
-                        logRecords.add(record)
-                    }
-
-                    override fun flush() {}
-
-                    override fun close() {}
+            val logText =
+                captureSmsParserLogs {
+                    SmsParser.parse(
+                        sms,
+                        emptyMappings,
+                        customSmsRuleProvider,
+                        merchantRenameRuleProvider,
+                        ignoreRuleProvider,
+                        merchantCategoryMappingProvider,
+                        categoryFinderProvider,
+                        smsParseTemplateProvider,
+                    )
                 }
-            val julLogger = java.util.logging.Logger.getLogger("SmsParser")
-            julLogger.addHandler(handler)
-            try {
-                SmsParser.parse(
-                    sms,
-                    emptyMappings,
-                    customSmsRuleProvider,
-                    merchantRenameRuleProvider,
-                    ignoreRuleProvider,
-                    merchantCategoryMappingProvider,
-                    categoryFinderProvider,
-                    smsParseTemplateProvider,
-                )
-            } finally {
-                julLogger.removeHandler(handler)
-            }
 
-            val logText = logRecords.joinToString("\n") { it.message }
             assertTrue(
                 "Should log sanitized template error with exception class",
                 logText.contains("Error applying heuristic template: StringIndexOutOfBoundsException"),
