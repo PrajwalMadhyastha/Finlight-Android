@@ -35,11 +35,14 @@ import io.pm.finlight.domain.usecase.AutoSaveSmsTransactionUseCase
 import io.pm.finlight.ml.SmsClassifier
 import io.pm.finlight.ml.SmsEntityExtractor
 import io.pm.finlight.ui.theme.AppTheme
+import io.pm.finlight.utils.CsvRowEdit
+import io.pm.finlight.utils.FINLIGHT_CSV_HEADER
 import io.pm.finlight.utils.IWorkScheduler
 import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.utils.TestDispatcherProvider
 import io.pm.finlight.utils.csvDetails
 import io.pm.finlight.utils.exportCsvString
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -65,8 +68,10 @@ import org.mockito.Mockito.verify
 import org.mockito.Mockito.`when`
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.whenever
+import org.mockito.kotlin.wheneverBlocking
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
@@ -336,14 +341,22 @@ class SettingsViewModelTest : BaseViewModelTest() {
             assertEquals(CsvRowStatus.INVALID_DATE, report.reviewableRows[2].status)
         }
 
+    private fun registerCsvStream(
+        csvContent: String,
+        uriString: String = "content://test/test.csv",
+    ): Uri {
+        val mockUri: Uri = Uri.parse(uriString)
+        shadowOf(applicationContext.contentResolver).registerInputStream(mockUri, ByteArrayInputStream(csvContent.toByteArray()))
+        return mockUri
+    }
+
     /** Registers [csvContent] as a content URI, runs [SettingsViewModel.validateCsvFile] and returns its report. */
     private suspend fun TestScope.validateCsv(
         csvContent: String,
         accounts: List<Account> = listOf(Account(1, "Savings", "Bank")),
         categories: List<Category> = listOf(Category(1, "Food", "", "")),
     ): CsvValidationReport {
-        val mockUri: Uri = Uri.parse("content://test/test.csv")
-        shadowOf(applicationContext.contentResolver).registerInputStream(mockUri, ByteArrayInputStream(csvContent.toByteArray()))
+        val mockUri = registerCsvStream(csvContent)
         `when`(accountRepository.getAllAccountsSnapshot()).thenReturn(accounts)
         `when`(categoryRepository.getAllCategoriesSnapshot()).thenReturn(categories)
         initializeViewModel()
@@ -352,6 +365,22 @@ class SettingsViewModelTest : BaseViewModelTest() {
         advanceUntilIdle()
 
         return viewModel.csvValidationReport.filterNotNull().first()
+    }
+
+    private fun gateAccountSnapshots(
+        accounts: List<Account>,
+        gatedCalls: Int,
+    ): CompletableDeferred<Unit> {
+        val gate = CompletableDeferred<Unit>()
+        var remaining = gatedCalls
+        wheneverBlocking { accountRepository.getAllAccountsSnapshot() } doSuspendableAnswer {
+            if (remaining > 0) {
+                remaining--
+                gate.await()
+            }
+            accounts
+        }
+        return gate
     }
 
     /** Exports [rows] through the real [DataExportService.exportToCsvString] using mocked DAOs. */
@@ -579,15 +608,13 @@ class SettingsViewModelTest : BaseViewModelTest() {
         }
 
     @Test
-    fun `updateAndRevalidateRow updates the correct row`() =
+    fun `applyCsvRowEdit updates the correct row`() =
         runTest {
-            // Arrange
             initializeViewModel()
-            // FIX: Explicitly define lists instead of using the fragile .split() method.
             val row1 =
                 ReviewableRow(
                     1,
-                    listOf("", "", "invalid-date", "a", "10", "expense", "Food", "Savings", "", "false", ""),
+                    listOf("7", "", "invalid-date", "a", "10", "expense", "Food", "Savings", "", "true", "Work"),
                     CsvRowStatus.INVALID_DATE,
                     "",
                 )
@@ -598,29 +625,42 @@ class SettingsViewModelTest : BaseViewModelTest() {
                     CsvRowStatus.VALID,
                     "",
                 )
-            setCsvValidationReport(viewModel, CsvValidationReport(reviewableRows = listOf(row1, row2)))
+            setCsvValidationReport(
+                viewModel,
+                CsvValidationReport(header = FINLIGHT_CSV_HEADER, reviewableRows = listOf(row1, row2)),
+            )
 
-            val correctedData = listOf("", "", "2025-10-09 10:00:00", "a", "10", "expense", "Food", "Savings", "", "false", "")
             `when`(accountRepository.getAllAccountsSnapshot()).thenReturn(listOf(Account(1, "Savings", "Bank")))
             `when`(categoryRepository.getAllCategoriesSnapshot()).thenReturn(listOf(Category(1, "Food", "", "")))
 
-            // Act
-            viewModel.updateAndRevalidateRow(1, correctedData)
+            // Editing without Date keeps the row INVALID_DATE.
+            viewModel.applyCsvRowEdit(1, mapOf("Description" to "Coffee", "Amount" to "10", "Type" to "expense", "Notes" to ""))
+            advanceUntilIdle()
+            assertEquals(CsvRowStatus.INVALID_DATE, viewModel.csvValidationReport.value?.reviewableRows?.find { it.lineNumber == 1 }?.status)
+
+            // Editing with Date makes it VALID while preserving Id, IsExcluded, and Tags and inserting nothing.
+            viewModel.applyCsvRowEdit(1, mapOf("Date" to "2025-10-09 10:00:00"))
+            advanceUntilIdle()
+            val updatedRow = viewModel.csvValidationReport.value?.reviewableRows?.find { it.lineNumber == 1 }
+            assertNotNull(updatedRow)
+            assertEquals(CsvRowStatus.VALID, updatedRow!!.status)
+            assertEquals("7", updatedRow.rowData[0])
+            assertEquals("true", updatedRow.rowData[9])
+            assertEquals("Work", updatedRow.rowData[10])
+            verify(transactionRepository, never()).insertTransactionWithTags(anyObject(), anyObject())
+
+            `when`(categoryRepository.findByName("Food")).thenReturn(Category(1, "Food", "", ""))
+            `when`(tagRepository.findByName("Work")).thenReturn(Tag(1, "Work"))
+            `when`(transactionRepository.insertTransactionWithTags(anyObject(), anyObject())).thenReturn(1L)
+
+            viewModel.commitCsvImport(listOf(updatedRow))
             advanceUntilIdle()
 
-            // Assert
-            viewModel.csvValidationReport.test {
-                var report = awaitItem()
-                while (report == null) {
-                    report = awaitItem()
-                }
-                assertNotNull(report)
-                val updatedRow = report!!.reviewableRows.find { it.lineNumber == 1 }
-                assertNotNull(updatedRow)
-                // This assertion should now pass.
-                assertEquals(CsvRowStatus.VALID, updatedRow!!.status)
-                cancelAndIgnoreRemainingEvents()
-            }
+            val captor = argumentCaptor<Transaction>()
+            verify(transactionRepository, org.mockito.Mockito.timeout(5000)).insertTransactionWithTags(capture(captor), anyObject())
+            assertEquals("Coffee", captor.value.description)
+            assertEquals(10.0, captor.value.amount, 0.0)
+            assertTrue(captor.value.isExcluded)
         }
 
     @Test
@@ -1889,73 +1929,158 @@ class SettingsViewModelTest : BaseViewModelTest() {
         }
 
     @Test
-    fun `updateAndRevalidateRow handles null report and non-existent line number gracefully`() =
+    fun `applyCsvRowEdit handles null report and non-existent line number without IO`() =
         runTest {
             initializeViewModel()
             setCsvValidationReport(viewModel, null)
-            viewModel.updateAndRevalidateRow(99, listOf("test"))
+            viewModel.applyCsvRowEdit(99, mapOf("Description" to "test"))
             advanceUntilIdle()
             assertNull(viewModel.csvValidationReport.value)
 
             val row = ReviewableRow(1, listOf("a"), CsvRowStatus.VALID, "")
-            setCsvValidationReport(viewModel, CsvValidationReport(reviewableRows = listOf(row)))
-            viewModel.updateAndRevalidateRow(99, listOf("test"))
+            setCsvValidationReport(viewModel, CsvValidationReport(header = FINLIGHT_CSV_HEADER, reviewableRows = listOf(row)))
+            viewModel.applyCsvRowEdit(99, mapOf("Description" to "test"))
             advanceUntilIdle()
             assertEquals(1, viewModel.csvValidationReport.value?.reviewableRows?.size)
+            verify(accountRepository, never()).getAllAccountsSnapshot()
+            verify(categoryRepository, never()).getAllCategoriesSnapshot()
         }
 
     @Test
-    fun `updateAndRevalidateRow revalidates row and updates report status for invalid columns, amounts, and new categories`() =
+    fun `applyCsvRowEdit revalidates short rows, amounts, missing categories and accounts`() =
         runTest {
             initializeViewModel()
-            val row1 =
+            val shortRow = ReviewableRow(2, listOf("1", "", "2025-10-09 10:00:00", "Tea", "20.0"), CsvRowStatus.INVALID_COLUMN_COUNT, "")
+            val fullRow =
                 ReviewableRow(
                     1,
                     listOf("1", "", "2025-10-09 10:00:00", "Coffee", "150.0", "expense", "Food", "Savings", "", "false", ""),
                     CsvRowStatus.INVALID_DATE,
                     "",
                 )
-            setCsvValidationReport(viewModel, CsvValidationReport(reviewableRows = listOf(row1)))
+            setCsvValidationReport(
+                viewModel,
+                CsvValidationReport(header = FINLIGHT_CSV_HEADER, reviewableRows = listOf(fullRow, shortRow)),
+            )
 
             `when`(accountRepository.getAllAccountsSnapshot()).thenReturn(listOf(Account(1, "Savings", "Bank")))
             `when`(categoryRepository.getAllCategoriesSnapshot()).thenReturn(listOf(Category(1, "Food", "", "")))
 
-            // 1. Invalid columns (< 8)
-            viewModel.updateAndRevalidateRow(1, listOf("1", "2"))
+            // Short row: empty edit, save without picks, and save with only category all stay INVALID_COLUMN_COUNT.
+            listOf(emptyMap(), mapOf("Description" to "Tea"), mapOf("Category" to "Food")).forEach { edit ->
+                viewModel.applyCsvRowEdit(2, edit)
+                advanceUntilIdle()
+                val current = viewModel.csvValidationReport.value!!.reviewableRows.first { it.lineNumber == 2 }
+                assertEquals(CsvRowStatus.INVALID_COLUMN_COUNT, current.status)
+                assertEquals(CsvRowEdit.MISSING_PICK_MESSAGE, current.statusMessage)
+            }
+            viewModel.applyCsvRowEdit(2, mapOf("Account" to "Savings"))
             advanceUntilIdle()
-            assertEquals(CsvRowStatus.INVALID_COLUMN_COUNT, viewModel.csvValidationReport.value?.reviewableRows?.first()?.status)
+            assertEquals(CsvRowStatus.VALID, viewModel.csvValidationReport.value!!.reviewableRows.first { it.lineNumber == 2 }.status)
 
-            // 2. Invalid amount (<= 0)
-            viewModel.updateAndRevalidateRow(
-                1,
-                listOf("1", "", "2025-10-09 10:00:00", "Coffee", "-5.0", "expense", "Food", "Savings", "", "false", ""),
-            )
+            // Full row checks: invalid amount, needs account, needs category, valid.
+            viewModel.applyCsvRowEdit(1, mapOf("Amount" to "-5.0"))
             advanceUntilIdle()
-            assertEquals(CsvRowStatus.INVALID_AMOUNT, viewModel.csvValidationReport.value?.reviewableRows?.first()?.status)
+            assertEquals(CsvRowStatus.INVALID_AMOUNT, viewModel.csvValidationReport.value!!.reviewableRows.first { it.lineNumber == 1 }.status)
 
-            // 3. Needs account creation
-            viewModel.updateAndRevalidateRow(
-                1,
-                listOf("1", "", "2025-10-09 10:00:00", "Coffee", "50.0", "expense", "Food", "NewAcc", "", "false", ""),
-            )
+            viewModel.applyCsvRowEdit(1, mapOf("Amount" to "50.0", "Account" to "NewAcc"))
             advanceUntilIdle()
-            assertEquals(CsvRowStatus.NEEDS_ACCOUNT_CREATION, viewModel.csvValidationReport.value?.reviewableRows?.first()?.status)
+            assertEquals(CsvRowStatus.NEEDS_ACCOUNT_CREATION, viewModel.csvValidationReport.value!!.reviewableRows.first { it.lineNumber == 1 }.status)
 
-            // 4. Needs category creation
-            viewModel.updateAndRevalidateRow(
-                1,
-                listOf("1", "", "2025-10-09 10:00:00", "Coffee", "50.0", "expense", "NewCat", "Savings", "", "false", ""),
-            )
+            viewModel.applyCsvRowEdit(1, mapOf("Category" to "NewCat", "Account" to "Savings"))
             advanceUntilIdle()
-            assertEquals(CsvRowStatus.NEEDS_CATEGORY_CREATION, viewModel.csvValidationReport.value?.reviewableRows?.first()?.status)
+            assertEquals(CsvRowStatus.NEEDS_CATEGORY_CREATION, viewModel.csvValidationReport.value!!.reviewableRows.first { it.lineNumber == 1 }.status)
 
-            // 5. Valid row
-            viewModel.updateAndRevalidateRow(
-                1,
-                listOf("1", "", "2025-10-09 10:00:00", "Coffee", "50.0", "expense", "Food", "Savings", "", "false", ""),
-            )
+            viewModel.applyCsvRowEdit(1, mapOf("Category" to "Food"))
             advanceUntilIdle()
-            assertEquals(CsvRowStatus.VALID, viewModel.csvValidationReport.value?.reviewableRows?.first()?.status)
+            assertEquals(CsvRowStatus.VALID, viewModel.csvValidationReport.value!!.reviewableRows.first { it.lineNumber == 1 }.status)
+        }
+
+    @Test
+    fun `applyCsvRowEdit ignores suspended edit when row removed, report cleared, or file replaced`() =
+        runTest {
+            initializeViewModel()
+            val accounts = listOf(Account(1, "Savings", "Bank"))
+            val categories = listOf(Category(1, "Food", "", ""))
+            `when`(categoryRepository.getAllCategoriesSnapshot()).thenReturn(categories)
+
+            val row1 =
+                ReviewableRow(
+                    2,
+                    listOf("1", "", "2025-10-09 10:00:00", "Coffee", "150.0", "expense", "Food", "Savings", "", "false", ""),
+                    CsvRowStatus.VALID,
+                    "",
+                )
+            val baseReport = CsvValidationReport(header = FINLIGHT_CSV_HEADER, reviewableRows = listOf(row1), sessionId = 10L)
+
+            // (i) Row removed while edit suspended
+            val gate1 = gateAccountSnapshots(accounts, gatedCalls = 1)
+            setCsvValidationReport(viewModel, baseReport)
+            viewModel.applyCsvRowEdit(2, mapOf("Description" to "Updated"))
+            viewModel.removeRowFromReport(row1)
+            gate1.complete(Unit)
+            advanceUntilIdle()
+            assertTrue(viewModel.csvValidationReport.value!!.reviewableRows.isEmpty())
+
+            // (ii) Report cleared while edit suspended
+            val gate2 = gateAccountSnapshots(accounts, gatedCalls = 1)
+            setCsvValidationReport(viewModel, baseReport)
+            viewModel.applyCsvRowEdit(2, mapOf("Description" to "Updated"))
+            viewModel.clearCsvValidationReport()
+            gate2.complete(Unit)
+            advanceUntilIdle()
+            assertNull(viewModel.csvValidationReport.value)
+
+            // (iii) validateCsvFile replaces report (with same line number 2) while edit suspended
+            val gate3 = gateAccountSnapshots(accounts, gatedCalls = 1)
+            setCsvValidationReport(viewModel, baseReport)
+            viewModel.applyCsvRowEdit(2, mapOf("Description" to "StaleEdit"))
+            val file2Uri =
+                registerCsvStream(
+                    """
+                    ${FINLIGHT_CSV_HEADER.joinToString(",")}
+                    99,,2025-10-10 10:00:00,FileTwo,200.0,expense,Food,Savings,,false,
+                    """.trimIndent(),
+                    uriString = "content://test/file2.csv",
+                )
+            viewModel.validateCsvFile(file2Uri)
+            gate3.complete(Unit)
+            advanceUntilIdle()
+            val finalRow = viewModel.csvValidationReport.value!!.reviewableRows.single()
+            assertEquals("FileTwo", finalRow.rowData[3])
+        }
+
+    @Test
+    fun `applyCsvRowEdit and removeRowFromReport preserve overlapping changes`() =
+        runTest {
+            initializeViewModel()
+            val accounts = listOf(Account(1, "Savings", "Bank"))
+            val categories = listOf(Category(1, "Food", "", ""))
+            `when`(categoryRepository.getAllCategoriesSnapshot()).thenReturn(categories)
+            val gate = gateAccountSnapshots(accounts, gatedCalls = 2)
+
+            val row1 = ReviewableRow(1, listOf("1", "", "2025-10-09 10:00:00", "One", "10.0", "expense", "Food", "Savings", "", "false", ""), CsvRowStatus.VALID, "")
+            val row2 = ReviewableRow(2, listOf("2", "", "2025-10-09 10:00:00", "Two", "20.0", "expense", "Food", "Savings", "", "false", ""), CsvRowStatus.VALID, "")
+            val row3 = ReviewableRow(3, listOf("3", "", "2025-10-09 10:00:00", "Three", "30.0", "expense", "Food", "Savings", "", "false", ""), CsvRowStatus.VALID, "")
+            setCsvValidationReport(
+                viewModel,
+                CsvValidationReport(header = FINLIGHT_CSV_HEADER, reviewableRows = listOf(row1, row2, row3), sessionId = 1L),
+            )
+
+            viewModel.applyCsvRowEdit(1, mapOf("Description" to "OneEdited"))
+            viewModel.applyCsvRowEdit(2, mapOf("Description" to "TwoEdited"))
+
+            assertEquals("One", viewModel.csvValidationReport.value!!.reviewableRows.first { it.lineNumber == 1 }.rowData[3])
+            assertEquals("Two", viewModel.csvValidationReport.value!!.reviewableRows.first { it.lineNumber == 2 }.rowData[3])
+
+            viewModel.removeRowFromReport(row3)
+            gate.complete(Unit)
+            advanceUntilIdle()
+
+            val remaining = viewModel.csvValidationReport.value!!.reviewableRows
+            assertEquals(listOf(1, 2), remaining.map { it.lineNumber })
+            assertEquals("OneEdited", remaining.first { it.lineNumber == 1 }.rowData[3])
+            assertEquals("TwoEdited", remaining.first { it.lineNumber == 2 }.rowData[3])
         }
 
     @Test

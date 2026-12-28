@@ -50,6 +50,7 @@ fun AddTransactionDialogs(
     goalViewModel: GoalViewModel,
     navController: NavController,
     onOpenTimePicker: () -> Unit,
+    onDateConfirmed: () -> Unit = {},
 ) {
     if (showDatePicker) {
         val datePickerState = rememberDatePickerState(initialSelectedDateMillis = selectedDateTime.timeInMillis)
@@ -66,6 +67,7 @@ fun AddTransactionDialogs(
                                 set(Calendar.DAY_OF_MONTH, cal.get(Calendar.DAY_OF_MONTH))
                             }
                         onDateTimeChanged(updated)
+                        onDateConfirmed()
                     }
                     onDismissDatePicker()
                     onOpenTimePicker()

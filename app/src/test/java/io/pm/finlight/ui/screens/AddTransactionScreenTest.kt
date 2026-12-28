@@ -5,13 +5,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -19,10 +26,13 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.lifecycle.SavedStateHandle
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.gson.Gson
@@ -60,8 +70,11 @@ import io.pm.finlight.ui.screens.addtransaction.QuickFillCarousel
 import io.pm.finlight.ui.screens.addtransaction.TransactionHistorySheet
 import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
 import io.pm.finlight.ui.viewmodel.GoalViewModel
+import io.pm.finlight.utils.CsvRowEdit
+import io.pm.finlight.utils.FormatUtils
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -72,6 +85,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.Calendar
 import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalTestApi::class)
@@ -337,19 +351,23 @@ class AddTransactionScreenTest {
     private fun renderAddTransactionDialogs(
         viewModel: TransactionViewModel = mockk(relaxed = true),
         navController: NavController = mockk(relaxed = true),
+        showDatePicker: Boolean = false,
+        onDismissDatePicker: () -> Unit = {},
         showTimePicker: Boolean = false,
         onDismissTimePicker: () -> Unit = {},
         showCreateCategoryDialog: Boolean = false,
         onDismissCreateCategory: () -> Unit = {},
         selectedDateTime: Calendar = Calendar.getInstance(),
         onDateTimeChanged: (Calendar) -> Unit = {},
+        onOpenTimePicker: () -> Unit = {},
+        onDateConfirmed: () -> Unit = {},
         isCategoryNudgeActive: Boolean = false,
     ) {
         composeTestRule.setContent {
             PersonalFinanceAppTheme {
                 AddTransactionDialogs(
-                    showDatePicker = false,
-                    onDismissDatePicker = {},
+                    showDatePicker = showDatePicker,
+                    onDismissDatePicker = onDismissDatePicker,
                     showTimePicker = showTimePicker,
                     onDismissTimePicker = onDismissTimePicker,
                     showCreateAccountDialog = false,
@@ -367,7 +385,8 @@ class AddTransactionScreenTest {
                     viewModel = viewModel,
                     goalViewModel = mockk(relaxed = true),
                     navController = navController,
-                    onOpenTimePicker = {},
+                    onOpenTimePicker = onOpenTimePicker,
+                    onDateConfirmed = onDateConfirmed,
                 )
             }
         }
@@ -761,30 +780,349 @@ class AddTransactionScreenTest {
         assertEquals("Milk!", description)
     }
 
-    @Test
-    fun csvEdit_prefillsAmountWithoutDroppingInnerZeros() {
-        val vm = createTestTransactionViewModel(predictions = emptyList())
-        val json =
-            Gson().toJson(
-                mapOf(
-                    "Description" to "Coffee",
-                    "Amount" to "100.05",
-                    "Account" to sampleAccount.name,
-                    "Category" to sampleCategory.name,
-                ),
-            )
+    private data class CsvEditHarness(
+        val vm: TransactionViewModel,
+        val navController: NavController,
+        val savedStateHandle: SavedStateHandle,
+    )
+
+    private fun renderCsvEditScreen(
+        fields: Map<String, String>,
+        lineNumber: Int = 5,
+        accounts: List<Account> = listOf(sampleAccount),
+        categories: List<Category> = listOf(sampleCategory),
+        viewModel: TransactionViewModel? = null,
+        hasPreviousEntry: Boolean = true,
+    ): CsvEditHarness {
+        val vm = viewModel ?: createTestTransactionViewModel(predictions = emptyList(), accounts = accounts, categories = categories)
+        val savedStateHandle = SavedStateHandle()
+        val prevEntry =
+            if (hasPreviousEntry) {
+                mockk<NavBackStackEntry>(relaxed = true) {
+                    every { this@mockk.savedStateHandle } returns savedStateHandle
+                }
+            } else {
+                null
+            }
+        val navController =
+            mockk<NavController>(relaxed = true) {
+                every { previousBackStackEntry } returns prevEntry
+            }
+        val json = Gson().toJson(fields)
 
         composeTestRule.setThemedContent {
             AddTransactionScreen(
-                navController = mockk(relaxed = true),
+                navController = navController,
                 viewModel = vm,
                 goalViewModel = goalViewModelStub(),
                 isCsvEdit = true,
+                csvLineNumber = lineNumber,
                 initialDataJson = json,
             )
         }
         composeTestRule.waitForIdle()
+        return CsvEditHarness(vm, navController, savedStateHandle)
+    }
 
-        assertEquals("100.05", vm.addTransactionAmount.value)
+    private fun clearDatePickerInputAndConfirmOk() {
+        composeTestRule.onNodeWithTag("date_select_chip").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithContentDescription("Switch to text input mode").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextClearance()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("OK").performClick()
+        composeTestRule.waitForIdle()
+    }
+
+    private fun tapUpdateRowAndDecode(harness: CsvEditHarness): Map<String, String> {
+        composeTestRule.onNodeWithTag("add_transaction_save_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        val encoded = harness.savedStateHandle.get<String>(CsvRowEdit.RESULT_FIELDS_KEY)
+        assertNotNull(encoded)
+        return CsvRowEdit.decode(encoded!!)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun csvEdit_prefillsAmountWithoutDroppingInnerZeros() {
+        val harness =
+            renderCsvEditScreen(
+                fields =
+                    mapOf(
+                        "Description" to "Coffee",
+                        "Amount" to "100.05",
+                        "Account" to sampleAccount.name,
+                        "Category" to sampleCategory.name,
+                    ),
+            )
+
+        assertEquals("100.05", harness.vm.addTransactionAmount.value)
+        composeTestRule.onNodeWithTag("add_transaction_save_button").assertTextEquals("Update Row")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun csvEdit_unreadableDateShowsPlaceholderAndOmitsDateOnSave() {
+        val harness = renderCsvEditScreen(fields = mapOf("Date" to "31/12/2025", "Description" to "Coffee", "Amount" to "150"))
+
+        composeTestRule.onNodeWithTag("date_select_chip").assertTextContains("Date")
+        val result = tapUpdateRowAndDecode(harness)
+        assertFalse(result.containsKey("Date"))
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun csvEdit_missingDateShowsPlaceholderAndOmitsDateOnSave() {
+        val harness = renderCsvEditScreen(fields = mapOf("Description" to "Coffee", "Amount" to "150"))
+
+        composeTestRule.onNodeWithTag("date_select_chip").assertTextContains("Date")
+        val result = tapUpdateRowAndDecode(harness)
+        assertFalse(result.containsKey("Date"))
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun csvEdit_readableDateShowsFormattedValueAndOmitsDateWhenNotPicked() {
+        val rawDate = "2025-10-09 10:15:00"
+        val expectedChip = FormatUtils.getFormatter("dd MMM", Locale.getDefault()).format(Date(CsvRowEdit.parseDate(rawDate)!!))
+        val harness = renderCsvEditScreen(fields = mapOf("Date" to rawDate, "Description" to "Coffee", "Amount" to "150"))
+
+        composeTestRule.onNodeWithTag("date_select_chip").assertTextContains(expectedChip)
+        val result = tapUpdateRowAndDecode(harness)
+        assertFalse(result.containsKey("Date"))
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun csvEdit_confirmingDatePickerReturnsDateAndUpdatesUnreadableChip() {
+        val harness = renderCsvEditScreen(fields = mapOf("Date" to "31/12/2025", "Description" to "Coffee", "Amount" to "150"))
+
+        composeTestRule.onNodeWithTag("date_select_chip").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("OK").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Cancel").performClick()
+        composeTestRule.waitForIdle()
+
+        val result = tapUpdateRowAndDecode(harness)
+        val returnedDate = result["Date"]
+        assertNotNull(returnedDate)
+        val formattedChip = FormatUtils.getFormatter("dd MMM", Locale.getDefault()).format(Date(CsvRowEdit.parseDate(returnedDate)!!))
+        composeTestRule.onNodeWithTag("date_select_chip").assertTextContains(formattedChip)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun csvEdit_dateOkWithNoSelection_ignoresUnreadableRow() {
+        val unreadableHarness =
+            renderCsvEditScreen(fields = mapOf("Date" to "31/12/2025", "Description" to "Coffee", "Amount" to "150"))
+        clearDatePickerInputAndConfirmOk()
+        composeTestRule.onNodeWithText("Select Time").assertIsDisplayed()
+        composeTestRule.onNodeWithText("OK").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("date_select_chip").assertTextContains("Date")
+        assertFalse(tapUpdateRowAndDecode(unreadableHarness).containsKey("Date"))
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun csvEdit_dateOkWithNoSelection_keepsReadableRowDate() {
+        val rawDate = "2025-10-09 10:15:00"
+        val readableHarness = renderCsvEditScreen(fields = mapOf("Date" to rawDate, "Description" to "Coffee", "Amount" to "150"))
+        clearDatePickerInputAndConfirmOk()
+        composeTestRule.onNodeWithText("Select Time").assertIsDisplayed()
+        composeTestRule.onNodeWithText("OK").performClick()
+        composeTestRule.waitForIdle()
+        val returnedDate = tapUpdateRowAndDecode(readableHarness)["Date"]
+        assertNotNull(returnedDate)
+        assertTrue(returnedDate!!.startsWith("2025-10-09 "))
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun csvEdit_omitsUnknownCategoryAndAccountWithoutDefaultFallback() {
+        val vmWithDefault =
+            spyk(
+                createTestTransactionViewModel(
+                    predictions = emptyList(),
+                    accounts = listOf(sampleAccount),
+                    categories = listOf(sampleCategory),
+                ),
+            ) {
+                every { defaultAccount } returns MutableStateFlow(sampleAccount)
+            }
+        val unknownHarness =
+            renderCsvEditScreen(
+                fields = mapOf("Description" to "Coffee", "Amount" to "150", "Category" to "MissingCat", "Account" to "MissingAcc"),
+                viewModel = vmWithDefault,
+            )
+        assertNull(unknownHarness.vm.addTransactionAccount.value)
+        val unknownResult = tapUpdateRowAndDecode(unknownHarness)
+        assertFalse(unknownResult.containsKey("Category"))
+        assertFalse(unknownResult.containsKey("Account"))
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun csvEdit_returnsPickedCategoryAndAccount() {
+        val pickedHarness =
+            renderCsvEditScreen(
+                fields = mapOf("Description" to "Coffee", "Amount" to "150", "Category" to "MissingCat", "Account" to "MissingAcc"),
+            )
+        composeTestRule.runOnIdle {
+            pickedHarness.vm.onAddTransactionCategoryChanged(sampleCategory)
+            pickedHarness.vm.onAddTransactionAccountChanged(sampleAccount)
+        }
+        composeTestRule.waitForIdle()
+        val pickedResult = tapUpdateRowAndDecode(pickedHarness)
+        assertEquals(sampleCategory.name, pickedResult["Category"])
+        assertEquals(sampleAccount.name, pickedResult["Account"])
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun csvEdit_doesNotApplyHeuristicSuggestedCategory() {
+        val csvHarness =
+            renderCsvEditScreen(
+                fields = mapOf("Description" to "Milk", "Amount" to "60", "Category" to "Unmatched"),
+                categories = listOf(sampleCategory),
+            )
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(600, TimeUnit.MILLISECONDS)
+        composeTestRule.waitForIdle()
+        assertNull(csvHarness.vm.addTransactionCategory.value)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun normalMode_appliesHeuristicSuggestedCategory() {
+        val normalVm =
+            createTestTransactionViewModel(
+                predictions = emptyList(),
+                accounts = listOf(sampleAccount),
+                categories = listOf(sampleCategory),
+            )
+        setupAddTransactionScreenWithForm(normalVm)
+        composeTestRule.runOnIdle { normalVm.onAddTransactionDescriptionChanged("Milk") }
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(600, TimeUnit.MILLISECONDS)
+        composeTestRule.waitForIdle()
+        assertEquals(sampleCategory, normalVm.addTransactionCategory.value)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun csvEdit_disablesSaveForNonPositiveOrNonNumericAmountsAndEnablesForPositive() {
+        val cases = listOf("-50" to false, "0" to false, "abc" to false, "150" to true)
+        var currentIndex by mutableStateOf(0)
+        composeTestRule.setThemedContent {
+            val (amount, _) = cases[currentIndex]
+            key(currentIndex) {
+                val vm =
+                    remember {
+                        createTestTransactionViewModel(
+                            predictions = emptyList(),
+                            accounts = listOf(sampleAccount),
+                            categories = listOf(sampleCategory),
+                        )
+                    }
+                val json = Gson().toJson(mapOf("Description" to "Coffee", "Amount" to amount))
+                AddTransactionScreen(
+                    navController = mockk(relaxed = true),
+                    viewModel = vm,
+                    goalViewModel = goalViewModelStub(),
+                    isCsvEdit = true,
+                    csvLineNumber = 5,
+                    initialDataJson = json,
+                )
+            }
+        }
+        cases.forEachIndexed { index, (_, shouldBeEnabled) ->
+            composeTestRule.runOnIdle { currentIndex = index }
+            composeTestRule.waitForIdle()
+            val button = composeTestRule.onNodeWithTag("add_transaction_save_button")
+            if (shouldBeEnabled) button.assertIsEnabled() else button.assertIsNotEnabled()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun csvEdit_withDefaultLineAndNoPreviousBackStackEntry_popsWithoutSaving() {
+        val vm = spyk(createTestTransactionViewModel(predictions = emptyList()))
+        val harness =
+            renderCsvEditScreen(
+                fields = mapOf("Description" to "Coffee", "Amount" to "150"),
+                lineNumber = -1,
+                viewModel = vm,
+                hasPreviousEntry = false,
+            )
+
+        composeTestRule.onNodeWithTag("add_transaction_save_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        verify(exactly = 0) {
+            vm.onSaveTapped(any(), any(), any(), any(), any(), any(), any<TransactionType>(), any(), any())
+        }
+        verify(exactly = 1) { harness.navController.popBackStack() }
+    }
+
+    @Test
+    fun orbitalChipsSection_withNullDateShowsDatePlaceholder() {
+        composeTestRule.setContent {
+            PersonalFinanceAppTheme {
+                OrbitalChipsSection(
+                    selectedCategory = null,
+                    selectedAccount = null,
+                    selectedDateTime = null,
+                    notes = "",
+                    tags = emptySet(),
+                    imageCount = 0,
+                    onCategoryClick = {},
+                    onAccountClick = {},
+                    onDateClick = {},
+                    onNotesClick = {},
+                    onTagsClick = {},
+                    onAttachmentClick = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("date_select_chip").assertTextContains("Date")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun addTransactionDialogs_datePickerOkCallsOnDateConfirmedWhenDateSelected() {
+        var confirmedCount = 0
+        var timePickerOpened = 0
+        renderAddTransactionDialogs(
+            showDatePicker = true,
+            onOpenTimePicker = { timePickerOpened++ },
+            onDateConfirmed = { confirmedCount++ },
+        )
+
+        composeTestRule.onNodeWithText("OK").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, confirmedCount)
+        assertEquals(1, timePickerOpened)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun addTransactionDialogs_datePickerOkWithoutSelectionDoesNotCallOnDateConfirmed() {
+        var confirmedCount = 0
+        var timePickerOpened = 0
+        renderAddTransactionDialogs(
+            showDatePicker = true,
+            onOpenTimePicker = { timePickerOpened++ },
+            onDateConfirmed = { confirmedCount++ },
+        )
+        composeTestRule.onNodeWithContentDescription("Switch to text input mode").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextClearance()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("OK").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(0, confirmedCount)
+        assertEquals(1, timePickerOpened)
     }
 }

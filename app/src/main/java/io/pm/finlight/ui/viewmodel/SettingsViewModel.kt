@@ -31,6 +31,7 @@ import io.pm.finlight.ml.SmsClassifier
 import io.pm.finlight.ml.SmsEntityExtractor
 import io.pm.finlight.ui.theme.AppTheme
 import io.pm.finlight.utils.CategoryIconHelper
+import io.pm.finlight.utils.CsvRowEdit
 import io.pm.finlight.utils.DefaultDispatcherProvider
 import io.pm.finlight.utils.DispatcherProvider
 import io.pm.finlight.utils.FormatUtils
@@ -45,6 +46,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.OutputStream
 import java.util.*
+import java.util.concurrent.atomic.AtomicLong
 
 sealed class ScanResult {
     data class Success(val count: Int) : ScanResult()
@@ -771,13 +773,15 @@ class SettingsViewModel(
         }
     }
 
+    private val csvReportSessionIds = AtomicLong(0L)
+
     fun validateCsvFile(uri: Uri) {
         viewModelScope.launch {
             _csvValidationReport.value = null
             withContext(dispatchers.io) {
                 try {
                     val report = generateValidationReport(uri)
-                    _csvValidationReport.value = report
+                    _csvValidationReport.value = report.copy(sessionId = csvReportSessionIds.incrementAndGet())
                 } catch (e: Exception) {
                     SecureLog.e("SettingsViewModel", "CSV validation failed.", e)
                 }
@@ -878,32 +882,63 @@ class SettingsViewModel(
     }
 
     fun removeRowFromReport(rowToRemove: ReviewableRow) {
-        _csvValidationReport.value?.let { currentReport ->
-            val updatedRows = currentReport.reviewableRows.filter { it.lineNumber != rowToRemove.lineNumber }
-            _csvValidationReport.value = currentReport.copy(reviewableRows = updatedRows)
+        _csvValidationReport.update { report ->
+            report?.copy(reviewableRows = report.reviewableRows.filter { it.lineNumber != rowToRemove.lineNumber })
         }
     }
 
-    fun updateAndRevalidateRow(
+    /** Merges the editor's fields into the row at [lineNumber] and revalidates it. No-op without a report or such a row. */
+    fun applyCsvRowEdit(
         lineNumber: Int,
-        correctedData: List<String>,
+        editedFields: Map<String, String>,
     ) {
         viewModelScope.launch {
-            _csvValidationReport.value?.let { currentReport ->
-                val currentRows = currentReport.reviewableRows.toMutableList()
-                val indexToUpdate = currentRows.indexOfFirst { it.lineNumber == lineNumber }
+            val start = _csvValidationReport.value ?: return@launch
+            if (start.reviewableRows.none { it.lineNumber == lineNumber }) return@launch
+            val sessionId = start.sessionId
 
-                if (indexToUpdate != -1) {
-                    val revalidatedRow =
-                        withContext(dispatchers.io) {
-                            val accountsMap = accountRepository.getAllAccountsSnapshot().associateBy { it.name }
-                            val categoriesMap = categoryRepository.getAllCategoriesSnapshot().associateBy { it.name }
-                            createReviewableRow(lineNumber, correctedData, accountsMap, categoriesMap)
-                        }
-                    currentRows[indexToUpdate] = revalidatedRow
-                    _csvValidationReport.value = currentReport.copy(reviewableRows = currentRows)
+            val (accountsMap, categoriesMap) =
+                withContext(dispatchers.io) {
+                    accountRepository.getAllAccountsSnapshot().associateBy { it.name } to
+                        categoryRepository.getAllCategoriesSnapshot().associateBy { it.name }
+                }
+
+            _csvValidationReport.update { report ->
+                if (report == null || report.sessionId != sessionId || report.reviewableRows.none { it.lineNumber == lineNumber }) {
+                    report
+                } else {
+                    report.copy(
+                        reviewableRows =
+                            report.reviewableRows.map { row ->
+                                if (row.lineNumber == lineNumber) {
+                                    reviewEditedRow(row, report.header, editedFields, accountsMap, categoriesMap)
+                                } else {
+                                    row
+                                }
+                            },
+                    )
                 }
             }
+        }
+    }
+
+    private fun reviewEditedRow(
+        row: ReviewableRow,
+        header: List<String>,
+        editedFields: Map<String, String>,
+        accounts: Map<String, Account>,
+        categories: Map<String, Category>,
+    ): ReviewableRow {
+        val merged = CsvRowEdit.mergeIntoRow(header, row.rowData, editedFields)
+        return if (CsvRowEdit.isMissingRequiredPick(header, merged)) {
+            ReviewableRow(
+                row.lineNumber,
+                merged,
+                CsvRowStatus.INVALID_COLUMN_COUNT,
+                CsvRowEdit.MISSING_PICK_MESSAGE,
+            )
+        } else {
+            createReviewableRow(row.lineNumber, merged, accounts, categories)
         }
     }
 
