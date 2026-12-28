@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.google.gson.Gson
@@ -64,11 +65,10 @@ import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.ui.viewmodel.GoalViewModel
 import io.pm.finlight.utils.CategoryIconHelper
+import io.pm.finlight.utils.CsvRowEdit
 import io.pm.finlight.utils.FormatUtils
 import kotlinx.coroutines.delay
 import java.util.Calendar
-import java.util.Date
-import java.util.Locale
 
 private fun Color.isDark() = (red * 0.299 + green * 0.587 + blue * 0.114) < 0.5
 
@@ -85,6 +85,7 @@ fun AddTransactionScreen(
     viewModel: TransactionViewModel,
     goalViewModel: GoalViewModel,
     isCsvEdit: Boolean = false,
+    csvLineNumber: Int = -1,
     initialDataJson: String? = null,
     initialTransactionType: String? = null,
 ) {
@@ -171,6 +172,8 @@ fun AddTransactionScreen(
     val isSaveEnabled = isAmountEntered
     var isDefaultAccountApplied by rememberSaveable { mutableStateOf(false) }
     var isScreenInitialized by rememberSaveable { mutableStateOf(false) }
+    var isDatePicked by rememberSaveable { mutableStateOf(false) }
+    var isCsvDateUnreadable by rememberSaveable { mutableStateOf(false) }
 
     BackHandler {
         viewModel.clearAddTransactionState()
@@ -183,16 +186,14 @@ fun AddTransactionScreen(
         if (isCsvEdit && initialDataJson != null) {
             val initialDataMap = parseCsvInitialData(initialDataJson)
             if (initialDataMap != null) {
-                val dateFormat = FormatUtils.getFormatter("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
-                initialDataMap["Date"]?.let {
-                    try {
-                        selectedDateTime =
-                            (selectedDateTime.clone() as Calendar).apply {
-                                time = dateFormat.parse(it) ?: Date()
-                            }
-                    } catch (_: Exception) {
-                    }
+                val csvDate = CsvRowEdit.parseDate(initialDataMap["Date"])
+                if (csvDate != null) {
+                    selectedDateTime =
+                        (selectedDateTime.clone() as Calendar).apply {
+                            timeInMillis = csvDate
+                        }
                 }
+                isCsvDateUnreadable = csvDate == null
                 viewModel.onAddTransactionDescriptionChanged(initialDataMap["Description"] ?: "")
                 viewModel.onAddTransactionAmountChanged(FormatUtils.csvAmountForEditing(initialDataMap["Amount"] ?: ""))
                 transactionType = initialDataMap["Type"]?.let { TransactionType.fromStringOrNull(it) } ?: TransactionType.EXPENSE
@@ -203,13 +204,7 @@ fun AddTransactionScreen(
                 viewModel.onAddTransactionCategoryChanged(categories.find { it.name.equals(categoryName, ignoreCase = true) })
 
                 val csvAccount = accounts.find { it.name.equals(accountName, ignoreCase = true) }
-                if (csvAccount != null) {
-                    viewModel.onAddTransactionAccountChanged(csvAccount)
-                } else {
-                    viewModel.onAddTransactionAccountChanged(
-                        defaultAccount ?: accounts.find { it.name.equals("Cash Spends", ignoreCase = true) },
-                    )
-                }
+                viewModel.onAddTransactionAccountChanged(csvAccount)
                 isDefaultAccountApplied = true
             } else {
                 Toast.makeText(context, "Error loading row data", Toast.LENGTH_SHORT).show()
@@ -228,8 +223,10 @@ fun AddTransactionScreen(
         }
     }
 
-    LaunchedEffect(suggestedCategory) {
-        suggestedCategory?.let { viewModel.onAddTransactionCategoryChanged(it) }
+    LaunchedEffect(suggestedCategory, isCsvEdit) {
+        if (!isCsvEdit) {
+            suggestedCategory?.let { viewModel.onAddTransactionCategoryChanged(it) }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -382,7 +379,7 @@ fun AddTransactionScreen(
                 OrbitalChipsSection(
                     selectedCategory = selectedCategory,
                     selectedAccount = selectedAccount,
-                    selectedDateTime = selectedDateTime.time,
+                    selectedDateTime = selectedDateTime.time.takeUnless { isCsvDateUnreadable && !isDatePicked },
                     notes = notes,
                     tags = selectedTags,
                     imageCount = attachedImageUris.size,
@@ -401,25 +398,48 @@ fun AddTransactionScreen(
                 Spacer(Modifier.height(24.dp))
                 Button(
                     onClick = {
-                        viewModel.onSaveTapped(
-                            description = description,
-                            amountStr = amount,
-                            accountId = selectedAccount?.id,
-                            categoryId = selectedCategory?.id,
-                            notes = notes,
-                            date = selectedDateTime.timeInMillis,
-                            transactionType = transactionType,
-                            imageUris = attachedImageUris,
-                            onSaveComplete = handleSaveComplete,
-                        )
+                        if (isCsvEdit) {
+                            val fields =
+                                CsvRowEdit.editedFields(
+                                    pickedDateMillis = selectedDateTime.timeInMillis.takeIf { isDatePicked },
+                                    description = description,
+                                    amount = amount,
+                                    transactionType = transactionType,
+                                    categoryName = selectedCategory?.name,
+                                    accountName = selectedAccount?.name,
+                                    notes = notes,
+                                )
+                            navController.previousBackStackEntry?.savedStateHandle?.let { handle ->
+                                handle.set(CsvRowEdit.RESULT_LINE_KEY, csvLineNumber)
+                                handle.set(CsvRowEdit.RESULT_FIELDS_KEY, CsvRowEdit.encode(fields))
+                            }
+                            viewModel.clearAddTransactionState()
+                            navController.popBackStack()
+                        } else {
+                            viewModel.onSaveTapped(
+                                description = description,
+                                amountStr = amount,
+                                accountId = selectedAccount?.id,
+                                categoryId = selectedCategory?.id,
+                                notes = notes,
+                                date = selectedDateTime.timeInMillis,
+                                transactionType = transactionType,
+                                imageUris = attachedImageUris,
+                                onSaveComplete = handleSaveComplete,
+                            )
+                        }
                     },
                     enabled = isSaveEnabled,
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .height(56.dp),
+                            .height(56.dp)
+                            .testTag("add_transaction_save_button"),
                 ) {
-                    Text("Save Transaction", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (isCsvEdit) "Update Row" else "Save Transaction",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
                 }
                 Spacer(Modifier.height(16.dp))
             }
@@ -470,7 +490,10 @@ fun AddTransactionScreen(
             navController.popBackStack()
         },
         selectedDateTime = selectedDateTime,
-        onDateTimeChanged = { selectedDateTime = it },
+        onDateTimeChanged = {
+            selectedDateTime = it
+            if (!isCsvDateUnreadable) isDatePicked = true
+        },
         amount = amount.toDoubleOrNull() ?: 0.0,
         popupContainerColor = popupContainerColor,
         activeGoals = activeGoals,
@@ -479,5 +502,6 @@ fun AddTransactionScreen(
         goalViewModel = goalViewModel,
         navController = navController,
         onOpenTimePicker = { showTimePicker = true },
+        onDateConfirmed = { isDatePicked = true },
     )
 }

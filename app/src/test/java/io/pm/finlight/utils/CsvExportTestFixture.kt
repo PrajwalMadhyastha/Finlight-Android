@@ -12,6 +12,10 @@ import io.pm.finlight.data.DataExportService
 import io.pm.finlight.data.db.dao.TransactionQueryDao
 import kotlinx.coroutines.flow.flowOf
 
+/** Canonical 11-column header emitted by [DataExportService.exportToCsvString]. */
+val FINLIGHT_CSV_HEADER: List<String> =
+    listOf("Id", "ParentId", "Date", "Description", "Amount", "Type", "Category", "Account", "Notes", "IsExcluded", "Tags")
+
 /** Builds a [TransactionDetails] for CSV export tests (moved from DataExportServiceTest). */
 fun csvDetails(
     id: Int,

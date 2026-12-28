@@ -205,6 +205,7 @@ fun NavGraphBuilder.transactionsNavGraph(navController: NavController) {
             viewModel = transactionViewModel,
             goalViewModel = goalViewModel,
             isCsvEdit = arguments.getBoolean("isCsvEdit"),
+            csvLineNumber = arguments.getInt("csvLineNumber"),
             initialDataJson = arguments.getString("initialDataJson"),
             initialTransactionType = arguments.getString("transactionType"),
         )
