@@ -66,6 +66,8 @@ import io.pm.finlight.ui.screens.sms.ApproveTransactionScreen
 import io.pm.finlight.ui.stubApproveTransactionFlows
 import io.pm.finlight.ui.stubTransactionScreenFlows
 import io.pm.finlight.ui.viewmodel.GoalViewModel
+import io.pm.finlight.utils.FormatUtils
+import io.pm.finlight.utils.withDefaultTimeZone
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -77,6 +79,7 @@ import org.robolectric.annotation.Config
 import java.io.File
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.Locale
 
 /**
  * Issue #525: each screen keeps its in-progress state across a genuine App Lock relock, and still clears its
@@ -185,36 +188,38 @@ class RelockStateRetentionTest {
         }
 
     @Test
-    @Config(qualifiers = "w420dp-h2400dp")
+    @Config(qualifiers = "en-rUS-w420dp-h2400dp")
     fun currencyTravel_keepsUnsavedTripEditsAcrossRelock_andClearsTripOnExit() =
-        relockTest {
-            val tripToEdit = MutableStateFlow<TripWithStats?>(GOA_TRIP)
-            val vm = currencyViewModelStub(tripToEdit = tripToEdit)
-            setRouteContent { CurrencyTravelScreen(navController = navController, tripId = GOA_TRIP.tripId, viewModel = vm) }
-            composeTestRule.onNodeWithTag("trip_name_input").performTextReplacement("Bali Trip")
-            composeTestRule.onNodeWithTag("conversion_rate_input").performTextReplacement("55.5")
-            composeTestRule.onNodeWithTag("foreign_currency_button").performClick()
-            composeTestRule.onNodeWithText("Australia (AUD)").performClick()
-            composeTestRule.onNodeWithTag("start_date_button").performClick()
-            composeTestRule.onNode(hasText("November 12, 2026", substring = true) and hasClickAction()).performClick()
-            composeTestRule.onNodeWithText("OK").performClick()
-            composeTestRule.waitForIdle()
+        withDefaultTimeZone(TRIP_ZONE, FormatUtils.getFormatter("dd MMM, yyyy", Locale.US)) {
+            relockTest {
+                val tripToEdit = MutableStateFlow<TripWithStats?>(GOA_TRIP)
+                val vm = currencyViewModelStub(tripToEdit = tripToEdit)
+                setRouteContent { CurrencyTravelScreen(navController = navController, tripId = GOA_TRIP.tripId, viewModel = vm) }
+                composeTestRule.onNodeWithTag("trip_name_input").performTextReplacement("Bali Trip")
+                composeTestRule.onNodeWithTag("conversion_rate_input").performTextReplacement("55.5")
+                composeTestRule.onNodeWithTag("foreign_currency_button").performClick()
+                composeTestRule.onNodeWithText("Australia (AUD)").performClick()
+                composeTestRule.onNodeWithTag("start_date_button").performClick()
+                composeTestRule.onNode(hasText("November 12, 2026", substring = true) and hasClickAction()).performClick()
+                composeTestRule.onNodeWithText("OK").performClick()
+                composeTestRule.waitForIdle()
 
-            relockAndUnlock()
-            // The remount's loadTripForEditing re-emits an equal trip, which must not re-seed the fields.
-            composeTestRule.runOnUiAndWait { tripToEdit.value = GOA_TRIP.copy() }
+                relockAndUnlock()
+                // The remount's loadTripForEditing re-emits an equal trip, which must not re-seed the fields.
+                composeTestRule.runOnUiAndWait { tripToEdit.value = GOA_TRIP.copy() }
 
-            composeTestRule.onNodeWithText("Bali Trip").assertIsDisplayed()
-            composeTestRule.onNodeWithText("55.5").assertIsDisplayed()
-            composeTestRule.onNodeWithText("AUD").assertIsDisplayed()
-            composeTestRule.onNodeWithText("12 Nov, 2026").assertIsDisplayed()
-            verify(exactly = 0) { vm.clearTripToEdit() }
+                composeTestRule.onNodeWithText("Bali Trip").assertIsDisplayed()
+                composeTestRule.onNodeWithText("55.5").assertIsDisplayed()
+                composeTestRule.onNodeWithText("AUD").assertIsDisplayed()
+                composeTestRule.onNodeWithText("12 Nov, 2026").assertIsDisplayed()
+                verify(exactly = 0) { vm.clearTripToEdit() }
 
-            // As before the fix, a changed trip re-seeds the fields.
-            composeTestRule.runOnUiAndWait { tripToEdit.value = GOA_TRIP.copy(tripName = "Goa 2") }
-            composeTestRule.onNodeWithText("Goa 2").assertIsDisplayed()
-            exitRoute()
-            verify(exactly = 1) { vm.clearTripToEdit() }
+                // As before the fix, a changed trip re-seeds the fields.
+                composeTestRule.runOnUiAndWait { tripToEdit.value = GOA_TRIP.copy(tripName = "Goa 2") }
+                composeTestRule.onNodeWithText("Goa 2").assertIsDisplayed()
+                exitRoute()
+                verify(exactly = 1) { vm.clearTripToEdit() }
+            }
         }
 
     @Test
@@ -422,7 +427,9 @@ class RelockStateRetentionTest {
                 tags = emptySet(),
             )
 
-        private fun localMidnight(day: Int): Long = LocalDate.of(2026, 11, day).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        private const val TRIP_ZONE = "America/New_York"
+
+        private fun localMidnight(day: Int): Long = LocalDate.of(2026, 11, day).atStartOfDay(ZoneId.of(TRIP_ZONE)).toInstant().toEpochMilli()
 
         val GOA_TRIP =
             TripWithStats(
