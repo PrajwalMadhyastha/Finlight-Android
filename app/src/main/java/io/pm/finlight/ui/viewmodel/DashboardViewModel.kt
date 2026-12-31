@@ -37,12 +37,16 @@ import java.util.Calendar
 import java.util.Locale
 import kotlin.math.roundToLong
 
+import io.pm.finlight.domain.usecase.LinkedReimbursementAnchorMergeException
 import io.pm.finlight.domain.usecase.LinkedReimbursementChildMergeException
 import io.pm.finlight.domain.usecase.MergeTransactionsUseCase
 import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
 import io.pm.finlight.domain.usecase.ReimbursedNetIncomeMergeException
+import io.pm.finlight.domain.usecase.SplitOrPendingMergeException
+import io.pm.finlight.ui.viewmodel.delegate.LINKED_REIMBURSEMENT_ANCHOR_MERGE_MESSAGE
 import io.pm.finlight.ui.viewmodel.delegate.LINKED_REIMBURSEMENT_CHILD_MERGE_MESSAGE
 import io.pm.finlight.ui.viewmodel.delegate.REIMBURSED_CHILD_MERGE_MESSAGE
+import io.pm.finlight.ui.viewmodel.delegate.SPLIT_OR_PENDING_MERGE_MESSAGE
 import io.pm.finlight.utils.SecureLog
 
 data class ConsistencyStats(val goodDays: Int, val badDays: Int, val noSpendDays: Int, val noDataDays: Int)
@@ -388,12 +392,12 @@ class DashboardViewModel(
                 val transactions = transactionsDesc.reversed()
                 for (i in 0 until transactions.size) {
                     val current = transactions[i]
-                    if (current.transaction.mergeDismissed) continue
+                    if (!isMergeSuggestionCandidate(current.transaction)) continue
 
                     val matches = mutableListOf<TransactionDetails>()
                     for (j in i + 1 until transactions.size) {
                         val potentialMatch = transactions[j]
-                        if (potentialMatch.transaction.mergeDismissed) continue
+                        if (!isMergeSuggestionCandidate(potentialMatch.transaction)) continue
 
                         if (current.transaction.description == potentialMatch.transaction.description &&
                             current.transaction.accountId == potentialMatch.transaction.accountId &&
@@ -528,6 +532,13 @@ class DashboardViewModel(
         }
     }
 
+    private fun isMergeSuggestionCandidate(txn: Transaction): Boolean =
+        !txn.mergeDismissed &&
+            !txn.isSplit &&
+            txn.status != TransactionStatus.PENDING &&
+            txn.status != TransactionStatus.SKIPPED &&
+            txn.parentReimbursementId == null
+
     fun executeMerge(
         parentTxnId: Int,
         childTxnIds: List<Int>,
@@ -535,10 +546,14 @@ class DashboardViewModel(
         viewModelScope.launch {
             try {
                 mergeTransactionsUseCase.manualMerge(parentTxnId, childTxnIds)
+            } catch (e: LinkedReimbursementAnchorMergeException) {
+                _uiEvent.send(LINKED_REIMBURSEMENT_ANCHOR_MERGE_MESSAGE)
             } catch (e: ReimbursedChildMergeException) {
                 _uiEvent.send(REIMBURSED_CHILD_MERGE_MESSAGE)
             } catch (e: LinkedReimbursementChildMergeException) {
                 _uiEvent.send(LINKED_REIMBURSEMENT_CHILD_MERGE_MESSAGE)
+            } catch (e: SplitOrPendingMergeException) {
+                _uiEvent.send(SPLIT_OR_PENDING_MERGE_MESSAGE)
             } catch (e: ReimbursedNetIncomeMergeException) {
                 SecureLog.w("DashboardViewModel", "Merge suggestion rejected: anchor has linked reimbursements")
             }

@@ -4,10 +4,12 @@ import io.pm.finlight.Transaction
 import io.pm.finlight.TransactionDetails
 import io.pm.finlight.TransactionType
 import io.pm.finlight.data.model.MergedTransactionItem
+import io.pm.finlight.domain.usecase.LinkedReimbursementAnchorMergeException
 import io.pm.finlight.domain.usecase.LinkedReimbursementChildMergeException
 import io.pm.finlight.domain.usecase.MergeTransactionsUseCase
 import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
 import io.pm.finlight.domain.usecase.ReimbursedNetIncomeMergeException
+import io.pm.finlight.domain.usecase.SplitOrPendingMergeException
 import io.pm.finlight.utils.TestDispatcherProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -168,6 +170,24 @@ class TransactionMergeDelegateTest {
             assertRejectionKeepsSheetOpen(
                 LinkedReimbursementChildMergeException(),
                 LINKED_REIMBURSEMENT_CHILD_MERGE_MESSAGE,
+            )
+        }
+
+    @Test
+    fun `confirmManualMerge reports linked reimbursement anchor rejection and keeps sheet open`() =
+        runTest(testDispatcher) {
+            assertRejectionKeepsSheetOpen(
+                LinkedReimbursementAnchorMergeException(),
+                LINKED_REIMBURSEMENT_ANCHOR_MERGE_MESSAGE,
+            )
+        }
+
+    @Test
+    fun `confirmManualMerge reports split or pending rejection and keeps sheet open`() =
+        runTest(testDispatcher) {
+            assertRejectionKeepsSheetOpen(
+                SplitOrPendingMergeException(),
+                SPLIT_OR_PENDING_MERGE_MESSAGE,
             )
         }
 

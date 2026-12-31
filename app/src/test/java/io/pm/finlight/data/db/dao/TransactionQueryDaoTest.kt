@@ -15,6 +15,7 @@ import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @ExperimentalCoroutinesApi
@@ -167,6 +168,86 @@ class TransactionQueryDaoTest {
                 )
             assertNotNull(recent)
             assertEquals(id1, recent.id)
+        }
+
+    private suspend fun insertLinkedRefund(
+        expenseDescription: String = "Dinner",
+        refundDescription: String = "Refund",
+        refundDate: Long = 4000L,
+    ): Int {
+        val expenseId =
+            writeDao.insert(
+                Transaction(
+                    description = expenseDescription,
+                    amount = 1000.0,
+                    date = 1000L,
+                    transactionType = TransactionType.EXPENSE,
+                    accountId = 1,
+                    categoryId = 1,
+                    notes = null,
+                    source = "Manual",
+                ),
+            ).toInt()
+        return writeDao.insert(
+            Transaction(
+                description = refundDescription,
+                amount = 300.0,
+                date = refundDate,
+                transactionType = TransactionType.INCOME,
+                accountId = 1,
+                categoryId = 1,
+                notes = null,
+                source = "Manual",
+                isExcluded = true,
+                parentReimbursementId = expenseId,
+            ),
+        ).toInt()
+    }
+
+    @Test
+    fun findRecentTransactionForMerge_skipsLinkedReimbursementAndReturnsOlderEligibleMatch() =
+        runTest {
+            val olderEligibleId =
+                writeDao.insert(
+                    Transaction(
+                        description = "Refund",
+                        amount = 200.0,
+                        date = 2000L,
+                        transactionType = TransactionType.INCOME,
+                        accountId = 1,
+                        categoryId = 1,
+                        notes = null,
+                        source = "Manual",
+                    ),
+                ).toInt()
+            insertLinkedRefund()
+
+            val recent =
+                queryDao.findRecentTransactionForMerge(
+                    merchant = "Refund",
+                    accountId = 1,
+                    transactionType = TransactionType.INCOME,
+                    timeWindowStart = 1500L,
+                    newTxnId = 999,
+                )
+            assertNotNull(recent)
+            assertEquals(olderEligibleId, recent.id)
+        }
+
+    @Test
+    fun findRecentTransactionForMerge_returnsNullWhenOnlyMatchIsLinkedReimbursement() =
+        runTest {
+            insertLinkedRefund()
+
+            val recent =
+                queryDao.findRecentTransactionForMerge(
+                    merchant = "Refund",
+                    accountId = 1,
+                    transactionType = TransactionType.INCOME,
+                    timeWindowStart = 1500L,
+                    newTxnId = 999,
+                )
+            assertNull(recent)
         }
 
     @Test

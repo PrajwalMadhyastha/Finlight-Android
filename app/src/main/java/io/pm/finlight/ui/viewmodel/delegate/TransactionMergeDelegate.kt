@@ -4,10 +4,12 @@ import io.pm.finlight.TransactionDetails
 import io.pm.finlight.TransactionStatus
 import io.pm.finlight.data.db.entity.MergeRecord
 import io.pm.finlight.data.model.MergedTransactionItem
+import io.pm.finlight.domain.usecase.LinkedReimbursementAnchorMergeException
 import io.pm.finlight.domain.usecase.LinkedReimbursementChildMergeException
 import io.pm.finlight.domain.usecase.MergeTransactionsUseCase
 import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
 import io.pm.finlight.domain.usecase.ReimbursedNetIncomeMergeException
+import io.pm.finlight.domain.usecase.SplitOrPendingMergeException
 import io.pm.finlight.utils.DefaultDispatcherProvider
 import io.pm.finlight.utils.DispatcherProvider
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +33,12 @@ internal const val REIMBURSED_CHILD_MERGE_MESSAGE: String =
 internal const val LINKED_REIMBURSEMENT_CHILD_MERGE_MESSAGE: String =
     "Can't merge: a transaction being merged into another is linked as a reimbursement. " +
         "Unlink the reimbursement first."
+
+internal const val LINKED_REIMBURSEMENT_ANCHOR_MERGE_MESSAGE: String =
+    "Can't merge: the main transaction is linked as a reimbursement. Unlink the reimbursement first."
+
+internal const val SPLIT_OR_PENDING_MERGE_MESSAGE: String =
+    "Can't merge: split, pending or skipped transactions can't be merged."
 
 class TransactionMergeDelegate(
     private val coroutineScope: CoroutineScope,
@@ -112,10 +120,14 @@ class TransactionMergeDelegate(
                 onEvent("Successfully merged ${selectedIds.size} transactions.")
                 dismissReviewMergeSheet()
                 onClearSelection()
+            } catch (e: LinkedReimbursementAnchorMergeException) {
+                onEvent(LINKED_REIMBURSEMENT_ANCHOR_MERGE_MESSAGE)
             } catch (e: ReimbursedChildMergeException) {
                 onEvent(REIMBURSED_CHILD_MERGE_MESSAGE)
             } catch (e: LinkedReimbursementChildMergeException) {
                 onEvent(LINKED_REIMBURSEMENT_CHILD_MERGE_MESSAGE)
+            } catch (e: SplitOrPendingMergeException) {
+                onEvent(SPLIT_OR_PENDING_MERGE_MESSAGE)
             } catch (e: ReimbursedNetIncomeMergeException) {
                 onEvent(REIMBURSED_NET_INCOME_MERGE_MESSAGE)
             } catch (e: Exception) {
