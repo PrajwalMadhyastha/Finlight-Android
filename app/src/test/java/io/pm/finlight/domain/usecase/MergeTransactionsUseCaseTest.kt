@@ -20,6 +20,7 @@ import io.pm.finlight.Category
 import io.pm.finlight.Tag
 import io.pm.finlight.TestApplication
 import io.pm.finlight.Transaction
+import io.pm.finlight.TransactionStatus
 import io.pm.finlight.TransactionType
 import io.pm.finlight.data.db.AppDatabase
 import io.pm.finlight.data.db.dao.AccountDao
@@ -614,6 +615,69 @@ class MergeTransactionsUseCaseTest : BaseViewModelTest() {
             stubReimbursedChild(reimbursedChild, typedTransaction(1, 100.0, TransactionType.EXPENSE), linkedChild)
 
             assertFailsWith<ReimbursedChildMergeException> { useCase.manualMerge(1, listOf(linkedChild.id, reimbursedChild.id)) }
+
+            verifyNothingWritten()
+        }
+
+    // ── Issue #572: linked reimbursement anchor/parent and split/pending precedence ──
+
+    @Test
+    fun `autoMerge refuses an auto-healed parent that is a linked reimbursement`() =
+        runTest {
+            val child = typedTransaction(2, 50.0, TransactionType.INCOME)
+            val linkedParent = linkedReimbursementChild(3, amount = 100.0)
+            `when`(transactionQueryDao.getTransactionByIdSync(1)).thenReturn(null)
+            `when`(transactionQueryDao.getTransactionByIdSync(2)).thenReturn(child)
+            `when`(
+                transactionQueryDao.findRecentTransactionForMerge(
+                    merchant = child.description,
+                    accountId = child.accountId,
+                    transactionType = child.transactionType,
+                    timeWindowStart = child.date - (3 * 60 * 60 * 1000L),
+                    newTxnId = 2,
+                ),
+            ).thenReturn(linkedParent)
+
+            assertFailsWith<LinkedReimbursementAnchorMergeException> { useCase(parentTxnId = 1, childTxnId = 2) }
+
+            verifyNothingWritten()
+        }
+
+    @Test
+    fun `manualMerge reports the anchor refusal before the child refusals`() =
+        runTest {
+            stubTransactions(
+                linkedReimbursementChild(1, amount = 100.0),
+                linkedReimbursementChild(2, amount = 30.0),
+            )
+
+            assertFailsWith<LinkedReimbursementAnchorMergeException> { useCase.manualMerge(1, listOf(2)) }
+
+            verifyNothingWritten()
+        }
+
+    @Test
+    fun `manualMerge reports the linked-child refusal before the split refusal`() =
+        runTest {
+            stubTransactions(
+                typedTransaction(1, 100.0, TransactionType.EXPENSE).copy(isSplit = true),
+                linkedReimbursementChild(2, amount = 30.0),
+            )
+
+            assertFailsWith<LinkedReimbursementChildMergeException> { useCase.manualMerge(1, listOf(2)) }
+
+            verifyNothingWritten()
+        }
+
+    @Test
+    fun `manualMerge reports the split refusal before the reimbursed net-income refusal`() =
+        runTest {
+            stubReimbursedMerge(
+                typedTransaction(1, 10.0, TransactionType.EXPENSE),
+                typedTransaction(2, 100.0, TransactionType.INCOME).copy(status = TransactionStatus.PENDING),
+            )
+
+            assertFailsWith<SplitOrPendingMergeException> { useCase.manualMerge(1, listOf(2)) }
 
             verifyNothingWritten()
         }

@@ -3,6 +3,7 @@ package io.pm.finlight.domain.usecase
 import androidx.room.withTransaction
 import io.pm.finlight.data.model.MergedTransactionItem
 import io.pm.finlight.Transaction
+import io.pm.finlight.TransactionStatus
 import io.pm.finlight.TransactionTagCrossRef
 import io.pm.finlight.TransactionType
 import io.pm.finlight.data.db.AppDatabase
@@ -45,6 +46,21 @@ class ReimbursedChildMergeException :
 class LinkedReimbursementChildMergeException :
     IllegalStateException("A merged-away transaction is linked as a reimbursement")
 
+/**
+ * Thrown by [MergeTransactionsUseCase.manualMerge] and [MergeTransactionsUseCase.autoMerge] when the
+ * surviving anchor/parent is itself linked as a reimbursement (non-null parentReimbursementId).
+ * Rejected before any write.
+ */
+class LinkedReimbursementAnchorMergeException :
+    IllegalStateException("The surviving transaction is linked as a reimbursement")
+
+/**
+ * Thrown by [MergeTransactionsUseCase.manualMerge] when the anchor or any child is split, PENDING or
+ * SKIPPED. Rejected before any write.
+ */
+class SplitOrPendingMergeException :
+    IllegalStateException("A merged transaction is split, pending or skipped")
+
 class MergeTransactionsUseCase(
     private val transactionQueryDao: TransactionQueryDao,
     private val transactionWriteDao: TransactionWriteDao,
@@ -56,8 +72,10 @@ class MergeTransactionsUseCase(
     /**
      * Automated / nudge merge of [childTxnId] into [parentTxnId].
      *
-     * Throws [ReimbursedChildMergeException] before any write if the child has linked reimbursements, or
-     * [LinkedReimbursementChildMergeException] if the child is itself linked as a reimbursement.
+     * Throws [ReimbursedChildMergeException] before any write if the child has linked reimbursements,
+     * [LinkedReimbursementChildMergeException] if the child is itself linked as a reimbursement, or
+     * [LinkedReimbursementAnchorMergeException] if the resolved parent (passed in or found by auto-heal)
+     * is itself linked as a reimbursement.
      */
     suspend fun autoMerge(
         parentTxnId: Int,
@@ -90,6 +108,7 @@ class MergeTransactionsUseCase(
             }
 
             val finalParentTxn = parentTxn ?: return@withTransaction
+            requireAnchorNotLinkedReimbursement(finalParentTxn)
 
             // Snapshot BEFORE any mutation so the merge is fully reversible
             mergeRecordDao.insert(
@@ -147,6 +166,24 @@ class MergeTransactionsUseCase(
         }
     }
 
+    private fun requireAnchorNotLinkedReimbursement(anchor: Transaction) {
+        if (anchor.parentReimbursementId != null) {
+            throw LinkedReimbursementAnchorMergeException()
+        }
+    }
+
+    private fun requireMergeableStatus(transactions: Collection<Transaction>) {
+        if (
+            transactions.any {
+                it.isSplit ||
+                    it.status == TransactionStatus.PENDING ||
+                    it.status == TransactionStatus.SKIPPED
+            }
+        ) {
+            throw SplitOrPendingMergeException()
+        }
+    }
+
     /**
      * Rejects a merge that would delete a transaction other rows still point at as their reimbursed expense
      * ([ReimbursedChildMergeException]), or a transaction that is itself linked as a reimbursement
@@ -183,11 +220,15 @@ class MergeTransactionsUseCase(
      *      as income) is rejected with [ReimbursedNetIncomeMergeException] before any write, otherwise the
      *      amount is stored as the signed negation of the net (the MIGRATION_53_54 reimbursement convention)
      *      so that [unmerge] restores the anchor's exact original amount.
-     *  3b. If any child has linked reimbursements the merge is rejected with [ReimbursedChildMergeException]
-     *      before any write (checked before 3a), since deleting the child would leave them dangling.
-     *      If any child is itself linked as a reimbursement (non-null parentReimbursementId), it is rejected
-     *      with [LinkedReimbursementChildMergeException] before any write (checked after [ReimbursedChildMergeException]
-     *      and before 3a), since its amount was already deducted from the expense.
+     *  3b. Before any write, validation runs in this order:
+     *      - If the anchor is itself linked as a reimbursement (non-null parentReimbursementId), reject with
+     *        [LinkedReimbursementAnchorMergeException].
+     *      - If any child has linked reimbursements, reject with [ReimbursedChildMergeException], since deleting
+     *        the child would leave them dangling.
+     *      - If any child is itself linked as a reimbursement (non-null parentReimbursementId), reject with
+     *        [LinkedReimbursementChildMergeException], since its amount was already deducted from the expense.
+     *      - If the anchor or any child is split, PENDING or SKIPPED, reject with [SplitOrPendingMergeException].
+     *      - Then run the reimbursed net-income check from 3a.
      *  4. Date = most recent date across all transactions.
      *  5. Tags = union of all tags from anchor + all children.
      *  6. Notes = anchor's notes + appended block per child.
@@ -203,7 +244,9 @@ class MergeTransactionsUseCase(
             val anchorTxn = transactionQueryDao.getTransactionByIdSync(anchorTxnId) ?: return@withTransaction
             val childTxns = childTxnIds.mapNotNull { transactionQueryDao.getTransactionByIdSync(it) }
             if (childTxns.isEmpty()) return@withTransaction
+            requireAnchorNotLinkedReimbursement(anchorTxn)
             requireNoLinkedReimbursements(childTxns)
+            requireMergeableStatus(listOf(anchorTxn) + childTxns)
 
             val groupId = UUID.randomUUID().toString()
             val sdf = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault())

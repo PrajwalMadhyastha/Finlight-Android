@@ -20,9 +20,11 @@ import io.pm.finlight.ui.privacyTestDetails
 import io.pm.finlight.ui.privacyTestTransaction
 import io.pm.finlight.ui.stubTransactionScreenFlows
 import io.pm.finlight.ui.viewmodel.SettingsViewModel
+import io.pm.finlight.ui.viewmodel.delegate.LINKED_REIMBURSEMENT_ANCHOR_MERGE_MESSAGE
 import io.pm.finlight.ui.viewmodel.delegate.LINKED_REIMBURSEMENT_CHILD_MERGE_MESSAGE
 import io.pm.finlight.ui.viewmodel.delegate.REIMBURSED_CHILD_MERGE_MESSAGE
 import io.pm.finlight.ui.viewmodel.delegate.REIMBURSED_NET_INCOME_MERGE_MESSAGE
+import io.pm.finlight.ui.viewmodel.delegate.SPLIT_OR_PENDING_MERGE_MESSAGE
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -119,6 +121,8 @@ class TransactionListScreenTest {
                 REIMBURSED_NET_INCOME_MERGE_MESSAGE,
                 REIMBURSED_CHILD_MERGE_MESSAGE,
                 LINKED_REIMBURSEMENT_CHILD_MERGE_MESSAGE,
+                LINKED_REIMBURSEMENT_ANCHOR_MERGE_MESSAGE,
+                SPLIT_OR_PENDING_MERGE_MESSAGE,
                 "Successfully merged 2 transactions.",
                 "Failed to merge transactions.",
                 "Invalid merge configuration.",

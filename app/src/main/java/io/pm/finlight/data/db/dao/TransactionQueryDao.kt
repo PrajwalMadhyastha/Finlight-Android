@@ -433,6 +433,7 @@ interface TransactionQueryDao {
         AND accountId = :accountId 
         AND transactionType = :transactionType 
         AND mergeDismissed = 0 
+        AND parentReimbursementId IS NULL 
         AND date >= :timeWindowStart 
         AND id != :newTxnId 
         ORDER BY date DESC LIMIT 1

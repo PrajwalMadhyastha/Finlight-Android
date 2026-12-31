@@ -25,6 +25,7 @@ import io.pm.finlight.ITransactionRepository
 import io.pm.finlight.TestApplication
 import io.pm.finlight.TransactionType
 import io.pm.finlight.di.ServiceLocator
+import io.pm.finlight.domain.usecase.LinkedReimbursementAnchorMergeException
 import io.pm.finlight.domain.usecase.LinkedReimbursementChildMergeException
 import io.pm.finlight.domain.usecase.MergeTransactionsUseCase
 import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
@@ -419,6 +420,17 @@ class MergeActionReceiverTest : BaseViewModelTest() {
                 stubPoster = { every { NotificationHelper.showLinkedReimbursementMergeRefusedNotification(any(), any()) } returns Unit },
                 verifyPoster = { verify(exactly = 1) { NotificationHelper.showLinkedReimbursementMergeRefusedNotification(any(), 2468) } },
                 expectedLogFragment = "Merge refused: transaction is linked as a reimbursement",
+            )
+        }
+
+    @Test
+    fun `ACTION_MERGE with linked reimbursement parent posts refusal notification and finishes pendingResult`() =
+        runTest {
+            assertMergeRefusedNotification(
+                error = LinkedReimbursementAnchorMergeException(),
+                stubPoster = { every { NotificationHelper.showLinkedReimbursementParentMergeRefusedNotification(any(), any()) } returns Unit },
+                verifyPoster = { verify(exactly = 1) { NotificationHelper.showLinkedReimbursementParentMergeRefusedNotification(any(), 2468) } },
+                expectedLogFragment = "Merge refused: earlier transaction is linked as a reimbursement",
             )
         }
 }

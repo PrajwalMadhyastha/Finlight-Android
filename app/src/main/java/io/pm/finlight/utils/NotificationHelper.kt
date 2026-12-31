@@ -704,6 +704,21 @@ object NotificationHelper {
         )
     }
 
+    /**
+     * Replaces the merge prompt for [childTxnId] with a notice that the merge was refused because the
+     * earlier transaction is itself linked as a reimbursement. Carries no amount or merchant text.
+     */
+    fun showLinkedReimbursementParentMergeRefusedNotification(
+        context: Context,
+        childTxnId: Int,
+    ) {
+        postMergeRefusedNotification(
+            context = context,
+            childTxnId = childTxnId,
+            contentText = "The earlier transaction is linked as a reimbursement. Unlink it first, then merge them from the app.",
+        )
+    }
+
     private fun postMergeRefusedNotification(
         context: Context,
         childTxnId: Int,

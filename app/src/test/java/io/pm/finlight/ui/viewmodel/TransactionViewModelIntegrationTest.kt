@@ -12,10 +12,12 @@ import io.pm.finlight.*
 import io.pm.finlight.core.*
 import io.pm.finlight.data.db.AppDatabase
 import io.pm.finlight.data.db.entity.MergeType
+import io.pm.finlight.domain.usecase.LinkedReimbursementAnchorMergeException
 import io.pm.finlight.domain.usecase.LinkedReimbursementChildMergeException
 import io.pm.finlight.domain.usecase.ManageReimbursementUseCase
 import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
 import io.pm.finlight.domain.usecase.ReimbursedNetIncomeMergeException
+import io.pm.finlight.domain.usecase.SplitOrPendingMergeException
 import io.pm.finlight.utils.TestDispatcherProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -422,6 +424,8 @@ class TransactionViewModelIntegrationTest : BaseViewModelTest() {
         amount: Double,
         type: TransactionType,
         sourceSmsHash: String? = null,
+        isSplit: Boolean = false,
+        status: TransactionStatus = TransactionStatus.CONFIRMED,
     ): Int =
         transactionRepository.insertTransactionWithTagsAndImages(
             Transaction(
@@ -433,6 +437,8 @@ class TransactionViewModelIntegrationTest : BaseViewModelTest() {
                 notes = null,
                 transactionType = type,
                 sourceSmsHash = sourceSmsHash,
+                isSplit = isSplit,
+                status = status,
             ),
             emptySet(),
             emptyList(),
@@ -647,7 +653,163 @@ class TransactionViewModelIntegrationTest : BaseViewModelTest() {
             assertLinkedReimbursementMergeRefused(expenseId, incomeId, salaryId, 500.0, TransactionType.INCOME)
         }
 
+    // ── Issue #572: linked reimbursement anchor/parent and split/pending/skipped merges are refused ──
+
+    private fun reimbursementUseCase() =
+        ManageReimbursementUseCase(
+            transactionQueryDao = db.transactionQueryDao(),
+            transactionWriteDao = db.transactionWriteDao(),
+            transactionReimbursementDao = db.transactionReimbursementDao(),
+            db = db,
+            dispatcherProvider = TestDispatcherProvider(testDispatcher),
+        )
+
+    private suspend fun assertLinkedReimbursementAnchorRefused(
+        expenseId: Int,
+        expectedExpenseAmount: Double,
+        reimbursementId: Int,
+        expectedReimbursementAmount: Double,
+        childId: Int,
+        expectedChildAmount: Double,
+        expectedChildType: TransactionType,
+    ) {
+        val expense = transactionRepository.getTransactionSync(expenseId)!!
+        assertEquals(expectedExpenseAmount, expense.amount, 0.001)
+        val reimbursement = transactionRepository.getTransactionSync(reimbursementId)!!
+        assertEquals(expectedReimbursementAmount, reimbursement.amount, 0.001)
+        assertEquals(TransactionType.INCOME, reimbursement.transactionType)
+        assertEquals(expenseId, reimbursement.parentReimbursementId)
+        assertTrue("Linked reimbursement anchor must stay excluded", reimbursement.isExcluded)
+        val child = transactionRepository.getTransactionSync(childId)
+        assertNotNull("Child must survive a refused anchor merge", child)
+        assertEquals(expectedChildAmount, child!!.amount, 0.001)
+        assertEquals(expectedChildType, child.transactionType)
+        assertFalse("Refused merge must not flag child as merged", child.mergeDismissed)
+        assertTrue("No merge record may be written", db.mergeRecordDao().getAllForParentAnyType(reimbursementId).isEmpty())
+        assertTrue("No deleted SMS hashes may be written", db.deletedSmsHashDao().getAllHashes().isEmpty())
+    }
+
+    @Test
+    fun `integration manualMerge refuses a linked reimbursement anchor and unlink still restores the expense`() =
+        runTest {
+            val (expenseId, reimbursementId) = seedLinkedReimbursement(1000.0, 500.0)
+            val otherIncomeId = insertTransaction("Other Income", 300.0, TransactionType.INCOME, sourceSmsHash = CHILD_SMS_HASH)
+
+            assertFailsWith<LinkedReimbursementAnchorMergeException> {
+                mergeTransactionsUseCase.manualMerge(reimbursementId, listOf(otherIncomeId))
+            }
+
+            assertLinkedReimbursementAnchorRefused(expenseId, 500.0, reimbursementId, 500.0, otherIncomeId, 300.0, TransactionType.INCOME)
+
+            reimbursementUseCase().unlinkReimbursement(reimbursementId)
+            assertAnchor(expenseId, 1000.0)
+        }
+
+    @Test
+    fun `integration manualMerge refuses merging an income into a linked reimbursement anchor`() =
+        runTest {
+            val (expenseId, reimbursementId) = seedLinkedReimbursement(1000.0, 300.0)
+            val otherIncomeId = insertTransaction("Other Income", 100.0, TransactionType.INCOME, sourceSmsHash = CHILD_SMS_HASH)
+
+            assertFailsWith<LinkedReimbursementAnchorMergeException> {
+                mergeTransactionsUseCase.manualMerge(reimbursementId, listOf(otherIncomeId))
+            }
+
+            assertLinkedReimbursementAnchorRefused(expenseId, 700.0, reimbursementId, 300.0, otherIncomeId, 100.0, TransactionType.INCOME)
+        }
+
+    @Test
+    fun `integration manualMerge refuses a larger expense child into a linked reimbursement anchor`() =
+        runTest {
+            val (expenseId, reimbursementId) = seedLinkedReimbursement(1000.0, 300.0)
+            val largerExpenseId = insertTransaction("Larger Expense", 400.0, TransactionType.EXPENSE, sourceSmsHash = CHILD_SMS_HASH)
+
+            assertFailsWith<LinkedReimbursementAnchorMergeException> {
+                mergeTransactionsUseCase.manualMerge(reimbursementId, listOf(largerExpenseId))
+            }
+
+            assertLinkedReimbursementAnchorRefused(expenseId, 700.0, reimbursementId, 300.0, largerExpenseId, 400.0, TransactionType.EXPENSE)
+        }
+
+    @Test
+    fun `integration autoMerge refuses a passed-in parent that is a linked reimbursement`() =
+        runTest {
+            val (expenseId, reimbursementId) = seedLinkedReimbursement(1000.0, 300.0)
+            val otherIncomeId = insertTransaction("Other Income", 100.0, TransactionType.INCOME, sourceSmsHash = CHILD_SMS_HASH)
+
+            assertFailsWith<LinkedReimbursementAnchorMergeException> {
+                mergeTransactionsUseCase.autoMerge(parentTxnId = reimbursementId, childTxnId = otherIncomeId)
+            }
+
+            assertLinkedReimbursementAnchorRefused(expenseId, 700.0, reimbursementId, 300.0, otherIncomeId, 100.0, TransactionType.INCOME)
+        }
+
+    private suspend fun seedBasicAccountAndCategory() {
+        db.accountDao().insert(Account(id = 1, name = "Test Wallet", type = "Wallet"))
+        db.categoryDao().insert(Category(id = 1, name = "Food", iconKey = "food", colorKey = "red"))
+    }
+
+    private suspend fun assertManualMergeRefusedAsSplitOrPending(
+        anchorId: Int,
+        anchorAmount: Double,
+        childId: Int,
+        splitParentId: Int? = null,
+    ) {
+        assertFailsWith<SplitOrPendingMergeException> {
+            mergeTransactionsUseCase.manualMerge(anchorId, listOf(childId))
+        }
+        assertAnchorUnchangedAndNoMergeRecord(anchorId, anchorAmount)
+        assertNotNull("Child must survive a refused merge", transactionRepository.getTransactionSync(childId))
+        splitParentId?.let { parentId ->
+            val splits = db.splitTransactionDao().getSplitsForParentSimple(parentId)
+            assertEquals("Split rows must remain untouched", 1, splits.size)
+            assertEquals(50.0, splits.first().splitTransaction.amount, 0.001)
+        }
+    }
+
+    @Test
+    fun `integration manualMerge refuses a split anchor and leaves splits and db untouched`() =
+        runTest {
+            seedBasicAccountAndCategory()
+            val splitAnchorId = insertTransaction("Split Transaction", 100.0, TransactionType.EXPENSE, isSplit = true)
+            db.splitTransactionDao().insertAll(
+                listOf(SplitTransaction(parentTransactionId = splitAnchorId, amount = 50.0, categoryId = 1, notes = null)),
+            )
+            val childId = insertTransaction("Plain Child", 50.0, TransactionType.EXPENSE)
+
+            assertManualMergeRefusedAsSplitOrPending(splitAnchorId, 100.0, childId, splitParentId = splitAnchorId)
+        }
+
+    @Test
+    fun `integration manualMerge refuses a split child and leaves splits and db untouched`() =
+        runTest {
+            seedBasicAccountAndCategory()
+            val anchorId = insertTransaction("Plain Anchor", 100.0, TransactionType.EXPENSE)
+            val splitChildId = insertTransaction("Split Transaction", 50.0, TransactionType.EXPENSE, isSplit = true)
+            db.splitTransactionDao().insertAll(
+                listOf(SplitTransaction(parentTransactionId = splitChildId, amount = 50.0, categoryId = 1, notes = null)),
+            )
+
+            assertManualMergeRefusedAsSplitOrPending(anchorId, 100.0, splitChildId, splitParentId = splitChildId)
+        }
+
+    @Test
+    fun `integration manualMerge refuses PENDING and SKIPPED anchor or child and writes nothing`() =
+        runTest {
+            seedBasicAccountAndCategory()
+            listOf(TransactionStatus.PENDING, TransactionStatus.SKIPPED).forEach { blockedStatus ->
+                val blockedAnchorId = insertTransaction("Blocked $blockedStatus", 100.0, TransactionType.EXPENSE, status = blockedStatus)
+                val confirmedChildId = insertTransaction("Confirmed Child $blockedStatus", 50.0, TransactionType.EXPENSE)
+                assertManualMergeRefusedAsSplitOrPending(blockedAnchorId, 100.0, confirmedChildId)
+
+                val confirmedAnchorId = insertTransaction("Confirmed Anchor $blockedStatus", 100.0, TransactionType.EXPENSE)
+                val blockedChildId = insertTransaction("Blocked Child $blockedStatus", 50.0, TransactionType.EXPENSE, status = blockedStatus)
+                assertManualMergeRefusedAsSplitOrPending(confirmedAnchorId, 100.0, blockedChildId)
+            }
+        }
+
     private companion object {
         const val REIMBURSEMENT_SMS_HASH = "hash_548_reimbursement"
+        const val CHILD_SMS_HASH = "hash_572_child"
     }
 }
