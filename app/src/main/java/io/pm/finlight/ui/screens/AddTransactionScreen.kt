@@ -498,9 +498,9 @@ fun AddTransactionScreen(
         popupContainerColor = popupContainerColor,
         activeGoals = activeGoals,
         isCategoryNudgeActive = categoryNudgeData != null,
+        onCategoryNudgeSave = { txnId -> handleSaveComplete(txnId) },
         viewModel = viewModel,
         goalViewModel = goalViewModel,
-        navController = navController,
         onOpenTimePicker = { showTimePicker = true },
         onDateConfirmed = { isDatePicked = true },
     )

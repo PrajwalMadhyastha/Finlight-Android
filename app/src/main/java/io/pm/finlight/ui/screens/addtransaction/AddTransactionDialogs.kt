@@ -18,7 +18,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.navigation.NavController
 import io.pm.finlight.Goal
 import io.pm.finlight.TransactionViewModel
 import io.pm.finlight.ui.components.CreateAccountDialog
@@ -46,9 +45,9 @@ fun AddTransactionDialogs(
     popupContainerColor: Color,
     activeGoals: List<Goal>,
     isCategoryNudgeActive: Boolean,
+    onCategoryNudgeSave: (Long?) -> Unit,
     viewModel: TransactionViewModel,
     goalViewModel: GoalViewModel,
-    navController: NavController,
     onOpenTimePicker: () -> Unit,
     onDateConfirmed: () -> Unit = {},
 ) {
@@ -134,16 +133,15 @@ fun AddTransactionDialogs(
                 onDismissCreateCategory()
             },
             onConfirm = { name, iconKey, colorKey ->
-                confirmSubmitted.value = true
-                viewModel.createCategory(name, iconKey, colorKey) { newCategory ->
-                    viewModel.onAddTransactionCategoryChanged(newCategory)
+                if (!confirmSubmitted.value) {
+                    confirmSubmitted.value = true
                     if (isCategoryNudgeActive) {
-                        viewModel.saveWithSelectedCategory(newCategory.id) {
-                            navController.popBackStack()
-                        }
+                        viewModel.createCategoryAndSaveNudge(name, iconKey, colorKey, onCategoryNudgeSave)
+                    } else {
+                        viewModel.createCategory(name, iconKey, colorKey) { viewModel.onAddTransactionCategoryChanged(it) }
                     }
+                    onDismissCreateCategory()
                 }
-                onDismissCreateCategory()
             },
         )
     }
