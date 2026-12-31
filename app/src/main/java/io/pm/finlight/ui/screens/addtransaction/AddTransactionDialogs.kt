@@ -25,6 +25,7 @@ import io.pm.finlight.ui.components.CreateAccountDialog
 import io.pm.finlight.ui.components.CreateCategoryDialog
 import io.pm.finlight.ui.components.GoalAllocationDialog
 import io.pm.finlight.ui.viewmodel.GoalViewModel
+import io.pm.finlight.utils.DateUtils
 import java.util.Calendar
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -53,20 +54,20 @@ fun AddTransactionDialogs(
     onDateConfirmed: () -> Unit = {},
 ) {
     if (showDatePicker) {
-        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = selectedDateTime.timeInMillis)
+        val datePickerState =
+            rememberDatePickerState(
+                initialSelectedDateMillis =
+                    DateUtils.localMillisToPickerUtcMillis(
+                        selectedDateTime.timeInMillis,
+                        selectedDateTime.timeZone,
+                    ),
+            )
         DatePickerDialog(
             onDismissRequest = onDismissDatePicker,
             confirmButton = {
                 TextButton(onClick = {
                     datePickerState.selectedDateMillis?.let {
-                        val cal = Calendar.getInstance().apply { timeInMillis = it }
-                        val updated =
-                            (selectedDateTime.clone() as Calendar).apply {
-                                set(Calendar.YEAR, cal.get(Calendar.YEAR))
-                                set(Calendar.MONTH, cal.get(Calendar.MONTH))
-                                set(Calendar.DAY_OF_MONTH, cal.get(Calendar.DAY_OF_MONTH))
-                            }
-                        onDateTimeChanged(updated)
+                        onDateTimeChanged(DateUtils.withPickerDate(selectedDateTime, it))
                         onDateConfirmed()
                     }
                     onDismissDatePicker()

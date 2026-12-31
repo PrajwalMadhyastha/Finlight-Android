@@ -176,6 +176,30 @@ object DateUtils {
         zone: TimeZone,
     ): Long = dayBoundary(localMillis, zone, TimeZone.getTimeZone("UTC"), endOfDay = false)
 
+    /**
+     * A copy of [dateTime] moved to the calendar day of a Material DatePicker value, keeping its time of day
+     * and time zone. [dateTime] is not modified.
+     *
+     * The day is the UTC calendar day of [pickerUtcMillis] (any time on that UTC day maps to it, same as
+     * [pickerUtcMillisToStartOfLocalDay]). The wall-clock time is re-resolved on the new day with [dateTime]'s
+     * leniency: a lenient calendar (the default) moves a time inside a DST gap forward by the gap, and a
+     * non-lenient one throws IllegalArgumentException on read. On a DST fall-back day an ambiguous wall-clock
+     * time resolves to GregorianCalendar's choice (the first, daylight occurrence), so instant identity is not
+     * guaranteed for that repeated hour.
+     */
+    fun withPickerDate(
+        dateTime: Calendar,
+        pickerUtcMillis: Long,
+    ): Calendar {
+        val picked = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = pickerUtcMillis }
+        val year = picked.get(Calendar.YEAR)
+        val month = picked.get(Calendar.MONTH)
+        val day = picked.get(Calendar.DAY_OF_MONTH)
+        return (dateTime.clone() as Calendar).apply {
+            set(year, month, day)
+        }
+    }
+
     private fun dayBoundary(
         sourceMillis: Long,
         sourceZone: TimeZone,
