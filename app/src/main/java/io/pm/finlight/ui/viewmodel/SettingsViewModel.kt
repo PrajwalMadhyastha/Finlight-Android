@@ -789,24 +789,9 @@ class SettingsViewModel(
         }
     }
 
-    private suspend fun generateValidationReport(
-        uri: Uri,
-        initialData: List<ReviewableRow>? = null,
-    ): CsvValidationReport {
+    private suspend fun generateValidationReport(uri: Uri): CsvValidationReport {
         val accountsMap = accountRepository.getAllAccountsSnapshot().associateBy { it.name }
         val categoriesMap = categoryRepository.getAllCategoriesSnapshot().associateBy { it.name }
-
-        if (initialData != null) {
-            val revalidatedRows =
-                initialData.map {
-                    createReviewableRow(it.lineNumber, it.rowData, accountsMap, categoriesMap)
-                }
-            return CsvValidationReport(
-                header = _csvValidationReport.value?.header ?: emptyList(),
-                reviewableRows = revalidatedRows,
-                totalRowCount = revalidatedRows.size,
-            )
-        }
 
         val reviewableRows = mutableListOf<ReviewableRow>()
         var header = emptyList<String>()
@@ -824,15 +809,41 @@ class SettingsViewModel(
                 val line = lineIterator.next()
                 val tokens =
                     line.split(",(?=(?:[^\"]*\"[^\"]*\")*[^\"]*$)".toRegex()).map(DataExportService::decodeCsvField)
-                reviewableRows.add(createReviewableRow(lineNumber + 1, tokens, accountsMap, categoriesMap))
+                reviewableRows.add(createReviewableRow(lineNumber + 1, tokens, header, accountsMap, categoriesMap))
             }
         }
         return CsvValidationReport(header, reviewableRows, lineNumber)
     }
 
+    private fun isFinlightExportHeader(header: List<String>): Boolean =
+        header.contains("Id") && header.contains("ParentId")
+
+    private fun isSplitParentRow(
+        header: List<String>,
+        tokens: List<String>,
+    ): Boolean =
+        isFinlightExportHeader(header) &&
+            tokens.getOrNull(header.indexOf("ParentId"))?.isBlank() == true &&
+            tokens.getOrNull(header.indexOf("Category")) == DataExportService.SPLIT_PARENT_CATEGORY
+
+    private fun keepSplitMarker(
+        header: List<String>,
+        originalRow: List<String>,
+        editedFields: Map<String, String>,
+    ): Map<String, String> =
+        if (
+            isSplitParentRow(header, originalRow) &&
+            editedFields["Category"]?.equals(DataExportService.SPLIT_PARENT_CATEGORY, ignoreCase = true) == true
+        ) {
+            editedFields - "Category"
+        } else {
+            editedFields
+        }
+
     private fun createReviewableRow(
         lineNumber: Int,
         tokens: List<String>,
+        header: List<String>,
         accounts: Map<String, Account>,
         categories: Map<String, Category>,
     ): ReviewableRow {
@@ -860,7 +871,7 @@ class SettingsViewModel(
         val categoryName = tokens[6]
         val accountName = tokens[7]
 
-        val categoryExists = categories.containsKey(categoryName)
+        val categoryExists = isSplitParentRow(header, tokens) || categories.containsKey(categoryName)
         val accountExists = accounts.containsKey(accountName)
 
         val status =
@@ -929,7 +940,8 @@ class SettingsViewModel(
         accounts: Map<String, Account>,
         categories: Map<String, Category>,
     ): ReviewableRow {
-        val merged = CsvRowEdit.mergeIntoRow(header, row.rowData, editedFields)
+        val effectiveFields = keepSplitMarker(header, row.rowData, editedFields)
+        val merged = CsvRowEdit.mergeIntoRow(header, row.rowData, effectiveFields)
         return if (CsvRowEdit.isMissingRequiredPick(header, merged)) {
             ReviewableRow(
                 row.lineNumber,
@@ -938,7 +950,7 @@ class SettingsViewModel(
                 CsvRowEdit.MISSING_PICK_MESSAGE,
             )
         } else {
-            createReviewableRow(row.lineNumber, merged, accounts, categories)
+            createReviewableRow(row.lineNumber, merged, header, accounts, categories)
         }
     }
 
@@ -950,7 +962,7 @@ class SettingsViewModel(
                     return@launch
                 }
             val rows = rowsToImport.map { it.rowData }
-            val isFinlightExport = header.contains("Id") && header.contains("ParentId")
+            val isFinlightExport = isFinlightExportHeader(header)
 
             val learnedMappings = mutableMapOf<String, Int>()
             val allCategories = categoryRepository.getAllCategoriesSnapshot()
@@ -986,25 +998,27 @@ class SettingsViewModel(
         learnedMappings: MutableMap<String, Int>,
         usedColorKeys: MutableList<String>,
     ) {
-        val idMap = mutableMapOf<String, Long>()
+        val splitParentIdMap = mutableMapOf<String, Long>()
         val parents = rows.filter { it[header.indexOf("ParentId")].isBlank() }
         val children = rows.filter { it[header.indexOf("ParentId")].isNotBlank() }
 
         for (row in parents) {
             val oldId = row[header.indexOf("Id")]
-            val isSplit = row[header.indexOf("Category")] == "Split Transaction"
+            val isSplit = isSplitParentRow(header, row)
             val transaction =
                 createTransactionFromRow(row, header, isSplit = isSplit, learnedMappings = learnedMappings, usedColorKeys = usedColorKeys)
             val newId = transactionRepository.insertTransactionWithTags(transaction, getTagsFromRow(row, header))
-            idMap[oldId] = newId
+            if (isSplit && newId > 0L) {
+                splitParentIdMap[oldId] = newId
+            }
         }
 
         val splits = mutableListOf<SplitTransaction>()
         for (row in children) {
             val parentIdCsv = row[header.indexOf("ParentId")]
-            val newParentId = idMap[parentIdCsv]?.toInt()
+            val newParentId = splitParentIdMap[parentIdCsv]?.toInt()
             if (newParentId == null) {
-                SecureLog.w("CsvImport", "Could not find parent for split row.")
+                SecureLog.w("CsvImport", "Skipping split row: parent missing or not imported as a split.")
                 continue
             }
             val split = createSplitFromRow(row, header, newParentId, usedColorKeys)

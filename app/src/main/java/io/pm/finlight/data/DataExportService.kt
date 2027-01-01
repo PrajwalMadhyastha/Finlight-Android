@@ -55,6 +55,9 @@ import kotlin.collections.forEach
 object DataExportService {
     const val SNAPSHOT_FILE_NAME = "backup_snapshot.gz"
 
+    /** Category marker written on Finlight CSV split parent rows. */
+    const val SPLIT_PARENT_CATEGORY: String = "Split Transaction"
+
     private val snapshotMutex = Mutex()
     private val json =
         Json {
@@ -890,7 +893,7 @@ object DataExportService {
                                 amount,
                                 type,
                                 // Category for parent
-                                "Split Transaction",
+                                SPLIT_PARENT_CATEGORY,
                                 account,
                                 notes,
                                 isExcluded,
