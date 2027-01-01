@@ -6,6 +6,7 @@ import io.pm.finlight.TransactionType
 import io.pm.finlight.data.model.MergedTransactionItem
 import io.pm.finlight.domain.usecase.LinkedReimbursementAnchorMergeException
 import io.pm.finlight.domain.usecase.LinkedReimbursementChildMergeException
+import io.pm.finlight.domain.usecase.LinkedReimbursementUnmergeException
 import io.pm.finlight.domain.usecase.MergeTransactionsUseCase
 import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
 import io.pm.finlight.domain.usecase.ReimbursedNetIncomeMergeException
@@ -220,6 +221,15 @@ class TransactionMergeDelegateTest {
             assertEquals(breakdown, delegate.mergedTransactionBreakdown.value)
         }
 
+    /** Runs unmergeTransaction(10) to completion and returns the emitted event and whether onUnmerged ran. */
+    private fun runUnmerge(): Pair<String?, Boolean> {
+        var event: String? = null
+        var unmergedCalled = false
+        delegate.unmergeTransaction(10, onEvent = { event = it }, onUnmerged = { unmergedCalled = true })
+        testScope.advanceUntilIdle()
+        return event to unmergedCalled
+    }
+
     @Test
     fun `unmergeTransaction delegates to mergeTransactionsUseCase`() =
         runTest(testDispatcher) {
@@ -227,6 +237,29 @@ class TransactionMergeDelegateTest {
             testScope.advanceUntilIdle()
 
             verify(mergeTransactionsUseCase).unmerge(10)
+        }
+
+    @Test
+    fun `unmergeTransaction calls onUnmerged after a successful unmerge`() =
+        runTest(testDispatcher) {
+            assertEquals(null to true, runUnmerge())
+            verify(mergeTransactionsUseCase).unmerge(10)
+        }
+
+    @Test
+    fun `unmergeTransaction reports linked reimbursement refusal and does not call onUnmerged`() =
+        runTest(testDispatcher) {
+            whenever(mergeTransactionsUseCase.unmerge(10)).thenThrow(LinkedReimbursementUnmergeException())
+
+            assertEquals(LINKED_REIMBURSEMENT_UNMERGE_MESSAGE to false, runUnmerge())
+        }
+
+    @Test
+    fun `unmergeTransaction reports generic failure and does not call onUnmerged`() =
+        runTest(testDispatcher) {
+            whenever(mergeTransactionsUseCase.unmerge(10)).thenThrow(IllegalStateException("db"))
+
+            assertEquals("Failed to unmerge transactions." to false, runUnmerge())
         }
 
     @Test
