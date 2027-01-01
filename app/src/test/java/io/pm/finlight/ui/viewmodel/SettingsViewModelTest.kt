@@ -480,9 +480,8 @@ class SettingsViewModelTest : BaseViewModelTest() {
             assertEquals("'Tis", decoded2.rowData[3])
             assertEquals("Coffee, large", decoded2.rowData[8])
 
-            // Pre-existing: exporter writes literal "Split Transaction" (DataExportService.kt:893) which createReviewableRow does not special-case.
             val decodedParent = report.reviewableRows[2]
-            assertEquals(CsvRowStatus.NEEDS_CATEGORY_CREATION, decodedParent.status)
+            assertEquals(CsvRowStatus.VALID, decodedParent.status)
 
             val decodedChild = report.reviewableRows[3]
             assertEquals(CsvRowStatus.VALID, decodedChild.status)
@@ -982,6 +981,162 @@ class SettingsViewModelTest : BaseViewModelTest() {
             assertEquals(1, allSplits.size)
             assertEquals(100, allSplits[0].parentTransactionId)
             assertEquals(200.0, allSplits[0].amount, 0.0)
+        }
+
+    private fun splitParentWithChildrenRows(): List<ReviewableRow> =
+        listOf(
+            "10,,2025-10-09 10:00:00,Supermarket,300.0,expense,Split Transaction,Savings,,false,",
+            "11,10,2025-10-09 10:00:00,Food Items,200.0,expense,Food,Savings,,false,",
+            "12,10,2025-10-09 10:00:00,Cleaning Items,100.0,expense,Food,Savings,,false,",
+        ).mapIndexed { index, line ->
+            ReviewableRow(lineNumber = index + 2, rowData = line.split(','), status = CsvRowStatus.VALID, statusMessage = "")
+        }
+
+    private suspend fun seedSplitImport(
+        extraCategories: List<Category> = emptyList(),
+        parentInsertId: Long = 100L,
+    ): Category {
+        val food = Category(id = 1, name = "Food", iconKey = "category", colorKey = "green")
+        setCsvValidationReport(viewModel, CsvValidationReport(header = FINLIGHT_CSV_HEADER, reviewableRows = splitParentWithChildrenRows()))
+        `when`(categoryRepository.getAllCategoriesSnapshot()).thenReturn(listOf(food) + extraCategories)
+        `when`(categoryRepository.findByName("Food")).thenReturn(food)
+        `when`(accountRepository.getAllAccountsSnapshot()).thenReturn(listOf(Account(1, "Savings", "Bank")))
+        `when`(transactionRepository.insertTransactionWithTags(anyObject(), anyObject())).thenReturn(parentInsertId)
+        return food
+    }
+
+    private fun TestScope.editSplitParentAndCommit(
+        categoryName: String?,
+        description: String = "Supermarket",
+        notes: String = "",
+    ): ReviewableRow {
+        viewModel.applyCsvRowEdit(
+            2,
+            CsvRowEdit.editedFields(null, description, "300.0", TransactionType.EXPENSE, categoryName, "Savings", notes),
+        )
+        advanceUntilIdle()
+        val updatedRows = viewModel.csvValidationReport.value!!.reviewableRows
+        viewModel.commitCsvImport(updatedRows)
+        advanceUntilIdle()
+        return updatedRows.first { it.lineNumber == 2 }
+    }
+
+    @Test
+    fun `commitCsvImport skips split children when the split parent was re-categorised in review`() =
+        runTest {
+            initializeViewModel()
+            val food = seedSplitImport()
+
+            editSplitParentAndCommit(categoryName = "Food")
+
+            val txCaptor = argumentCaptor<Transaction>()
+            verify(transactionRepository).insertTransactionWithTags(capture(txCaptor), anyObject())
+            assertFalse(txCaptor.value.isSplit)
+            assertEquals(300.0, txCaptor.value.amount, 0.0)
+            assertEquals(food.id, txCaptor.value.categoryId)
+            verify(splitTransactionRepository, never()).insertAll(anyObject())
+            val mappingsCaptor = argumentCaptor<List<MerchantCategoryMapping>>()
+            verify(merchantCategoryMappingRepository).insertAll(capture(mappingsCaptor))
+            assertTrue(mappingsCaptor.value.any { it.parsedName == "Supermarket" && it.categoryId == food.id })
+        }
+
+    private suspend fun verifySplitParentAndTwoChildrenImported(
+        expectedDescription: String,
+        expectedNotes: String,
+    ) {
+        val txCaptor = argumentCaptor<Transaction>()
+        verify(transactionRepository).insertTransactionWithTags(capture(txCaptor), anyObject())
+        assertTrue(txCaptor.value.isSplit)
+        assertNull(txCaptor.value.categoryId)
+        assertEquals(expectedDescription, txCaptor.value.description)
+        assertEquals(expectedNotes, txCaptor.value.notes)
+        val splitsCaptor = argumentCaptor<List<SplitTransaction>>()
+        verify(splitTransactionRepository).insertAll(capture(splitsCaptor))
+        assertEquals(2, splitsCaptor.value.size)
+        assertTrue(splitsCaptor.value.all { it.parentTransactionId == 100 })
+        assertEquals(listOf(200.0, 100.0), splitsCaptor.value.map { it.amount })
+    }
+
+    @Test
+    fun `commitCsvImport keeps split parent and children when only description and notes are edited`() =
+        runTest {
+            initializeViewModel()
+            seedSplitImport()
+
+            editSplitParentAndCommit(categoryName = null, description = "Supermarket Run", notes = "weekly")
+
+            verifySplitParentAndTwoChildrenImported(expectedDescription = "Supermarket Run", expectedNotes = "weekly")
+        }
+
+    @Test
+    fun `commitCsvImport keeps split parent when the editor returns a differently cased marker category`() =
+        runTest {
+            initializeViewModel()
+            seedSplitImport(extraCategories = listOf(Category(id = 9, name = "split transaction", iconKey = "category", colorKey = "blue")))
+
+            val reviewedParent = editSplitParentAndCommit(categoryName = "split transaction", description = "Supermarket Run")
+
+            assertEquals(DataExportService.SPLIT_PARENT_CATEGORY, reviewedParent.rowData[6])
+            assertEquals(CsvRowStatus.VALID, reviewedParent.status)
+            verifySplitParentAndTwoChildrenImported(expectedDescription = "Supermarket Run", expectedNotes = "")
+        }
+
+    @Test
+    fun `commitCsvImport skips split children when the split parent insert is ignored`() =
+        runTest {
+            initializeViewModel()
+            seedSplitImport(parentInsertId = -1L)
+
+            viewModel.commitCsvImport(splitParentWithChildrenRows())
+            advanceUntilIdle()
+
+            verify(transactionRepository).insertTransactionWithTags(anyObject(), anyObject())
+            verify(splitTransactionRepository, never()).insertAll(anyObject())
+        }
+
+    @Test
+    fun `validateCsvFile treats only Finlight split parent rows as having a known category`() =
+        runTest {
+            fun csvRow(
+                id: String = "10",
+                parentId: String = "",
+                description: String = "Supermarket",
+                amount: String = "300.0",
+                category: String = DataExportService.SPLIT_PARENT_CATEGORY,
+                account: String = "Savings",
+            ): String = "$id,$parentId,2025-10-09 10:00:00,$description,$amount,expense,$category,$account,,false,"
+
+            val cases =
+                listOf(
+                    FINLIGHT_CSV_HEADER.joinToString(",") to
+                        listOf(
+                            csvRow(id = "10") to (CsvRowStatus.VALID to "Ready to import."),
+                            csvRow(id = "20", account = "NewAcc") to
+                                (CsvRowStatus.NEEDS_ACCOUNT_CREATION to "New Account 'NewAcc' will be created."),
+                            csvRow(id = "11", parentId = "10", description = "Food Items", amount = "200.0") to
+                                (CsvRowStatus.NEEDS_CATEGORY_CREATION to "New Category 'Split Transaction' will be created."),
+                            csvRow(id = "30", description = "Coffee", amount = "150.0", category = "Food") to
+                                (CsvRowStatus.VALID to "Ready to import."),
+                        ),
+                    "Ref,Link,Date,Description,Amount,Type,Category,Account,Notes,IsExcluded,Tags" to
+                        listOf(csvRow() to (CsvRowStatus.NEEDS_CATEGORY_CREATION to null)),
+                    "Id,Link,Date,Description,Amount,Type,Category,Account,Notes,IsExcluded,Tags" to
+                        listOf(csvRow() to (CsvRowStatus.NEEDS_CATEGORY_CREATION to null)),
+                    "Id,Link,Date,Description,Amount,Type,Category,Account,Notes,IsExcluded,Tags,ParentId" to
+                        listOf(csvRow() to (CsvRowStatus.NEEDS_CATEGORY_CREATION to null)),
+                    "Id,ParentId,Date,Description,Amount,Type,Cat,Account,Notes,IsExcluded,Tags" to
+                        listOf(csvRow() to (CsvRowStatus.NEEDS_CATEGORY_CREATION to null)),
+                )
+
+            for ((header, expectedRows) in cases) {
+                val csv = (listOf(header) + expectedRows.map { it.first }).joinToString("\n")
+                val report = validateCsv(csv)
+                expectedRows.forEachIndexed { index, (_, expected) ->
+                    val actual = report.reviewableRows[index]
+                    assertEquals(expected.first, actual.status)
+                    expected.second?.let { assertEquals(it, actual.statusMessage) }
+                }
+            }
         }
 
     @Test
