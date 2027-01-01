@@ -37,6 +37,9 @@ import androidx.navigation.NavController
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.gson.Gson
 import io.mockk.Runs
+import io.mockk.clearMocks
+import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
@@ -45,10 +48,13 @@ import io.mockk.spyk
 import io.mockk.verify
 import io.pm.finlight.Account
 import io.pm.finlight.Category
+import io.pm.finlight.CategoryRepository
+import io.pm.finlight.Goal
 import io.pm.finlight.Tag
 import io.pm.finlight.TestApplication
 import io.pm.finlight.Transaction
 import io.pm.finlight.TransactionDetails
+import io.pm.finlight.TransactionRepository
 import io.pm.finlight.TransactionType
 import io.pm.finlight.TransactionViewModel
 import io.pm.finlight.TravelModeSettings
@@ -350,7 +356,6 @@ class AddTransactionScreenTest {
 
     private fun renderAddTransactionDialogs(
         viewModel: TransactionViewModel = mockk(relaxed = true),
-        navController: NavController = mockk(relaxed = true),
         showDatePicker: Boolean = false,
         onDismissDatePicker: () -> Unit = {},
         showTimePicker: Boolean = false,
@@ -362,6 +367,7 @@ class AddTransactionScreenTest {
         onOpenTimePicker: () -> Unit = {},
         onDateConfirmed: () -> Unit = {},
         isCategoryNudgeActive: Boolean = false,
+        onCategoryNudgeSave: (Long?) -> Unit = {},
     ) {
         composeTestRule.setContent {
             PersonalFinanceAppTheme {
@@ -382,9 +388,9 @@ class AddTransactionScreenTest {
                     popupContainerColor = androidx.compose.ui.graphics.Color.White,
                     activeGoals = emptyList(),
                     isCategoryNudgeActive = isCategoryNudgeActive,
+                    onCategoryNudgeSave = onCategoryNudgeSave,
                     viewModel = viewModel,
                     goalViewModel = mockk(relaxed = true),
-                    navController = navController,
                     onOpenTimePicker = onOpenTimePicker,
                     onDateConfirmed = onDateConfirmed,
                 )
@@ -457,22 +463,29 @@ class AddTransactionScreenTest {
         composeTestRule.waitForIdle()
     }
 
-    private fun setupAddTransactionScreenWithForm(vm: TransactionViewModel) {
+    private fun setupAddTransactionScreenWithForm(
+        vm: TransactionViewModel,
+        navController: NavController = mockk(relaxed = true),
+        activeGoals: List<Goal> = emptyList(),
+        initialTransactionType: String? = null,
+        amount: String = "100",
+    ) {
         val goalVm =
             mockk<GoalViewModel>(relaxed = true) {
-                every { activeGoals } returns MutableStateFlow(emptyList())
+                every { this@mockk.activeGoals } returns MutableStateFlow(activeGoals)
             }
         composeTestRule.setThemedContent {
             AddTransactionScreen(
-                navController = mockk(relaxed = true),
+                navController = navController,
                 viewModel = vm,
                 goalViewModel = goalVm,
+                initialTransactionType = initialTransactionType,
             )
         }
         composeTestRule.waitForIdle()
         composeTestRule.runOnIdle {
             vm.onAddTransactionDescriptionChanged("Coffee")
-            vm.onAddTransactionAmountChanged("100")
+            vm.onAddTransactionAmountChanged(amount)
             vm.onAddTransactionAccountChanged(sampleAccount)
         }
         composeTestRule.waitForIdle()
@@ -507,37 +520,73 @@ class AddTransactionScreenTest {
     @Test
     fun addTransactionDialogs_confirmingCreateCategoryDuringNudge_savesThroughNudge() {
         val vm = mockk<TransactionViewModel>(relaxed = true)
-        val navController = mockk<NavController>(relaxed = true)
-        val createdCallback = slot<(Category) -> Unit>()
         val saveCompleteCallback = slot<(Long?) -> Unit>()
-        every { vm.createCategory(any(), any(), any(), capture(createdCallback)) } just Runs
-        every { vm.saveWithSelectedCategory(sampleCategory.id, capture(saveCompleteCallback)) } just Runs
+        val savedIds = mutableListOf<Long?>()
+        every { vm.createCategoryAndSaveNudge("Snacks", any(), any(), capture(saveCompleteCallback)) } just Runs
 
         renderAddTransactionDialogs(
             viewModel = vm,
-            navController = navController,
             showCreateCategoryDialog = true,
             isCategoryNudgeActive = true,
+            onCategoryNudgeSave = { savedIds += it },
         )
 
         typeCategoryNameAndConfirm("Snacks")
 
-        verify { vm.createCategory("Snacks", any(), any(), any()) }
+        verify { vm.createCategoryAndSaveNudge("Snacks", any(), any(), any()) }
+        verify(exactly = 0) { vm.createCategory(any(), any(), any(), any()) }
         verify(exactly = 0) { vm.cancelCategoryNudge() }
 
+        saveCompleteCallback.captured(1L)
+        assertEquals(listOf<Long?>(1L), savedIds)
+    }
+
+    @Test
+    fun addTransactionDialogs_doubleTapCreateDuringNudge_dispatchesOneCreate() {
+        val vm = mockk<TransactionViewModel>(relaxed = true)
+        var dismissCount = 0
+        every { vm.createCategoryAndSaveNudge(any(), any(), any(), any()) } just Runs
+
+        renderAddTransactionDialogs(
+            viewModel = vm,
+            showCreateCategoryDialog = true,
+            isCategoryNudgeActive = true,
+            onDismissCreateCategory = { dismissCount++ },
+        )
+
+        composeTestRule.onNodeWithText("Category Name").performTextInput("Snacks")
+        composeTestRule.onNodeWithText("Create").performClick()
+        composeTestRule.onNodeWithText("Create").performClick()
+        composeTestRule.waitForIdle()
+
+        verify(exactly = 1) { vm.createCategoryAndSaveNudge("Snacks", any(), any(), any()) }
+        assertEquals(1, dismissCount)
+    }
+
+    @Test
+    fun addTransactionDialogs_confirmingCreateCategoryWithoutNudge_onlySelectsCategory() {
+        val vm = mockk<TransactionViewModel>(relaxed = true)
+        val createdCallback = slot<(Category) -> Unit>()
+        every { vm.createCategory("Snacks", any(), any(), capture(createdCallback)) } just Runs
+
+        renderAddTransactionDialogs(
+            viewModel = vm,
+            showCreateCategoryDialog = true,
+            isCategoryNudgeActive = false,
+        )
+
+        typeCategoryNameAndConfirm("Snacks")
+
+        verify(exactly = 0) { vm.createCategoryAndSaveNudge(any(), any(), any(), any()) }
         createdCallback.captured(sampleCategory)
         verify { vm.onAddTransactionCategoryChanged(sampleCategory) }
-        verify { vm.saveWithSelectedCategory(sampleCategory.id, any()) }
-
-        saveCompleteCallback.captured(1L)
-        verify { navController.popBackStack() }
     }
 
     @Test
     fun addTransactionDialogs_dismissAfterConfirmDuringNudge_doesNotCancelPendingSave() {
         val vm = mockk<TransactionViewModel>(relaxed = true)
         var dismissed = false
-        every { vm.createCategory(any(), any(), any(), any()) } just Runs
+        every { vm.createCategoryAndSaveNudge(any(), any(), any(), any()) } just Runs
 
         renderAddTransactionDialogs(
             viewModel = vm,
@@ -579,7 +628,7 @@ class AddTransactionScreenTest {
     @Config(qualifiers = "w320dp-h1000dp")
     fun addTransactionScreen_confirmCreateCategoryFromNudge_keepsNudgePending() {
         val vm = spyk(createTestTransactionViewModel(predictions = emptyList()))
-        every { vm.createCategory(any(), any(), any(), any()) } just Runs
+        every { vm.createCategoryAndSaveNudge(any(), any(), any(), any()) } just Runs
         setupAddTransactionScreenWithForm(vm)
         openCreateCategoryFromNudge()
 
@@ -590,12 +639,200 @@ class AddTransactionScreenTest {
         verify(exactly = 0) { vm.cancelCategoryNudge() }
     }
 
-    private fun createTestTransactionViewModel(predictions: List<MerchantPrediction>): TransactionViewModel =
+    private data class FailedNudgeCreate(
+        val vm: TransactionViewModel,
+        val categoryRepository: CategoryRepository,
+        val transactionRepository: TransactionRepository,
+        val navController: NavController,
+    )
+
+    private fun failCreateCategoryFromNudge(): FailedNudgeCreate {
+        val categoryRepository =
+            mockk<CategoryRepository>(relaxed = true) {
+                coEvery { findByName("groceries") } returns sampleCategory
+            }
+        val transactionRepository = mockk<TransactionRepository>(relaxed = true)
+        val navController = mockk<NavController>(relaxed = true)
+        val vm =
+            spyk(
+                createTestTransactionViewModel(
+                    predictions = emptyList(),
+                    categoryRepository = categoryRepository,
+                    transactionRepository = transactionRepository,
+                ),
+            )
+        setupAddTransactionScreenWithForm(vm, navController = navController)
+        openCreateCategoryFromNudge()
+        typeCategoryNameAndConfirm("groceries")
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        composeTestRule.waitForIdle()
+        return FailedNudgeCreate(vm, categoryRepository, transactionRepository, navController)
+    }
+
+    private fun createSnacksRepositoryStub(): Pair<CategoryRepository, TransactionRepository> {
+        val snacksCategory = Category(id = 21, name = "Snacks", iconKey = "letter_default", colorKey = "blue_light")
+        val categoryRepository =
+            mockk<CategoryRepository>(relaxed = true) {
+                coEvery { findByName("Snacks") } returns null
+                coEvery { insert(any()) } returns 21L
+                coEvery { getCategoryById(21) } returns snacksCategory
+            }
+        val transactionRepository =
+            mockk<TransactionRepository>(relaxed = true) {
+                coEvery { insertTransactionWithTagsAndImages(any(), any(), any()) } returns 7L
+            }
+        return categoryRepository to transactionRepository
+    }
+
+    @Test
+    // Tall 320dp viewport: see addTransactionScreen_cancelCreateCategoryFromNudge_clearsNudgeAndSaveReopensCategorySheet.
+    @Config(qualifiers = "w320dp-h1000dp")
+    fun addTransactionScreen_duplicateCategoryNameFromNudge_endsNudgeAndSaveReopensCategorySheet() {
+        val failed = failCreateCategoryFromNudge()
+
+        composeTestRule.onNodeWithText("Create New Category").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Select Category").assertDoesNotExist()
+        assertNull(failed.vm.showCategoryNudge.value)
+        coVerify(exactly = 0) { failed.categoryRepository.insert(any()) }
+        coVerify(exactly = 0) { failed.transactionRepository.insertTransactionWithTagsAndImages(any(), any(), any()) }
+
+        composeTestRule.onNodeWithText("Save Transaction").performScrollTo().performClick()
+        waitForPredictionText("Select Category")
+        composeTestRule.onNodeWithText("Select Category").assertIsDisplayed()
+
+        composeTestRule.onNodeWithText("Groceries").performClick()
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        composeTestRule.waitForIdle()
+
+        coVerify(exactly = 1) {
+            failed.transactionRepository.insertTransactionWithTagsAndImages(
+                match { it.amount == 100.0 && it.categoryId == sampleCategory.id },
+                any(),
+                any(),
+            )
+        }
+    }
+
+    @Test
+    // Tall 320dp viewport: see addTransactionScreen_cancelCreateCategoryFromNudge_clearsNudgeAndSaveReopensCategorySheet.
+    @Config(qualifiers = "w320dp-h1000dp")
+    fun addTransactionScreen_afterFailedCreateFromNudge_chipPickWithChangedAmountSavesNothing() {
+        val failed = failCreateCategoryFromNudge()
+
+        composeTestRule.runOnIdle {
+            failed.vm.onAddTransactionAmountChanged("200")
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("category_select_chip").performScrollTo().performClick()
+        waitForPredictionText("Select Category")
+        composeTestRule.onNodeWithText("Groceries").performClick()
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        composeTestRule.waitForIdle()
+
+        coVerify(exactly = 0) { failed.transactionRepository.insertTransactionWithTagsAndImages(any(), any(), any()) }
+        assertEquals(sampleCategory.id, failed.vm.addTransactionCategory.value?.id)
+        assertEquals("200", failed.vm.addTransactionAmount.value)
+        assertNull(failed.vm.showCategoryNudge.value)
+        verify(exactly = 0) { failed.navController.popBackStack() }
+    }
+
+    @Test
+    // Tall 320dp viewport: see addTransactionScreen_cancelCreateCategoryFromNudge_clearsNudgeAndSaveReopensCategorySheet.
+    @Config(qualifiers = "w320dp-h1000dp")
+    fun addTransactionScreen_createCategoryFromNudge_savesOnceAndClearsFormThroughSharedCompletion() {
+        val (categoryRepository, transactionRepository) = createSnacksRepositoryStub()
+        val navController = mockk<NavController>(relaxed = true)
+        val vm =
+            spyk(
+                createTestTransactionViewModel(
+                    predictions = emptyList(),
+                    categoryRepository = categoryRepository,
+                    transactionRepository = transactionRepository,
+                ),
+            )
+        setupAddTransactionScreenWithForm(vm, navController = navController)
+        clearMocks(vm, answers = false, recordedCalls = true, verificationMarks = true)
+        composeTestRule.runOnIdle { vm.onTagSelected(sampleTag) }
+        composeTestRule.waitForIdle()
+
+        openCreateCategoryFromNudge()
+        typeCategoryNameAndConfirm("Snacks")
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        composeTestRule.waitForIdle()
+
+        coVerify(exactly = 1) {
+            transactionRepository.insertTransactionWithTagsAndImages(
+                match { it.categoryId == 21 && it.amount == 100.0 },
+                any(),
+                any(),
+            )
+        }
+        verify(exactly = 1) { vm.clearAddTransactionState() }
+        assertEquals("", vm.addTransactionDescription.value)
+        assertEquals("", vm.addTransactionAmount.value)
+        assertNull(vm.addTransactionCategory.value)
+        assertTrue(vm.selectedTags.value.isEmpty())
+        assertFalse(vm.hasRestoredManualTransactionState())
+        assertNull(vm.showCategoryNudge.value)
+        verify(exactly = 1) { navController.popBackStack() }
+    }
+
+    @Test
+    // Tall 320dp viewport: see addTransactionScreen_cancelCreateCategoryFromNudge_clearsNudgeAndSaveReopensCategorySheet.
+    @Config(qualifiers = "w320dp-h1000dp")
+    fun addTransactionScreen_createCategoryFromNudgeForIncomeAboveThreshold_showsGoalAllocationThenClearsOnce() {
+        val (categoryRepository, transactionRepository) = createSnacksRepositoryStub()
+        val navController = mockk<NavController>(relaxed = true)
+        val goal = Goal(id = 1, name = "Emergency Fund", targetAmount = 10000.0, targetDate = null, accountId = sampleAccount.id)
+        val vm =
+            spyk(
+                createTestTransactionViewModel(
+                    predictions = emptyList(),
+                    categoryRepository = categoryRepository,
+                    transactionRepository = transactionRepository,
+                ),
+            )
+        setupAddTransactionScreenWithForm(
+            vm = vm,
+            navController = navController,
+            activeGoals = listOf(goal),
+            initialTransactionType = "INCOME",
+            amount = "6000",
+        )
+        clearMocks(vm, answers = false, recordedCalls = true, verificationMarks = true)
+
+        openCreateCategoryFromNudge()
+        typeCategoryNameAndConfirm("Snacks")
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        composeTestRule.waitForIdle()
+
+        waitForPredictionText("Smart Allocation")
+        composeTestRule.onNodeWithText("Smart Allocation").assertIsDisplayed()
+        verify(exactly = 0) { navController.popBackStack() }
+        verify(exactly = 0) { vm.clearAddTransactionState() }
+
+        composeTestRule.onNodeWithText("Not Now").performClick()
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Smart Allocation").assertDoesNotExist()
+        verify(exactly = 1) { vm.clearAddTransactionState() }
+        assertFalse(vm.hasRestoredManualTransactionState())
+        verify(exactly = 1) { navController.popBackStack() }
+    }
+
+    private fun createTestTransactionViewModel(
+        predictions: List<MerchantPrediction>,
+        categoryRepository: CategoryRepository? = null,
+        transactionRepository: TransactionRepository? = null,
+    ): TransactionViewModel =
         createTestTransactionViewModel(
             predictions = predictions,
             accounts = listOf(sampleAccount),
             categories = listOf(sampleCategory),
             tags = listOf(sampleTag),
+            categoryRepository = categoryRepository,
+            transactionRepository = transactionRepository,
         )
 
     private fun waitForPredictionText(text: String) {
