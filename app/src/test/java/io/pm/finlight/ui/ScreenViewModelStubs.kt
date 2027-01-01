@@ -139,10 +139,12 @@ internal fun createTestTransactionViewModel(
     accounts: List<Account> = emptyList(),
     categories: List<Category> = emptyList(),
     tags: List<Tag> = emptyList(),
+    categoryRepository: CategoryRepository? = null,
+    transactionRepository: TransactionRepository? = null,
 ): TransactionViewModel {
     val application = ApplicationProvider.getApplicationContext<Application>()
     val transactionRepo =
-        mockk<TransactionRepository>(relaxed = true).apply {
+        (transactionRepository ?: mockk<TransactionRepository>(relaxed = true)).apply {
             every { searchMerchants(any()) } returns flowOf(predictions)
             every { getRecentManualTransactions(any()) } returns flowOf(emptyList())
             every { getTransactionDetailsForRange(any(), any(), any(), any(), any()) } returns flowOf(emptyList())
@@ -157,7 +159,7 @@ internal fun createTestTransactionViewModel(
             every { allAccounts } returns flowOf(accounts)
         }
     val categoryRepo =
-        mockk<CategoryRepository>(relaxed = true).apply {
+        (categoryRepository ?: mockk<CategoryRepository>(relaxed = true)).apply {
             every { allCategories } returns flowOf(categories)
             coEvery { getAllCategoriesSnapshot() } returns categories
         }

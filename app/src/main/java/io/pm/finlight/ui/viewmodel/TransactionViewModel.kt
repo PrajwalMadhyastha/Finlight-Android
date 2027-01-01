@@ -590,12 +590,16 @@ class TransactionViewModel(
         onComplete: (Long?) -> Unit,
     ) {
         viewModelScope.launch {
-            val transactionData = _showCategoryNudge.value
-            if (transactionData != null) {
-                saveManualTransaction(transactionData, categoryId)?.let(onComplete)
-            }
-            _showCategoryNudge.value = null
+            savePendingNudge(categoryId)?.let(onComplete)
         }
+    }
+
+    /** Claims the pending nudge snapshot (if any) and ends the nudge before saving it with [categoryId]; returns the saved id or null. */
+    private suspend fun savePendingNudge(categoryId: Int?): Long? {
+        val data = _showCategoryNudge.value ?: return null
+        // Claim synchronously before suspending so no concurrent nudge exit can save this snapshot a second time.
+        _showCategoryNudge.value = null
+        return saveManualTransaction(data, categoryId)
     }
 
     /** Ends a pending category nudge without saving (the user cancelled out of the nudge flow). */
@@ -797,20 +801,61 @@ class TransactionViewModel(
         name: String,
         iconKey: String,
         colorKey: String,
-        onCategoryCreated: (Category) -> Unit
+        onCategoryCreated: (Category) -> Unit,
     ) {
         if (name.isBlank()) return
         viewModelScope.launch {
-            if (categoryRepository.findByName(name) != null) {
-                _validationError.value = "A category named '$name' already exists."
+            insertNewCategory(name, iconKey, colorKey)?.let(onCategoryCreated)
+        }
+    }
+
+    /**
+     * Creates a category from the category nudge and, when it is created, saves the pending nudge snapshot with it.
+     * Any normal exit that does not produce a category (blank or existing name, or the inserted row cannot be read
+     * back) ends the nudge it was started from, so no stale snapshot outlives the nudge UI. [onSaveComplete] runs only
+     * after a successful save. Repository exceptions are not caught (same as [createCategory]).
+     */
+    fun createCategoryAndSaveNudge(
+        name: String,
+        iconKey: String,
+        colorKey: String,
+        onSaveComplete: (Long?) -> Unit,
+    ) {
+        // Captured on the caller's thread before launching: onSaveTapped allocates a fresh ManualTransactionData per
+        // nudge, so identity (===) distinguishes nudge A from a newer nudge B even with identical field values.
+        val expectedNudge = _showCategoryNudge.value
+        if (name.isBlank()) {
+            _showCategoryNudge.value = null
+            return
+        }
+        viewModelScope.launch {
+            val category = insertNewCategory(name, iconKey, colorKey)
+            if (category == null) {
+                if (_showCategoryNudge.value === expectedNudge) _showCategoryNudge.value = null
                 return@launch
             }
-            val usedColorKeys = categoryRepository.getAllCategoriesSnapshot().map { it.colorKey }
-            val finalIconKey = if (iconKey == "category") "letter_default" else iconKey
-            val finalColorKey = if (colorKey == "gray_light") CategoryIconHelper.getNextAvailableColor(usedColorKeys) else colorKey
-            val newCategoryId = categoryRepository.insert(Category(name = name, iconKey = finalIconKey, colorKey = finalColorKey))
-            categoryRepository.getCategoryById(newCategoryId.toInt())?.let(onCategoryCreated)
+            // If the nudge was ended or replaced while the insert was suspended, touch no form state or completion.
+            if (expectedNudge == null || _showCategoryNudge.value !== expectedNudge) return@launch
+            onAddTransactionCategoryChanged(category)
+            savePendingNudge(category.id)?.let(onSaveComplete)
         }
+    }
+
+    /** Inserts a category with a non-blank [name] (callers check blank); returns it, or null (setting the validation error for a duplicate). */
+    private suspend fun insertNewCategory(
+        name: String,
+        iconKey: String,
+        colorKey: String,
+    ): Category? {
+        if (categoryRepository.findByName(name) != null) {
+            _validationError.value = "A category named '$name' already exists."
+            return null
+        }
+        val usedColorKeys = categoryRepository.getAllCategoriesSnapshot().map { it.colorKey }
+        val finalIconKey = if (iconKey == "category") "letter_default" else iconKey
+        val finalColorKey = if (colorKey == "gray_light") CategoryIconHelper.getNextAvailableColor(usedColorKeys) else colorKey
+        val newCategoryId = categoryRepository.insert(Category(name = name, iconKey = finalIconKey, colorKey = finalColorKey))
+        return categoryRepository.getCategoryById(newCategoryId.toInt())
     }
 
     // -------------------------------------------------------------------------
