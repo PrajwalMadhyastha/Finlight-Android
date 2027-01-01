@@ -25,6 +25,7 @@ import io.pm.finlight.ParseResult
 import io.pm.finlight.SmsMessage
 import io.pm.finlight.SmsParser
 import io.pm.finlight.di.ServiceLocator
+import io.pm.finlight.domain.usecase.ResolveCatchupTravelSettingsUseCase
 import io.pm.finlight.domain.usecase.ResolveTravelModeTagUseCase
 import io.pm.finlight.domain.usecase.SmsCurrencyRoute
 import io.pm.finlight.domain.usecase.SmsCurrencyRouter
@@ -87,6 +88,8 @@ class SmsCatchupWorker(
             val mappingRepository = ServiceLocator.provideMerchantMappingRepository(context)
             val saver = SmsTransactionSaver(context, resolveTravelModeTagUseCase)
             val smsRepository = ServiceLocator.provideSmsRepository(context)
+            val resolveCatchupTravelSettings =
+                ResolveCatchupTravelSettingsUseCase(ServiceLocator.provideTripRepository(context))
 
             val now = System.currentTimeMillis()
             val endDate = now - cooldownMs
@@ -246,10 +249,13 @@ class SmsCatchupWorker(
                         continue
                     }
 
+                    // Route by the trip covering the SMS date: the active trip, or the stored
+                    // international trip when the active settings were cleared or don't cover it.
+                    val smsTravelSettings = resolveCatchupTravelSettings(travelSettings, potentialTxn.date)
                     val route =
                         SmsCurrencyRouter.route(
                             potentialTxn = potentialTxn,
-                            travelSettings = travelSettings,
+                            travelSettings = smsTravelSettings,
                             homeCurrency = homeCurrency,
                             atMillis = potentialTxn.date,
                         )
@@ -263,7 +269,7 @@ class SmsCatchupWorker(
                         saver.resolveAndSaveTransaction(
                             potentialTxn = potentialTxn,
                             isForeign = route == SmsCurrencyRoute.Foreign,
-                            travelSettings = travelSettings,
+                            travelSettings = smsTravelSettings,
                             source = "Auto-Recovered",
                         )
 

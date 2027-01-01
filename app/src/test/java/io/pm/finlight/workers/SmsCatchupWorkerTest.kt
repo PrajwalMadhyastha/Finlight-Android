@@ -19,6 +19,8 @@ import io.mockk.*
 import io.pm.finlight.*
 import io.pm.finlight.data.db.AppDatabase
 import io.pm.finlight.data.db.dao.*
+import io.pm.finlight.data.db.entity.Trip
+import io.pm.finlight.data.repository.ITripRepository
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.ml.MlModelFactory
 import io.pm.finlight.ml.NerExtractor
@@ -64,6 +66,7 @@ class SmsCatchupWorkerTest : BaseViewModelTest() {
     private lateinit var deletedSmsHashDao: DeletedSmsHashDao
     private lateinit var mockClassifier: SmsClassifier
     private lateinit var mockNerExtractor: NerExtractor
+    private lateinit var tripRepository: ITripRepository
 
     @Before
     override fun setup() {
@@ -117,6 +120,9 @@ class SmsCatchupWorkerTest : BaseViewModelTest() {
         coEvery { deletedSmsHashDao.getAllHashes() } returns emptyList()
 
         ServiceLocator.setSmsRepository(smsRepository)
+        tripRepository = mockk(relaxed = true)
+        coEvery { tripRepository.findInternationalTripCovering(any()) } returns null
+        ServiceLocator.setTripRepository(tripRepository)
         coEvery { smsRepository.fetchAllSms(any(), any()) } returns emptyList()
 
         coEvery { merchantMappingDao.getAllMappings() } returns flowOf(emptyList())
@@ -959,6 +965,33 @@ class SmsCatchupWorkerTest : BaseViewModelTest() {
         coEvery { anyConstructed<SettingsRepository>().getCurrentTravelModeSettings() } returns settings
     }
 
+    /**
+     * Simulates a trip whose active settings were cleared (completeTrip or DailyReportWorker)
+     * while its INTERNATIONAL Trip row remains stored.
+     */
+    private fun stubStoredTrip(
+        now: Long,
+        startOffsetMs: Long = -10L * 24 * hourMs,
+        endOffsetMs: Long,
+    ) {
+        coEvery { anyConstructed<SettingsRepository>().getCurrentTravelModeSettings() } returns null
+        val trip =
+            Trip(
+                id = 7,
+                name = "Abroad",
+                startDate = now + startOffsetMs,
+                endDate = now + endOffsetMs,
+                tagId = 3,
+                tripType = TripType.INTERNATIONAL,
+                currencyCode = "USD",
+                conversionRate = 80f,
+            )
+        coEvery { tripRepository.findInternationalTripCovering(any()) } coAnswers {
+            val atMillis = firstArg<Long>()
+            trip.takeIf { atMillis in it.startDate..it.endDate }
+        }
+    }
+
     private fun stubMissedSms(
         detectedCurrencyCode: String?,
         smsDate: Long,
@@ -1090,5 +1123,81 @@ class SmsCatchupWorkerTest : BaseViewModelTest() {
             stubMissedSms(detectedCurrencyCode = null, smsDate = now - hourMs)
 
             assertSavedUnconverted(runCatchupCapturingInsert())
+        }
+
+    @Test
+    fun `cleared trip after completeTrip converts SMS dated inside stored trip in travel currency`() =
+        runTest {
+            val now = System.currentTimeMillis()
+            stubStoredTrip(now, endOffsetMs = 24L * hourMs)
+            stubMissedSms(detectedCurrencyCode = "USD", smsDate = now - 30L * hourMs)
+
+            assertSavedConverted(runCatchupCapturingInsert())
+            coVerify { tagDao.findByName("Abroad") }
+        }
+
+    @Test
+    fun `cleared trip after DailyReportWorker expiry converts SMS dated inside stored trip in travel currency`() =
+        runTest {
+            val now = System.currentTimeMillis()
+            stubStoredTrip(now, startOffsetMs = -40L * hourMs, endOffsetMs = -2L * hourMs)
+            stubMissedSms(detectedCurrencyCode = "USD", smsDate = now - 30L * hourMs)
+
+            assertSavedConverted(runCatchupCapturingInsert())
+        }
+
+    @Test
+    fun `cleared trip does not save SMS dated inside stored trip with null currency`() =
+        runTest {
+            val now = System.currentTimeMillis()
+            stubStoredTrip(now, endOffsetMs = -2L * hourMs)
+            stubMissedSms(detectedCurrencyCode = null, smsDate = now - 30L * hourMs)
+
+            assertNothingSavedOrNotified(runCatchupCapturingInsert())
+        }
+
+    @Test
+    fun `cleared trip does not save SMS dated inside stored trip in third currency`() =
+        runTest {
+            val now = System.currentTimeMillis()
+            stubStoredTrip(now, endOffsetMs = -2L * hourMs)
+            stubMissedSms(detectedCurrencyCode = "EUR", smsDate = now - 30L * hourMs)
+
+            assertNothingSavedOrNotified(runCatchupCapturingInsert())
+        }
+
+    @Test
+    fun `SMS skipped as unresolved during active trip is still not saved after trip is cleared`() =
+        runTest {
+            val now = System.currentTimeMillis()
+            stubTrip(now)
+            stubMissedSms(detectedCurrencyCode = null, smsDate = now - 30L * hourMs)
+            assertNothingSavedOrNotified(runCatchupCapturingInsert())
+            coVerify(exactly = 0) { tripRepository.findInternationalTripCovering(any()) }
+
+            stubStoredTrip(now, endOffsetMs = -2L * hourMs)
+            assertNothingSavedOrNotified(runCatchupCapturingInsert())
+        }
+
+    @Test
+    fun `cleared trip saves home-currency SMS dated inside stored trip unconverted with trip tag`() =
+        runTest {
+            val now = System.currentTimeMillis()
+            stubStoredTrip(now, endOffsetMs = -2L * hourMs)
+            stubMissedSms(detectedCurrencyCode = "INR", smsDate = now - 30L * hourMs)
+
+            assertSavedUnconverted(runCatchupCapturingInsert())
+            coVerify { tagDao.findByName("Abroad") }
+        }
+
+    @Test
+    fun `cleared trip with no stored trip covering SMS date saves home currency unchanged`() =
+        runTest {
+            val now = System.currentTimeMillis()
+            val smsDate = now - 30L * hourMs
+            stubMissedSms(detectedCurrencyCode = "USD", smsDate = smsDate)
+
+            assertSavedUnconverted(runCatchupCapturingInsert())
+            coVerify { tripRepository.findInternationalTripCovering(smsDate) }
         }
 }

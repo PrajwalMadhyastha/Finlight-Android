@@ -28,6 +28,10 @@ class TripRepository(private val tripDao: TripDao) : ITripRepository {
         return tripDao.getTripByTagId(tagId)
     }
 
+    override suspend fun findInternationalTripCovering(dateMillis: Long): Trip? {
+        return tripDao.findInternationalTripCovering(dateMillis)
+    }
+
     override suspend fun deleteTripById(tripId: Int) {
         tripDao.deleteTripById(tripId)
     }
