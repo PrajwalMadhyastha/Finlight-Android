@@ -23,6 +23,7 @@ object SmsCurrencyRouter {
     /**
      * @param atMillis the instant the trip window is checked against
      *   (SmsCatchupWorker: potentialTxn.date; SmsProcessorWorker: the run time, unchanged).
+     *   SmsCatchupWorker supplies per-SMS [travelSettings] from ResolveCatchupTravelSettingsUseCase.
      */
     fun route(
         potentialTxn: PotentialTransaction,

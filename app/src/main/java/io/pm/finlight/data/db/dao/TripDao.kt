@@ -51,6 +51,13 @@ interface TripDao {
     @Query("SELECT * FROM trips WHERE tagId = :tagId LIMIT 1")
     suspend fun getTripByTagId(tagId: Int): Trip?
 
+    /** Latest-starting INTERNATIONAL trip whose inclusive [startDate, endDate] window contains [dateMillis], or null. */
+    @Query(
+        "SELECT * FROM trips WHERE tripType = 'INTERNATIONAL' AND startDate <= :dateMillis AND endDate >= :dateMillis " +
+            "ORDER BY startDate DESC, id DESC LIMIT 1",
+    )
+    suspend fun findInternationalTripCovering(dateMillis: Long): Trip?
+
     /**
      * Retrieves all trips for backup purposes.
      */

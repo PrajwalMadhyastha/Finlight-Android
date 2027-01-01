@@ -312,4 +312,64 @@ class TripDaoTest {
                 cancelAndIgnoreRemainingEvents()
             }
         }
+
+    private suspend fun insertTrip(
+        name: String,
+        startDate: Long,
+        endDate: Long,
+        tripType: TripType = TripType.INTERNATIONAL,
+        tagId: Int = tripTagId,
+    ): Int =
+        tripDao.insert(
+            Trip(
+                name = name,
+                startDate = startDate,
+                endDate = endDate,
+                tagId = tagId,
+                tripType = tripType,
+                currencyCode = if (tripType == TripType.INTERNATIONAL) "USD" else null,
+                conversionRate = if (tripType == TripType.INTERNATIONAL) 80f else null,
+            ),
+        ).toInt()
+
+    @Test
+    fun `findInternationalTripCovering matches inclusive window and ignores dates outside`() =
+        runTest {
+            insertTrip(name = "Abroad", startDate = 1000L, endDate = 2000L)
+
+            for (date in listOf(1000L, 1500L, 2000L)) {
+                assertEquals("Abroad", tripDao.findInternationalTripCovering(date)?.name)
+            }
+            assertNull(tripDao.findInternationalTripCovering(999L))
+            assertNull(tripDao.findInternationalTripCovering(2001L))
+        }
+
+    @Test
+    fun `findInternationalTripCovering ignores domestic trips`() =
+        runTest {
+            insertTrip(name = "Goa", startDate = 1000L, endDate = 2000L, tripType = TripType.DOMESTIC)
+
+            assertNull(tripDao.findInternationalTripCovering(1500L))
+        }
+
+    @Test
+    fun `findInternationalTripCovering returns latest starting overlapping trip`() =
+        runTest {
+            insertTrip(name = "Earlier", startDate = 1000L, endDate = 3000L)
+            val secondTagId = tagDao.insert(Tag(name = "Later Trip")).toInt()
+            insertTrip(name = "Later", startDate = 1500L, endDate = 2500L, tagId = secondTagId)
+
+            assertEquals("Later", tripDao.findInternationalTripCovering(2000L)?.name)
+            assertEquals("Earlier", tripDao.findInternationalTripCovering(1200L)?.name)
+        }
+
+    @Test
+    fun `findInternationalTripCovering returns null after trip is deleted`() =
+        runTest {
+            val tripId = insertTrip(name = "Cancelled", startDate = 1000L, endDate = 2000L)
+
+            tripDao.deleteTripById(tripId)
+
+            assertNull(tripDao.findInternationalTripCovering(1500L))
+        }
 }

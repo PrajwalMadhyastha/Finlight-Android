@@ -10,6 +10,7 @@ import io.pm.finlight.data.db.entity.Trip
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -91,5 +92,24 @@ class TripRepositoryTest : BaseViewModelTest() {
             `when`(tripDao.isTagUsedByTrip(1)).thenReturn(0)
             val result = repository.isTagUsedByTrip(1)
             assertFalse(result)
+        }
+
+    @Test
+    fun `findInternationalTripCovering delegates to DAO`() =
+        runTest {
+            val trip =
+                Trip(
+                    name = "Abroad",
+                    startDate = 0L,
+                    endDate = 10L,
+                    tagId = 1,
+                    tripType = TripType.INTERNATIONAL,
+                    currencyCode = "USD",
+                    conversionRate = 80f,
+                )
+            `when`(tripDao.findInternationalTripCovering(5L)).thenReturn(trip)
+
+            assertSame(trip, repository.findInternationalTripCovering(5L))
+            verify(tripDao).findInternationalTripCovering(5L)
         }
 }

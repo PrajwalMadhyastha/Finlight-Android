@@ -13,6 +13,9 @@ interface ITripRepository {
 
     suspend fun getTripByTagId(tagId: Int): Trip?
 
+    /** Latest-starting INTERNATIONAL trip whose inclusive window contains [dateMillis], or null. */
+    suspend fun findInternationalTripCovering(dateMillis: Long): Trip?
+
     suspend fun deleteTripById(tripId: Int)
 
     suspend fun isTagUsedByTrip(tagId: Int): Boolean
