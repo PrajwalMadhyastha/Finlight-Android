@@ -434,6 +434,8 @@ interface TransactionQueryDao {
         AND transactionType = :transactionType 
         AND mergeDismissed = 0 
         AND parentReimbursementId IS NULL 
+        AND isSplit = 0 
+        AND $SQL_STATUS_ACTIVE 
         AND date >= :timeWindowStart 
         AND id != :newTxnId 
         ORDER BY date DESC LIMIT 1
