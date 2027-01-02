@@ -8,6 +8,7 @@ import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.domain.usecase.LinkedReimbursementAnchorMergeException
 import io.pm.finlight.domain.usecase.LinkedReimbursementChildMergeException
 import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
+import io.pm.finlight.domain.usecase.SplitOrPendingMergeException
 import io.pm.finlight.utils.NotificationHelper
 import io.pm.finlight.utils.SecureLog
 import kotlinx.coroutines.CoroutineScope
@@ -67,6 +68,9 @@ class MergeActionReceiver : BroadcastReceiver() {
             } catch (e: LinkedReimbursementAnchorMergeException) {
                 SecureLog.w(TAG, "Merge refused: earlier transaction is linked as a reimbursement")
                 NotificationHelper.showLinkedReimbursementParentMergeRefusedNotification(context, childTxnId)
+            } catch (e: SplitOrPendingMergeException) {
+                SecureLog.w(TAG, "Merge refused: a transaction is split, pending or skipped")
+                NotificationHelper.showSplitOrPendingMergeRefusedNotification(context, childTxnId)
             } catch (t: Throwable) {
                 SecureLog.e(TAG, "Failed to handle merge notification action", t)
             } finally {

@@ -374,7 +374,10 @@ class TransactionViewModel(
 
     fun observeMergeRecord(parentTxnId: Int) = mergeDelegate.observeMergeRecord(parentTxnId)
 
-    fun unmergeTransaction(parentTxnId: Int) = mergeDelegate.unmergeTransaction(parentTxnId) { _uiEvent.send(it) }
+    fun unmergeTransaction(
+        parentTxnId: Int,
+        onUnmerged: () -> Unit = {},
+    ) = mergeDelegate.unmergeTransaction(parentTxnId, { _uiEvent.send(it) }, onUnmerged)
 
     fun enterSelectionMode(initialTransactionId: Int) = batchOperationDelegate.enterSelectionMode(initialTransactionId)
 
