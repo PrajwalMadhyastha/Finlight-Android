@@ -161,6 +161,7 @@ fun TransactionDetailScreen(
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
+    var pendingDateTime by remember { mutableStateOf<Calendar?>(null) }
     var showImageViewer by remember { mutableStateOf<Uri?>(null) }
     var showImageDeleteDialog by remember { mutableStateOf<TransactionImage?>(null) }
     var activeSheetContent by rememberSaveable(stateSaver = TransactionDetailSheetSaver) { mutableStateOf<SheetContent?>(null) }
@@ -491,20 +492,24 @@ fun TransactionDetailScreen(
                 TransactionDateTimePickerFlow(
                     showDatePicker = showDatePicker,
                     showTimePicker = showTimePicker,
-                    initialDateTime = selectedDateTime,
+                    initialDateTime = pendingDateTime ?: selectedDateTime,
                     popupContainerColor = popupContainerColor,
                     onDateSelected = {
-                        selectedDateTime = it
+                        pendingDateTime = it
                         showDatePicker = false
                         showTimePicker = true
                     },
                     onTimeSelected = {
                         selectedDateTime = it
+                        pendingDateTime = null
                         viewModel.updateTransactionDate(transactionId, it.timeInMillis)
                         showTimePicker = false
                     },
                     onDismissDatePicker = { showDatePicker = false },
-                    onDismissTimePicker = { showTimePicker = false },
+                    onDismissTimePicker = {
+                        pendingDateTime = null
+                        showTimePicker = false
+                    },
                 )
 
                 TransactionDeleteDialog(
