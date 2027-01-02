@@ -49,6 +49,7 @@ import io.pm.finlight.ui.components.TransactionItem
 import io.pm.finlight.ui.viewmodel.SearchViewModel
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
+import io.pm.finlight.utils.DateUtils
 import io.pm.finlight.utils.FormatUtils
 import java.text.SimpleDateFormat
 import java.util.*
@@ -335,12 +336,20 @@ fun SearchScreen(
     val popupContainerColor = if (isThemeDark) PopupSurfaceDark else PopupSurfaceLight
 
     if (searchUiState.showStartDatePicker) {
-        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = searchUiState.startDate)
+        val datePickerState =
+            rememberDatePickerState(
+                initialSelectedDateMillis =
+                    searchUiState.startDate?.let { DateUtils.localMillisToPickerUtcMillis(it, TimeZone.getDefault()) },
+            )
         DatePickerDialog(
             onDismissRequest = { searchViewModel.onShowStartDatePicker(false) },
             confirmButton = {
                 TextButton(onClick = {
-                    searchViewModel.onStartDateSelected(datePickerState.selectedDateMillis)
+                    searchViewModel.onStartDateSelected(
+                        datePickerState.selectedDateMillis?.let {
+                            DateUtils.pickerUtcMillisToStartOfLocalDay(it, TimeZone.getDefault())
+                        },
+                    )
                     searchViewModel.onShowStartDatePicker(false)
                 }) { Text("OK") }
             },
@@ -357,12 +366,20 @@ fun SearchScreen(
     }
 
     if (searchUiState.showEndDatePicker) {
-        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = searchUiState.endDate)
+        val datePickerState =
+            rememberDatePickerState(
+                initialSelectedDateMillis =
+                    searchUiState.endDate?.let { DateUtils.localMillisToPickerUtcMillis(it, TimeZone.getDefault()) },
+            )
         DatePickerDialog(
             onDismissRequest = { searchViewModel.onShowEndDatePicker(false) },
             confirmButton = {
                 TextButton(onClick = {
-                    searchViewModel.onEndDateSelected(datePickerState.selectedDateMillis)
+                    searchViewModel.onEndDateSelected(
+                        datePickerState.selectedDateMillis?.let {
+                            DateUtils.pickerUtcMillisToEndOfLocalDay(it, TimeZone.getDefault())
+                        },
+                    )
                     searchViewModel.onShowEndDatePicker(false)
                 }) { Text("OK") }
             },

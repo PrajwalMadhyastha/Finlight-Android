@@ -14,6 +14,7 @@ import io.pm.finlight.Account
 import io.pm.finlight.AccountRepository
 import io.pm.finlight.Category
 import io.pm.finlight.CategoryRepository
+import io.pm.finlight.FinancialSummary
 import io.pm.finlight.MerchantCategoryMappingRepository
 import io.pm.finlight.MerchantMappingRepository
 import io.pm.finlight.MerchantRenameRuleRepository
@@ -32,6 +33,8 @@ import io.pm.finlight.ui.screens.addtransaction.ComposerSheet
 import io.pm.finlight.ui.viewmodel.CurrencyViewModel
 import io.pm.finlight.ui.viewmodel.GoalViewModel
 import io.pm.finlight.ui.viewmodel.ProfileViewModel
+import io.pm.finlight.ui.viewmodel.SearchUiState
+import io.pm.finlight.ui.viewmodel.SearchViewModel
 import io.pm.finlight.utils.DefaultDispatcherProvider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -74,6 +77,18 @@ internal fun profileViewModelStub(
     mockk(relaxed = true) {
         every { this@mockk.userName } returns MutableStateFlow(userName)
         every { this@mockk.profilePictureUri } returns MutableStateFlow(profilePictureUri)
+    }
+
+/** A relaxed [SearchViewModel] mock with every flow SearchScreen collects; [uiState] is returned as-is. */
+internal fun searchViewModelStub(
+    uiState: MutableStateFlow<SearchUiState>,
+    daySummary: FinancialSummary? = null,
+    results: List<TransactionDetails> = emptyList(),
+): SearchViewModel =
+    mockk(relaxed = true) {
+        every { this@mockk.uiState } returns uiState
+        every { this@mockk.daySummary } returns MutableStateFlow(daySummary)
+        every { searchResults } returns MutableStateFlow(results)
     }
 
 /** A relaxed [GoalViewModel] mock with the active goals flow stubbed. */
