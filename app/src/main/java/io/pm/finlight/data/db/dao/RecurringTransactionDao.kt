@@ -32,6 +32,12 @@ interface RecurringTransactionDao {
     @Query("SELECT * FROM recurring_transactions")
     suspend fun getAllRulesList(): List<RecurringTransaction>
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(rules: List<RecurringTransaction>)
+
+    @Query("DELETE FROM recurring_transactions")
+    suspend fun deleteAll()
+
     @Query("SELECT * FROM recurring_transactions WHERE id = :id")
     fun getById(id: Int): Flow<RecurringTransaction?>
 

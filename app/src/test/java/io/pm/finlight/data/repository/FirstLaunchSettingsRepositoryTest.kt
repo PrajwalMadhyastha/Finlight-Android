@@ -3,6 +3,7 @@ package io.pm.finlight.data.repository
 import android.app.Application
 import android.os.Build
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.cash.turbine.test
@@ -66,6 +67,27 @@ class FirstLaunchSettingsRepositoryTest : BaseViewModelTest() {
         }
 
     @Test
+    fun `getSnapshotImportAttempted and setSnapshotImportAttempted work correctly`() =
+        runTest {
+            repository.getSnapshotImportAttempted().test {
+                assertFalse(awaitItem())
+                repository.setSnapshotImportAttempted(true)
+                assertTrue(awaitItem())
+                repository.setSnapshotImportAttempted(false)
+                assertFalse(awaitItem())
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
+
+    @Test
+    fun `getSnapshotImportAttempted reads a wrongly typed marker as true`() =
+        runTest {
+            context.internalSettingsDataStore.edit { it[stringPreferencesKey("snapshot_import_attempted")] = "not_a_boolean" }
+
+            assertTrue(repository.getSnapshotImportAttempted().first())
+        }
+
+    @Test
     fun `constructor with context initializes properly`() {
         val repo = FirstLaunchSettingsRepository(context)
         kotlin.test.assertNotNull(repo)
@@ -80,6 +102,8 @@ class FirstLaunchSettingsRepositoryTest : BaseViewModelTest() {
 
             assertFalse(repo.getHasSeenOnboarding().first())
             assertFalse(repo.getIsFirstLaunchComplete().first())
+            // The import marker fails toward true so the first-launch import runs its transactions pre-check.
+            assertTrue(repo.getSnapshotImportAttempted().first())
         }
 
     @Test
@@ -91,5 +115,7 @@ class FirstLaunchSettingsRepositoryTest : BaseViewModelTest() {
 
             assertFalse(repo.getHasSeenOnboarding().first())
             assertFalse(repo.getIsFirstLaunchComplete().first())
+            // The import marker fails toward true so the first-launch import runs its transactions pre-check.
+            assertTrue(repo.getSnapshotImportAttempted().first())
         }
 }

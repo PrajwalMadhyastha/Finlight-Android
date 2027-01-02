@@ -189,4 +189,29 @@ class TransactionViewModelMiscTest : TransactionViewModelBaseSetup() {
             // Assert — repository must NOT be called since 0.0 is not > 0
             verify(transactionRepository, never()).updateAmount(any(), any())
         }
+
+    @Test
+    fun `unmergeTransaction sends linked reimbursement refusal to uiEvent and does not call onUnmerged`() =
+        runTest {
+            whenever(mergeTransactionsUseCase.unmerge(10)).thenThrow(io.pm.finlight.domain.usecase.LinkedReimbursementUnmergeException())
+            var unmergedCalled = false
+
+            viewModel.uiEvent.test {
+                viewModel.unmergeTransaction(10) { unmergedCalled = true }
+                advanceUntilIdle()
+
+                assertEquals(io.pm.finlight.ui.viewmodel.delegate.LINKED_REIMBURSEMENT_UNMERGE_MESSAGE, awaitItem())
+                cancelAndIgnoreRemainingEvents()
+            }
+            assertFalse(unmergedCalled)
+        }
+
+    @Test
+    fun `unmergeTransaction without a callback still unmerges`() =
+        runTest {
+            viewModel.unmergeTransaction(10)
+            advanceUntilIdle()
+
+            verify(mergeTransactionsUseCase).unmerge(10)
+        }
 }

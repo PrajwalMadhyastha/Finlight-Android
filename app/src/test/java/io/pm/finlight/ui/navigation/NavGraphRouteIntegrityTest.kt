@@ -1,25 +1,27 @@
 package io.pm.finlight.ui.navigation
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
 import android.os.Build
 import androidx.navigation.NavController
 import androidx.navigation.NavGraph
-import androidx.navigation.compose.ComposeNavigator
-import androidx.navigation.compose.composable
-import androidx.navigation.createGraph
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.google.gson.Gson
 import io.pm.finlight.TestApplication
 import io.pm.finlight.ui.BottomNavItem
+import io.pm.finlight.utils.PotentialTransactionNavArg
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 
+@SuppressLint("RestrictedApi")
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [Build.VERSION_CODES.UPSIDE_DOWN_CAKE], application = TestApplication::class)
 class NavGraphRouteIntegrityTest {
@@ -30,21 +32,9 @@ class NavGraphRouteIntegrityTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        navController = NavController(context)
-        navController.navigatorProvider.addNavigator(ComposeNavigator())
-        navGraph =
-            navController.createGraph(startDestination = "splash_screen") {
-                composable("splash_screen") {}
-                dashboardNavGraph(navController)
-                transactionsNavGraph(navController)
-                reportsNavGraph(navController)
-                settingsNavGraph(navController)
-                budgetsNavGraph(navController)
-                accountsNavGraph(navController)
-                goalsNavGraph(navController)
-                rulesNavGraph(navController)
-                simulatorsNavGraph(navController)
-            }
+        val (controller, graph) = buildFinlightTestNavGraph(context)
+        navController = controller
+        navGraph = graph
     }
 
     @Test
@@ -161,5 +151,60 @@ class NavGraphRouteIntegrityTest {
         val explicitTrueMatch = accountListDest.matchDeepLink("account_list?reorder=true")
         assertNotNull(explicitTrueMatch)
         assertEquals(true, explicitTrueMatch!!.matchingArgs?.getBoolean("reorder"))
+    }
+
+    @Test
+    fun testNullJsonDeepLinkArgumentsPassNavigationArgumentVerification() {
+        val approveDest = navGraph.findNode(APPROVE_ROUTE)!!
+        val linkRecurringDest = navGraph.findNode(LINK_RECURRING_ROUTE)!!
+        val acceptedLinks =
+            listOf(
+                Triple(approveDest, "${APPROVE_DEEP_LINK}null", APPROVE_ARG),
+                Triple(approveDest, "app://finlight.pm.io/approve_transaction_screen", APPROVE_ARG),
+                Triple(approveDest, "${APPROVE_DEEP_LINK}%7BpotentialTxnJson%7D", APPROVE_ARG),
+                Triple(linkRecurringDest, "${LINK_RECURRING_DEEP_LINK}null", POTENTIAL_TRANSACTION_ARG),
+            )
+        acceptedLinks.forEach { (dest, uri, argName) ->
+            val matchingArgs = dest.matchDeepLinkArgs(uri)
+            assertNotNull("$uri must match its deep link", matchingArgs)
+            val verified = dest.verifyArgs(matchingArgs)
+            assertNull("$uri must resolve to a null argument", verified?.getString(argName))
+        }
+        assertNull(linkRecurringDest.matchDeepLinkArgs(LINK_RECURRING_DEEP_LINK))
+    }
+
+    @Test
+    fun testJsonNavArgumentsAreDecodedExactlyOnce() {
+        val txn = percentAndPlusPotentialTransaction()
+        val txnJson = Gson().toJson(txn)
+        val encodedTxn = PotentialTransactionNavArg.encode(txn)
+        val csvJson = Gson().toJson(mapOf("Amount" to "5%", "Notes" to "a+b c/d"))
+        val routeCases =
+            listOf(
+                Triple(APPROVE_ROUTE, "approve_transaction_screen?potentialTxnJson=$encodedTxn", APPROVE_ARG) to txnJson,
+                Triple(
+                    "link_transaction_screen/{potentialTransactionJson}",
+                    "link_transaction_screen/$encodedTxn",
+                    POTENTIAL_TRANSACTION_ARG,
+                ) to txnJson,
+                Triple(
+                    "rule_creation_screen?potentialTransactionJson={potentialTransactionJson}&ruleId={ruleId}",
+                    "rule_creation_screen?potentialTransactionJson=$encodedTxn",
+                    POTENTIAL_TRANSACTION_ARG,
+                ) to txnJson,
+                Triple(
+                    "add_transaction?isCsvEdit={isCsvEdit}&csvLineNumber={csvLineNumber}&initialDataJson={initialDataJson}&transactionType={transactionType}",
+                    "add_transaction?isCsvEdit=true&csvLineNumber=2&initialDataJson=${Uri.encode(csvJson)}",
+                    "initialDataJson",
+                ) to csvJson,
+            )
+        routeCases.forEach { (route, expectedJson) ->
+            val (pattern, sentRoute, argName) = route
+            val matchingArgs = navGraph.findNode(pattern)!!.matchRouteArgs(sentRoute)
+            assertEquals("$pattern must receive the sender's JSON unchanged", expectedJson, matchingArgs?.getString(argName))
+        }
+
+        val linkRecurringArgs = navGraph.findNode(LINK_RECURRING_ROUTE)!!.matchDeepLinkArgs("$LINK_RECURRING_DEEP_LINK$encodedTxn")
+        assertEquals(txnJson, linkRecurringArgs?.getString(POTENTIAL_TRANSACTION_ARG))
     }
 }

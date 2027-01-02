@@ -17,12 +17,18 @@ import io.pm.finlight.MerchantCategoryMappingRepository
 import io.pm.finlight.MerchantMappingRepository
 import io.pm.finlight.MerchantRenameRuleRepository
 import io.pm.finlight.SettingsRepository
+import io.pm.finlight.SmsMessage
 import io.pm.finlight.SmsRepository
 import io.pm.finlight.SplitTransactionRepository
+import io.pm.finlight.Tag
 import io.pm.finlight.TagRepository
 import io.pm.finlight.TestApplication
+import io.pm.finlight.Transaction
 import io.pm.finlight.TransactionRepository
 import io.pm.finlight.TransactionViewModel
+import io.pm.finlight.data.db.entity.Trip
+import io.pm.finlight.data.repository.ITripRepository
+import io.pm.finlight.domain.usecase.ResolveCatchupTravelSettingsUseCase
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
@@ -73,6 +79,9 @@ abstract class TransactionViewModelBaseSetup : BaseViewModelTest() {
     @Mock protected lateinit var mergeTransactionsUseCase: io.pm.finlight.domain.usecase.MergeTransactionsUseCase
 
     @Mock protected lateinit var manageReimbursementUseCase: io.pm.finlight.domain.usecase.ManageReimbursementUseCase
+
+    /** Stored trips; Mockito's default null means no stored trip covers the date. */
+    @Mock protected lateinit var tripRepository: ITripRepository
 
     protected lateinit var savedStateHandle: SavedStateHandle
     protected lateinit var viewModel: TransactionViewModel
@@ -157,6 +166,34 @@ abstract class TransactionViewModelBaseSetup : BaseViewModelTest() {
         }
     }
 
+    /**
+     * Stubs everything [TransactionViewModel.loadTransactionForDetailScreen] reads for transaction [id]: its [tags]
+     * and, when [smsId] is set, an original SMS with [smsBody].
+     */
+    protected suspend fun stubDetailLoad(
+        id: Int,
+        tags: List<Tag> = emptyList(),
+        smsId: Long? = null,
+        smsBody: String = "",
+    ) {
+        val transaction =
+            Transaction(
+                id = id, description = "Txn $id", amount = 1.0, date = 0, accountId = 1, categoryId = 1, notes = null,
+                sourceSmsId = smsId, originalDescription = "Txn $id",
+            )
+        whenever(transactionRepository.getTransactionById(id)).thenReturn(flowOf(transaction))
+        whenever(transactionRepository.getTagsForTransaction(id)).thenReturn(flowOf(tags))
+        whenever(transactionRepository.getImagesForTransaction(id)).thenReturn(flowOf(emptyList()))
+        whenever(transactionRepository.getTransactionCountForMerchant(anyString())).thenReturn(flowOf(0))
+        smsId?.let { whenever(smsRepository.getSmsDetailsById(it)).thenReturn(SmsMessage(it, "Sender", smsBody, 0L)) }
+    }
+
+    /** Makes [trip] the stored international trip covering any date, with its tag found by name. */
+    protected suspend fun stubStoredTrip(trip: Trip) {
+        whenever(tripRepository.findInternationalTripCovering(anyLong())).thenReturn(trip)
+        whenever(tagRepository.findOrCreateTag(trip.name)).thenReturn(Tag(id = trip.tagId, name = trip.name))
+    }
+
     protected fun initializeViewModel() {
         val resolveTravelModeTagUseCase = io.pm.finlight.domain.usecase.ResolveTravelModeTagUseCase(tagRepository)
         val testDispatcherProvider = io.pm.finlight.utils.TestDispatcherProvider(testDispatcher)
@@ -200,6 +237,7 @@ abstract class TransactionViewModelBaseSetup : BaseViewModelTest() {
                 customSmsRuleRepository = customSmsRuleRepository,
                 ignoreRuleRepository = ignoreRuleRepository,
                 smsParseTemplateRepository = smsParseTemplateRepository,
+                resolveCatchupTravelSettingsUseCase = ResolveCatchupTravelSettingsUseCase(tripRepository),
                 savedStateHandle = savedStateHandle,
             )
     }

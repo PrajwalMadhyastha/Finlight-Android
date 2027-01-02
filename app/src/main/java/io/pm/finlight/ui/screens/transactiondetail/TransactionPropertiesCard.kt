@@ -58,7 +58,6 @@ import androidx.core.net.toUri
 import androidx.navigation.NavController
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.google.gson.Gson
 import io.pm.finlight.PotentialTransaction
 import io.pm.finlight.Tag
 import io.pm.finlight.TransactionDetails
@@ -67,10 +66,12 @@ import io.pm.finlight.TransactionType
 import io.pm.finlight.TransactionViewModel
 import io.pm.finlight.ui.components.GlassPanel
 import io.pm.finlight.ui.components.TransactionTypeToggle
+import io.pm.finlight.ui.components.maskSmsBodyForPrivacy
+import io.pm.finlight.ui.theme.LocalPrivacyMode
+import io.pm.finlight.utils.PotentialTransactionNavArg
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import java.io.File
-import java.net.URLEncoder
 
 @Composable
 fun TransactionPropertiesCard(
@@ -168,7 +169,8 @@ fun NotesRow(
         }
 
         Text(
-            details.transaction.notes ?: "Tap to add",
+            // Merges copy SMS text and amounts into notes, so figures are masked for display in Privacy Mode.
+            details.transaction.notes?.let { maskSmsBodyForPrivacy(it, LocalPrivacyMode.current) } ?: "Tap to add",
             fontWeight = if (details.transaction.notes.isNullOrBlank()) FontWeight.Normal else FontWeight.SemiBold,
             color = if (details.transaction.notes.isNullOrBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(start = 40.dp),
@@ -388,7 +390,7 @@ fun OriginalSmsCard(
             }
             Spacer(Modifier.height(12.dp))
             Text(
-                text = originalSms,
+                text = maskSmsBodyForPrivacy(originalSms, LocalPrivacyMode.current),
                 style = MaterialTheme.typography.bodyMedium,
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -423,8 +425,7 @@ fun navigateToRuleCreation(
                     originalMessage = smsMessage.body,
                     sourceSmsHash = details.transaction.sourceSmsHash,
                 )
-            val json = Gson().toJson(potentialTxn)
-            val encodedJson = URLEncoder.encode(json, "UTF-8")
+            val encodedJson = PotentialTransactionNavArg.encode(potentialTxn)
             navController.navigate("rule_creation_screen?potentialTransactionJson=$encodedJson")
         } else {
             Toast.makeText(context, "Original SMS not found.", Toast.LENGTH_SHORT).show()

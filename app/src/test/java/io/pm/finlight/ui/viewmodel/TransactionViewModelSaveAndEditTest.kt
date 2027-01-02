@@ -1,11 +1,15 @@
 package io.pm.finlight.ui.viewmodel
 
+import android.util.Log
 import app.cash.turbine.test
 import io.mockk.*
 import io.pm.finlight.*
 import io.pm.finlight.core.*
 import io.pm.finlight.data.db.dao.*
 import io.pm.finlight.data.db.entity.*
+import io.pm.finlight.utils.SecureLog
+import org.robolectric.shadows.ShadowLog
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -19,10 +23,12 @@ import org.mockito.ArgumentMatchers.anyString
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.capture
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.wheneverBlocking
 import java.lang.RuntimeException
 import kotlin.time.Duration.Companion.seconds
 import org.mockito.Mockito.`when` as whenever
@@ -59,25 +65,38 @@ class TransactionViewModelSaveAndEditTest : TransactionViewModelBaseSetup() {
             assertEquals(expectedId, capturedId)
         }
 
+    private fun raiseCategoryNudge(
+        description: String = "Lunch",
+        amountStr: String = "250.0",
+        notes: String? = "With friends",
+        date: Long = 12345L,
+        onSaveComplete: (Long?) -> Unit = {},
+    ) {
+        viewModel.onSaveTapped(
+            description = description,
+            amountStr = amountStr,
+            accountId = 1,
+            categoryId = null,
+            notes = notes,
+            date = date,
+            transactionType = "expense",
+            imageUris = emptyList(),
+            onSaveComplete = onSaveComplete,
+        )
+    }
+
     @Test
     fun `onSaveTapped with description and amount shows category nudge`() =
         runTest {
             // ARRANGE
-            val accountId = 1
             var callbackInvoked = false
 
             // ACT
-            viewModel.onSaveTapped(
-                // Description is present
+            raiseCategoryNudge(
                 description = "Coffee",
                 amountStr = "100.0",
-                accountId = accountId,
-                // No category selected yet
-                categoryId = null,
                 notes = null,
                 date = 0L,
-                transactionType = "expense",
-                imageUris = emptyList(),
             ) { callbackInvoked = true }
             advanceUntilIdle()
 
@@ -101,16 +120,7 @@ class TransactionViewModelSaveAndEditTest : TransactionViewModelBaseSetup() {
             whenever(transactionRepository.insertTransactionWithTagsAndImages(any(), any(), any())).thenReturn(expectedId)
 
             // First, trigger the nudge
-            viewModel.onSaveTapped(
-                description = "Lunch",
-                amountStr = "250.0",
-                accountId = accountId,
-                categoryId = null,
-                notes = "With friends",
-                date = 12345L,
-                transactionType = "expense",
-                imageUris = emptyList(),
-            ) {}
+            raiseCategoryNudge()
             advanceUntilIdle()
             assertNotNull(viewModel.showCategoryNudge.value)
 
@@ -130,6 +140,32 @@ class TransactionViewModelSaveAndEditTest : TransactionViewModelBaseSetup() {
             assertEquals(250.0, savedTransaction.originalAmount)
             assertEquals(expectedId, capturedId)
             assertNull(viewModel.showCategoryNudge.value) // Nudge should be cleared
+        }
+
+    @Test
+    fun `cancelCategoryNudge clears the pending save so nothing stale is saved and the same form nudges again`() =
+        runTest {
+            // ARRANGE: raise the nudge
+            raiseCategoryNudge()
+            advanceUntilIdle()
+            assertNotNull(viewModel.showCategoryNudge.value)
+
+            // ACT & ASSERT: cancel clears nudge synchronously, then subsequent saves/re-taps behave cleanly
+            viewModel.cancelCategoryNudge()
+            assertNull(viewModel.showCategoryNudge.value)
+
+            viewModel.saveWithSelectedCategory(5) {}
+            advanceUntilIdle()
+            verify(transactionRepository, never()).insertTransactionWithTagsAndImages(any(), any(), any())
+
+            viewModel.showCategoryNudge.test {
+                assertNull(awaitItem())
+                raiseCategoryNudge()
+                val reEmitted = awaitItem()
+                assertNotNull(reEmitted)
+                assertEquals("250.0", reEmitted?.amountStr)
+                cancelAndIgnoreRemainingEvents()
+            }
         }
 
     @Test
@@ -601,6 +637,45 @@ class TransactionViewModelSaveAndEditTest : TransactionViewModelBaseSetup() {
             }
         }
 
+    private suspend fun stubNewCategory(
+        name: String,
+        id: Int,
+        iconKey: String = "letter_default",
+        colorKey: String = "blue_light",
+        readBack: Boolean = true,
+    ): Category {
+        val category = Category(id, name, iconKey, colorKey)
+        whenever(categoryRepository.findByName(name)).thenReturn(null)
+        whenever(categoryRepository.allCategories).thenReturn(flowOf(emptyList()))
+        whenever(categoryRepository.getAllCategoriesSnapshot()).thenReturn(emptyList())
+        whenever(categoryRepository.insert(any<Category>())).thenReturn(id.toLong())
+        whenever(categoryRepository.getCategoryById(id)).thenReturn(if (readBack) category else null)
+        return category
+    }
+
+    private fun gateCategoryInsert(id: Long): CompletableDeferred<Unit> {
+        val gate = CompletableDeferred<Unit>()
+        wheneverBlocking { categoryRepository.insert(any()) } doSuspendableAnswer {
+            gate.await()
+            id
+        }
+        return gate
+    }
+
+    private fun gateTransactionInsert(id: Long): CompletableDeferred<Unit> {
+        val gate = CompletableDeferred<Unit>()
+        wheneverBlocking { transactionRepository.insertTransactionWithTagsAndImages(any(), any(), any()) } doSuspendableAnswer {
+            gate.await()
+            id
+        }
+        return gate
+    }
+
+    private suspend fun assertNoTransactionSavedOrCallback(callbackInvoked: Boolean) {
+        verify(transactionRepository, never()).insertTransactionWithTagsAndImages(any(), any(), any())
+        assertFalse(callbackInvoked)
+    }
+
     @Test
     fun `createCategory success case`() =
         runTest {
@@ -608,14 +683,8 @@ class TransactionViewModelSaveAndEditTest : TransactionViewModelBaseSetup() {
             val newCategoryName = "New Stuff"
             val newIcon = "icon"
             val newColor = "color"
-            val newCategory = Category(1, newCategoryName, newIcon, newColor)
+            val newCategory = stubNewCategory(newCategoryName, 1, newIcon, newColor)
             var createdCategory: Category? = null
-
-            whenever(categoryRepository.findByName(newCategoryName)).thenReturn(null)
-            whenever(categoryRepository.allCategories).thenReturn(flowOf(emptyList())) // For color helper
-            whenever(categoryRepository.getAllCategoriesSnapshot()).thenReturn(emptyList())
-            whenever(categoryRepository.insert(Category(name = newCategoryName, iconKey = newIcon, colorKey = newColor))).thenReturn(1L)
-            whenever(categoryRepository.getCategoryById(1)).thenReturn(newCategory)
 
             // Act
             viewModel.createCategory(newCategoryName, newIcon, newColor) { createdCategory = it }
@@ -647,6 +716,175 @@ class TransactionViewModelSaveAndEditTest : TransactionViewModelBaseSetup() {
                 verify(categoryRepository, never()).insert(any())
                 cancelAndIgnoreRemainingEvents()
             }
+        }
+
+    @Test
+    fun `createCategoryAndSaveNudge with an existing name in another case ends the nudge without saving`() =
+        runTest {
+            whenever(categoryRepository.findByName("food")).thenReturn(Category(1, "Food", "icon", "color"))
+            raiseCategoryNudge()
+            var callbackInvoked = false
+
+            viewModel.createCategoryAndSaveNudge("food", "icon", "color") { callbackInvoked = true }
+            advanceUntilIdle()
+
+            assertNull(viewModel.showCategoryNudge.value)
+            assertEquals("A category named 'food' already exists.", viewModel.validationError.value)
+            verify(categoryRepository, never()).insert(any())
+            assertNoTransactionSavedOrCallback(callbackInvoked)
+        }
+
+    @Test
+    fun `createCategoryAndSaveNudge when the inserted category cannot be read back ends the nudge without saving`() =
+        runTest {
+            stubNewCategory("Snacks", id = 5, readBack = false)
+            raiseCategoryNudge()
+            var callbackInvoked = false
+
+            viewModel.createCategoryAndSaveNudge("Snacks", "icon", "color") { callbackInvoked = true }
+            advanceUntilIdle()
+
+            assertNull(viewModel.showCategoryNudge.value)
+            assertNoTransactionSavedOrCallback(callbackInvoked)
+        }
+
+    @Test
+    fun `createCategoryAndSaveNudge with a blank name ends the nudge`() =
+        runTest {
+            raiseCategoryNudge()
+            var callbackInvoked = false
+
+            viewModel.createCategoryAndSaveNudge("  ", "icon", "color") { callbackInvoked = true }
+
+            assertNull(viewModel.showCategoryNudge.value)
+            verify(categoryRepository, never()).findByName(any())
+            verify(categoryRepository, never()).insert(any())
+            assertNoTransactionSavedOrCallback(callbackInvoked)
+        }
+
+    @Test
+    fun `createCategoryAndSaveNudge success saves the pending snapshot with the new category once`() =
+        runTest {
+            stubNewCategory("Snacks", id = 5)
+            whenever(transactionRepository.insertTransactionWithTagsAndImages(any(), any(), any())).thenReturn(42L)
+            raiseCategoryNudge(amountStr = "250.0")
+            var capturedId: Long? = null
+
+            viewModel.createCategoryAndSaveNudge("Snacks", "category", "gray_light") { capturedId = it }
+            advanceUntilIdle()
+
+            val captor = argumentCaptor<Transaction>()
+            verify(transactionRepository, times(1)).insertTransactionWithTagsAndImages(captor.capture(), any(), any())
+            assertEquals(5, captor.firstValue.categoryId)
+            assertEquals(250.0, captor.firstValue.amount, 0.0)
+            assertEquals(5, viewModel.addTransactionCategory.value?.id)
+            assertEquals(42L, capturedId)
+            assertNull(viewModel.showCategoryNudge.value)
+        }
+
+    @Test
+    fun `createCategoryAndSaveNudge success after the nudge was cleared in flight creates the category without touching the form`() =
+        runTest {
+            stubNewCategory("Snacks", id = 5)
+            val gate = gateCategoryInsert(5L)
+            raiseCategoryNudge()
+            var callbackInvoked = false
+
+            viewModel.createCategoryAndSaveNudge("Snacks", "category", "gray_light") { callbackInvoked = true }
+            viewModel.clearAddTransactionState()
+            gate.complete(Unit)
+            advanceUntilIdle()
+
+            verify(categoryRepository).insert(any())
+            assertNull(viewModel.addTransactionCategory.value)
+            assertFalse(viewModel.hasRestoredManualTransactionState())
+            assertNull(viewModel.showCategoryNudge.value)
+            assertNoTransactionSavedOrCallback(callbackInvoked)
+        }
+
+    private fun assertReplacedNudgeSurvivesInFlightCreate(readBack: Boolean) =
+        runTest {
+            stubNewCategory("Snacks", id = 5, readBack = readBack)
+            val gate = gateCategoryInsert(5L)
+            raiseCategoryNudge(amountStr = "250.0")
+            var callbackInvoked = false
+
+            viewModel.createCategoryAndSaveNudge("Snacks", "category", "gray_light") { callbackInvoked = true }
+            raiseCategoryNudge(amountStr = "999.0")
+            val nudgeB = viewModel.showCategoryNudge.value
+            gate.complete(Unit)
+            advanceUntilIdle()
+
+            assertSame(nudgeB, viewModel.showCategoryNudge.value)
+            assertNull(viewModel.addTransactionCategory.value)
+            assertNoTransactionSavedOrCallback(callbackInvoked)
+        }
+
+    @Test
+    fun `createCategoryAndSaveNudge success after the nudge was replaced in flight leaves the new nudge untouched`() =
+        assertReplacedNudgeSurvivesInFlightCreate(readBack = true)
+
+    @Test
+    fun `createCategoryAndSaveNudge failure after the nudge was replaced in flight leaves the new nudge pending`() =
+        assertReplacedNudgeSurvivesInFlightCreate(readBack = false)
+
+    @Test
+    fun `createCategoryAndSaveNudge does not double-save when saveWithSelectedCategory is already in flight`() =
+        runTest {
+            stubNewCategory("Snacks", id = 5)
+            val categoryGate = gateCategoryInsert(5L)
+            val transactionGate = gateTransactionInsert(42L)
+            raiseCategoryNudge()
+            var createCallbackInvoked = false
+            val sheetIds = mutableListOf<Long?>()
+
+            viewModel.createCategoryAndSaveNudge("Snacks", "category", "gray_light") { createCallbackInvoked = true }
+            viewModel.saveWithSelectedCategory(20) { sheetIds += it }
+            categoryGate.complete(Unit)
+            advanceUntilIdle()
+            transactionGate.complete(Unit)
+            advanceUntilIdle()
+
+            val captor = argumentCaptor<Transaction>()
+            verify(transactionRepository, times(1)).insertTransactionWithTagsAndImages(captor.capture(), any(), any())
+            assertEquals(20, captor.firstValue.categoryId)
+            verify(categoryRepository, times(1)).insert(any())
+            assertEquals(listOf<Long?>(42L), sheetIds)
+            assertFalse(createCallbackInvoked)
+            assertNull(viewModel.addTransactionCategory.value)
+            assertNull(viewModel.showCategoryNudge.value)
+        }
+
+    @Test
+    fun `createCategoryAndSaveNudge with no nudge pending creates the category without touching the form`() =
+        runTest {
+            stubNewCategory("Snacks", id = 5)
+            var callbackInvoked = false
+
+            viewModel.createCategoryAndSaveNudge("Snacks", "category", "gray_light") { callbackInvoked = true }
+            advanceUntilIdle()
+
+            verify(categoryRepository).insert(any())
+            assertNull(viewModel.addTransactionCategory.value)
+            assertFalse(viewModel.hasRestoredManualTransactionState())
+            assertNoTransactionSavedOrCallback(callbackInvoked)
+        }
+
+    @Test
+    fun `createCategoryAndSaveNudge when the save fails ends the nudge and reports the error`() =
+        runTest {
+            stubNewCategory("Snacks", id = 5)
+            whenever(transactionRepository.insertTransactionWithTagsAndImages(any(), any(), any()))
+                .thenThrow(RuntimeException("DB error"))
+            raiseCategoryNudge()
+            var callbackInvoked = false
+
+            viewModel.createCategoryAndSaveNudge("Snacks", "category", "gray_light") { callbackInvoked = true }
+            advanceUntilIdle()
+
+            assertNull(viewModel.showCategoryNudge.value)
+            assertEquals("An error occurred while saving.", viewModel.validationError.value)
+            assertFalse(callbackInvoked)
         }
 
     @Test
@@ -1134,14 +1372,8 @@ class TransactionViewModelSaveAndEditTest : TransactionViewModelBaseSetup() {
             val resolvedIconKey = "letter_default" // expected after normalization
             // CategoryIconHelper.getNextAvailableColor([]) returns the first color
             // We only need to verify insert was called with the resolved icon key.
-            val createdCategory = Category(1, newCategoryName, resolvedIconKey, "blue_light")
+            val createdCategory = stubNewCategory(newCategoryName, 1, resolvedIconKey, "blue_light")
             var callbackResult: Category? = null
-
-            whenever(categoryRepository.findByName(newCategoryName)).thenReturn(null)
-            whenever(categoryRepository.allCategories).thenReturn(flowOf(emptyList<Category>()))
-            whenever(categoryRepository.getAllCategoriesSnapshot()).thenReturn(emptyList())
-            whenever(categoryRepository.insert(any<Category>())).thenReturn(1L)
-            whenever(categoryRepository.getCategoryById(1)).thenReturn(createdCategory)
 
             // Act
             viewModel.createCategory(newCategoryName, defaultIconKey, defaultColorKey) { callbackResult = it }
@@ -1389,5 +1621,92 @@ class TransactionViewModelSaveAndEditTest : TransactionViewModelBaseSetup() {
             viewModel.onAddTransactionAccountChanged(Account(id = 34, name = "Wallet", type = "Cash"))
             advanceUntilIdle()
             assertTrue(viewModel.hasRestoredManualTransactionState())
+        }
+
+    @Test
+    fun `approveSmsTransaction and deleteTransactionImage omit amounts and image paths and gate debug logs`() =
+        runTest {
+            try {
+                SecureLog.isDebugProvider = { true }
+                ShadowLog.clear()
+
+                val invalidTxn =
+                    PotentialTransaction(
+                        sourceSmsId = 10L,
+                        smsSender = "BANK",
+                        amount = -123.45,
+                        transactionType = "expense",
+                        merchantName = "Test",
+                        originalMessage = "msg",
+                    )
+                assertFalse(
+                    viewModel.approveSmsTransaction(
+                        potentialTxn = invalidTxn,
+                        description = "Test",
+                        categoryId = null,
+                        notes = null,
+                        tags = emptySet(),
+                        isForeign = false,
+                    ),
+                )
+
+                val validTxn = invalidTxn.copy(amount = 250.0)
+                assertFalse(
+                    viewModel.approveSmsTransaction(
+                        potentialTxn = validTxn,
+                        description = "Test",
+                        categoryId = null,
+                        notes = null,
+                        tags = emptySet(),
+                        isForeign = true,
+                    ),
+                )
+
+                whenever(accountRepository.findOrCreateByName(anyString(), anyString())).thenThrow(RuntimeException("Acct fail"))
+                assertFalse(
+                    viewModel.approveSmsTransaction(
+                        potentialTxn = validTxn,
+                        description = "Test",
+                        categoryId = null,
+                        notes = null,
+                        tags = emptySet(),
+                        isForeign = false,
+                    ),
+                )
+
+                whenever(transactionRepository.clearReviewFlag(77)).thenThrow(RuntimeException("Review fail"))
+                viewModel.markAsReviewed(77)
+
+                val noSmsTxn = Transaction(id = 405, description = "NoSms", amount = 10.0, date = 1L, accountId = 1, categoryId = null, notes = null, sourceSmsId = null)
+                val missingSmsTxn = noSmsTxn.copy(id = 406, sourceSmsId = 999L)
+                whenever(transactionRepository.getTransactionById(405)).thenReturn(flowOf(noSmsTxn))
+                whenever(transactionRepository.getTransactionById(406)).thenReturn(flowOf(missingSmsTxn))
+                whenever(smsRepository.getSmsDetailsById(999L)).thenReturn(null)
+                viewModel.reparseTransactionFromSms(405)
+                viewModel.reparseTransactionFromSms(406)
+
+                viewModel.deleteTransactionImage(
+                    TransactionImage(
+                        id = 7,
+                        transactionId = 1,
+                        imageUri = "/data/user/0/io.pm.finlight/files/secret_receipt.jpg",
+                    ),
+                )
+                advanceUntilIdle()
+
+                val vmLogs = ShadowLog.getLogsForTag("TransactionViewModel")
+                assertTrue(vmLogs.isNotEmpty())
+                assertFalse(vmLogs.any { it.msg.contains("-123.45") || it.msg.contains("250.0") || it.msg.contains("secret_receipt.jpg") })
+
+                ShadowLog.clear()
+                SecureLog.isDebugProvider = { false }
+                whenever(transactionRepository.getTransactionById(404)).thenReturn(flowOf(null))
+                viewModel.reparseTransactionFromSms(404)
+                advanceUntilIdle()
+                assertTrue(ShadowLog.getLogsForTag("ReparseSms").none { it.type == Log.DEBUG })
+            } finally {
+                SecureLog.isDebugProvider = { BuildConfig.DEBUG }
+                ShadowLog.clear()
+            }
         }
 }

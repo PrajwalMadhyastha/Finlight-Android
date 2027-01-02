@@ -67,7 +67,11 @@ class RecurringTransactionWorker(
         results.forEach { result ->
             when (result) {
                 is ProcessedRecurringResult.AutoApproved -> {
-                    NotificationHelper.showAutoApprovedPaymentNotification(applicationContext, result.rule)
+                    NotificationHelper.showAutoApprovedPaymentNotification(
+                        applicationContext,
+                        result.rule,
+                        result.transactionId.toInt(),
+                    )
                 }
                 is ProcessedRecurringResult.PendingDraftCreated -> {
                     NotificationHelper.showRecurringTransactionDueNotification(

@@ -5,6 +5,7 @@
 // =================================================================================
 package io.pm.finlight.ui.screens
 
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -25,13 +26,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import io.pm.finlight.*
 import io.pm.finlight.ui.components.GlassPanel
 import io.pm.finlight.ui.components.HelpActionIcon
 import io.pm.finlight.ui.viewmodel.SettingsViewModel
+import io.pm.finlight.utils.CsvRowEdit
 import kotlinx.coroutines.launch
-import java.net.URLEncoder
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -44,17 +44,16 @@ fun CsvValidationScreen(
     val scope = rememberCoroutineScope()
 
     val backStackEntry = navController.currentBackStackEntry
-    val updatedRowJsonState = backStackEntry?.savedStateHandle?.getLiveData<String>("corrected_row")?.observeAsState()
+    val updatedRowJsonState = backStackEntry?.savedStateHandle?.getLiveData<String>(CsvRowEdit.RESULT_FIELDS_KEY)?.observeAsState()
 
     LaunchedEffect(updatedRowJsonState?.value) {
         val json = updatedRowJsonState?.value
-        val line = backStackEntry?.savedStateHandle?.get<Int>("corrected_row_line")
+        val line = backStackEntry?.savedStateHandle?.get<Int>(CsvRowEdit.RESULT_LINE_KEY)
         if (json != null && line != null) {
-            val gson = Gson()
-            val correctedData: List<String> = gson.fromJson(json, object : TypeToken<List<String>>() {}.type)
-            viewModel.updateAndRevalidateRow(line, correctedData)
-            backStackEntry.savedStateHandle.remove<String>("corrected_row")
-            backStackEntry.savedStateHandle.remove<Int>("corrected_row_line")
+            viewModel.applyCsvRowEdit(line, CsvRowEdit.decode(json))
+            // Reset with set(..., null) rather than remove(...) so the observed LiveData stays attached for later edits.
+            backStackEntry.savedStateHandle.set<String?>(CsvRowEdit.RESULT_FIELDS_KEY, null)
+            backStackEntry.savedStateHandle.set<Int?>(CsvRowEdit.RESULT_LINE_KEY, null)
         }
     }
 
@@ -167,7 +166,7 @@ fun CsvValidationScreen(
                             val gson = Gson()
                             // Serialize the Map, not the List.
                             val rowDataJson = gson.toJson(rowDataMap)
-                            val encodedJson = URLEncoder.encode(rowDataJson, "UTF-8")
+                            val encodedJson = Uri.encode(rowDataJson)
                             navController.navigate(
                                 "add_transaction?isCsvEdit=true&csvLineNumber=${row.lineNumber}&initialDataJson=$encodedJson",
                             )

@@ -203,8 +203,9 @@ fun TransactionItem(
             val icon = if (isIncome) Icons.Default.SouthWest else Icons.Default.NorthEast
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "₹${"%.2f".format(displayAmount)}",
+                PrivacyAwareText(
+                    amount = displayAmount,
+                    maximumFractionDigits = 2,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = amountColor,

@@ -1,8 +1,14 @@
 package io.pm.finlight.di
 
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 import android.app.Application
 import android.content.Context
 import android.os.Build
+import android.os.Looper
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.SavedStateHandle
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -54,6 +60,7 @@ import io.pm.finlight.ml.SmsEntityExtractor
 import io.pm.finlight.data.db.AppDatabase
 import io.pm.finlight.data.model.TimePeriod
 import io.pm.finlight.data.repository.ITripRepository
+import io.pm.finlight.ui.auth.AppLockManager
 import io.pm.finlight.ui.viewmodel.AccountViewModel
 import io.pm.finlight.ui.viewmodel.AnalysisDetailViewModel
 import io.pm.finlight.ui.viewmodel.AnalysisDimension
@@ -107,6 +114,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(AndroidJUnit4::class)
@@ -2089,5 +2097,98 @@ class ServiceLocatorTest {
                 classifier = mockClassifier,
             )
         assertNotNull(batchVM)
+    }
+
+    private fun simulateProcessBackgroundAndForeground(elapsedMs: Long = 60_000L) {
+        val lifecycle = ProcessLifecycleOwner.get().lifecycle as LifecycleRegistry
+        lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_START)
+        lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        if (elapsedMs > 0L) {
+            ShadowSystemClock.advanceBy(Duration.ofMillis(elapsedMs))
+        }
+        lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_START)
+    }
+
+    @Test
+    fun provideAppLockManager_returnsSingletonAttachesObserverAndDetachesOnReset() {
+        val manager1 = ServiceLocator.provideAppLockManager(application)
+        val manager2 = ServiceLocator.provideAppLockManager(application)
+        assertSame(manager1, manager2)
+
+        manager1.onUnlockSuccess()
+        simulateProcessBackgroundAndForeground(elapsedMs = 0L)
+        assertTrue("Should remain unlocked within 60s grace period", manager1.isUnlocked.value)
+
+        simulateProcessBackgroundAndForeground(elapsedMs = 60_000L)
+        assertFalse(manager1.isUnlocked.value)
+
+        ServiceLocator.reset()
+        manager1.onUnlockSuccess()
+        simulateProcessBackgroundAndForeground(elapsedMs = 60_000L)
+        assertTrue("Observer should be detached after reset()", manager1.isUnlocked.value)
+
+        val manager3 = ServiceLocator.provideAppLockManager(application)
+        assertNotSame(manager1, manager3)
+    }
+
+    @Test
+    fun provideAppLockManager_offMainThreadPostsAttachAndSkipsStaleInstanceAfterReset() {
+        lateinit var bgManager: AppLockManager
+        val thread = Thread { bgManager = ServiceLocator.provideAppLockManager(application) }
+        thread.start()
+        thread.join()
+
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        bgManager.onUnlockSuccess()
+        simulateProcessBackgroundAndForeground()
+        assertFalse(bgManager.isUnlocked.value)
+
+        ServiceLocator.reset()
+
+        lateinit var staleManager: AppLockManager
+        val staleThread = Thread { staleManager = ServiceLocator.provideAppLockManager(application) }
+        staleThread.start()
+        staleThread.join()
+        ServiceLocator.reset()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        staleManager.onUnlockSuccess()
+        simulateProcessBackgroundAndForeground()
+        assertTrue("Stale observer should not attach if reset() ran first", staleManager.isUnlocked.value)
+    }
+
+    @Test
+    fun setAppLockManager_overridesSingletonAndDetachesPrevious() {
+        val initial = ServiceLocator.provideAppLockManager(application)
+        val override = AppLockManager(autoLockTimeoutMs = 5_000L) { 0L }
+
+        ServiceLocator.setAppLockManager(override)
+        assertSame(override, ServiceLocator.provideAppLockManager(application))
+
+        initial.onUnlockSuccess()
+        simulateProcessBackgroundAndForeground()
+        assertTrue("Previous manager should be detached when overridden", initial.isUnlocked.value)
+
+        ServiceLocator.setAppLockManager(override)
+        ServiceLocator.setAppLockManager(null)
+    }
+
+    @Test
+    fun provideAppLockManager_andReset_guardAgainstUninitializedProcessLifecycleOwner() {
+        mockkObject(ProcessLifecycleOwner.Companion)
+        every { ProcessLifecycleOwner.get() } throws IllegalStateException("ProcessLifecycleOwner not initialized")
+        try {
+            val manager = ServiceLocator.provideAppLockManager(application)
+            assertNotNull(manager)
+            ServiceLocator.reset()
+
+            val thread = Thread { ServiceLocator.provideAppLockManager(application) }
+            thread.start()
+            thread.join()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            ServiceLocator.reset()
+        } finally {
+            unmockkAll()
+        }
     }
 }

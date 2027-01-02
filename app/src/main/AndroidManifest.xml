@@ -15,7 +15,6 @@
     // no longer needed for the simplified, more resilient WorkManager-based approach.
     // =================================================================================
     -->
-    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.READ_SMS" />
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
@@ -37,6 +36,7 @@
         tools:targetApi="33"
         android:enableOnBackInvokedCallback="true"
         android:backupAgent=".FinlightBackupAgent"
+        android:fullBackupOnly="true"
         android:usesCleartextTraffic="false"
         tools:replace="android:fullBackupContent">
 

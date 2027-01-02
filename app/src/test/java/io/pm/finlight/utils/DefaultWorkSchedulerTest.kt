@@ -9,9 +9,14 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.work.Configuration
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ListenableWorker
 import androidx.work.WorkManager
+import androidx.work.WorkerFactory
+import androidx.work.WorkerParameters
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import io.mockk.coEvery
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
@@ -54,6 +59,25 @@ class DefaultWorkSchedulerTest : BaseViewModelTest() {
         override fun now(): Calendar = current.clone() as Calendar
     }
 
+    /**
+     * Prevents zero-delay workers (such as BackupWorker and TransactionNotificationWorker) from
+     * executing real background database/export work and transitioning to FAILED/SUCCEEDED before
+     * scheduling assertions inspect WorkInfo.State.
+     *
+     * Uses [SettableFuture.create] instead of CallbackToFutureAdapter so GC finalization cannot
+     * fail an unreferenced completer with FutureGarbageCollectedException mid-test.
+     */
+    private class PendingStubWorkerFactory : WorkerFactory() {
+        override fun createWorker(
+            appContext: Context,
+            workerClassName: String,
+            workerParameters: WorkerParameters,
+        ): ListenableWorker =
+            object : ListenableWorker(appContext, workerParameters) {
+                override fun startWork(): ListenableFuture<Result> = SettableFuture.create()
+            }
+    }
+
     @Before
     override fun setup() {
         super.setup()
@@ -70,6 +94,7 @@ class DefaultWorkSchedulerTest : BaseViewModelTest() {
             Configuration.Builder()
                 .setMinimumLoggingLevel(Log.DEBUG)
                 .setExecutor(SynchronousExecutor())
+                .setWorkerFactory(PendingStubWorkerFactory())
                 .build()
         WorkManagerTestInitHelper.initializeTestWorkManager(context, config)
         workManager = WorkManager.getInstance(context)
@@ -380,6 +405,22 @@ class DefaultWorkSchedulerTest : BaseViewModelTest() {
     @Test
     fun `scheduleAutoBackup enqueues periodic BackupWorker`() {
         scheduler.scheduleAutoBackup(ExistingPeriodicWorkPolicy.UPDATE)
+
+        WorkSchedulerTestUtils.assertWorkEnqueued(
+            workManager,
+            DefaultWorkScheduler.AUTO_BACKUP_WORK_TAG,
+            BackupWorker::class.java,
+        )
+    }
+
+    @Test
+    fun `scheduleAutoBackup remains active after garbage collection and finalization`() {
+        scheduler.scheduleAutoBackup(ExistingPeriodicWorkPolicy.UPDATE)
+
+        @Suppress("ExplicitGarbageCollectionCall")
+        System.gc()
+        @Suppress("Deprecation")
+        System.runFinalization()
 
         WorkSchedulerTestUtils.assertWorkEnqueued(
             workManager,

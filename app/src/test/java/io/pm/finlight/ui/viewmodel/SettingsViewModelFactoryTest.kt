@@ -92,6 +92,7 @@ class SettingsViewModelFactoryTest {
                 every { getHasSeenOnboarding() } returns flowOf(false)
                 every { getIsFirstLaunchComplete() } returns flowOf(false)
                 every { getSmsScanStartDate() } returns flowOf(0L)
+                every { getSmsIngestionEnabled() } returns flowOf(true)
             }
         val mockTxnRepo: ITransactionRepository = mockk(relaxed = true)
         val mockMerchantMappingRepo: IMerchantMappingRepository = mockk(relaxed = true)
@@ -263,6 +264,7 @@ class SettingsViewModelFactoryTest {
                 every { getHasSeenOnboarding() } returns flowOf(false)
                 every { getIsFirstLaunchComplete() } returns flowOf(false)
                 every { getSmsScanStartDate() } returns flowOf(0L)
+                every { getSmsIngestionEnabled() } returns flowOf(true)
             }
         ServiceLocator.setSettingsRepository(mockSettingsRepo)
         ServiceLocator.setTransactionRepository(mockk(relaxed = true))

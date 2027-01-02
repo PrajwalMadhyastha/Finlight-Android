@@ -36,6 +36,7 @@ import io.pm.finlight.TransactionDetails
 import io.pm.finlight.TransactionType
 import io.pm.finlight.data.model.MergedTransactionItem
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.components.rememberSafeBankLogoPainter
 import io.pm.finlight.ui.theme.ExpenseRedDark
 import io.pm.finlight.ui.theme.ExpenseRedLight
@@ -54,7 +55,6 @@ fun MultiAccountBreakdownCard(
     onCardClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN")) }
     val isDark = isSystemInDarkTheme()
     val incomeGreen = if (isDark) IncomeGreenDark else IncomeGreenLight
     val expenseRed = if (isDark) ExpenseRedDark else ExpenseRedLight
@@ -117,8 +117,10 @@ fun MultiAccountBreakdownCard(
                     }
                     val sign = if (entry.transactionType == TransactionType.INCOME) "+" else "−"
                     val absAmount = abs(entry.amount)
-                    Text(
-                        text = "$sign${currencyFormat.format(absAmount)}",
+                    PrivacyAwareText(
+                        amount = absAmount,
+                        prefix = sign,
+                        maximumFractionDigits = 2,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = if (entry.transactionType == TransactionType.INCOME) incomeGreen else expenseRed,
@@ -162,8 +164,10 @@ fun MultiAccountBreakdownCard(
                         )
                     }
                     val absAmount = abs(detail.transaction.amount)
-                    Text(
-                        text = "+${currencyFormat.format(absAmount)}",
+                    PrivacyAwareText(
+                        amount = absAmount,
+                        prefix = "+",
+                        maximumFractionDigits = 2,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = incomeGreen,
@@ -280,7 +284,6 @@ fun SplitSummaryItem(
     details: SplitTransactionDetails,
     modifier: Modifier = Modifier,
 ) {
-    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN")) }
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -311,8 +314,9 @@ fun SplitSummaryItem(
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
         )
-        Text(
-            text = currencyFormat.format(details.splitTransaction.amount),
+        PrivacyAwareText(
+            amount = details.splitTransaction.amount,
+            maximumFractionDigits = 2,
             style = MaterialTheme.typography.bodyLarge,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
@@ -349,8 +353,12 @@ fun CurrencyConversionInfoCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text("Original Amount:", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(
-                    "$foreignCurrencySymbol${numberFormat.format(transaction.originalAmount ?: 0.0)}",
+                PrivacyAwareText(
+                    amount = transaction.originalAmount ?: 0.0,
+                    prefix = foreignCurrencySymbol,
+                    isCurrency = false,
+                    minimumFractionDigits = 0,
+                    maximumFractionDigits = 2,
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Medium,
@@ -376,8 +384,12 @@ fun CurrencyConversionInfoCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text("Converted Amount:", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(
-                    "$homeCurrencySymbol${numberFormat.format(transaction.amount)}",
+                PrivacyAwareText(
+                    amount = transaction.amount,
+                    prefix = homeCurrencySymbol,
+                    isCurrency = false,
+                    minimumFractionDigits = 0,
+                    maximumFractionDigits = 2,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary,
                 )

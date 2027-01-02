@@ -28,6 +28,8 @@ import org.junit.runner.RunWith
  * - 40→41: Deduplicate sms_parse_templates and add UNIQUE index
  * - 41→42: Recreate sms_parse_templates table with new schema
  * - 42→43: Add transactionType column to custom_sms_rules
+ * - Full chain from oldest exported schema (32) to current version via ALL_MIGRATIONS
+ * - Full chain from shipped v33 layout (without index_transaction_tag_cross_ref_tagId) to current version via ALL_MIGRATIONS
  *
  * NOTE: These are instrumented tests and must run on a device/emulator.
  */
@@ -988,4 +990,23 @@ class AppDatabaseMigrationTest {
         assertEquals(1, orderedCursor.getInt(0))
         orderedCursor.close()
     }
+
+    @Test
+    fun fullMigrationChain_fromOldestExportedSchema_validatesCurrentSchema() {
+        val dbName = "migration-full-chain-test"
+        helper.createDatabase(dbName, 32).close()
+        helper.runMigrationsAndValidate(dbName, currentVersion(), true, *AppDatabase.ALL_MIGRATIONS).close()
+    }
+
+    @Test
+    fun fullMigrationChain_fromShippedV33WithoutTagIdIndex_validatesCurrentSchema() {
+        val dbName = "migration-shipped-v33-test"
+        helper.createDatabase(dbName, 33).apply {
+            execSQL("DROP INDEX IF EXISTS `index_transaction_tag_cross_ref_tagId`")
+            close()
+        }
+        helper.runMigrationsAndValidate(dbName, currentVersion(), true, *AppDatabase.ALL_MIGRATIONS).close()
+    }
+
+    private fun currentVersion(): Int = AppDatabase.ALL_MIGRATIONS.maxOf { it.endVersion }
 }

@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,8 +75,9 @@ fun EditProfileScreen(
     var editedName by remember(currentName) {
         mutableStateOf(TextFieldValue(currentName, TextRange(currentName.length)))
     }
-    var croppedImageUri by remember { mutableStateOf<Uri?>(null) }
-    var tempCameraImageUri by remember { mutableStateOf<Uri?>(null) }
+    // Saveable, so a photo taken or cropped while App Lock relocks the app is still applied after unlock.
+    var croppedImageUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var tempCameraImageUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var showImageSourceDialog by remember { mutableStateOf(false) }
 
     val displayUri = croppedImageUri ?: savedProfilePictureUri?.toUri()

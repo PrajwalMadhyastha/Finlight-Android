@@ -30,20 +30,10 @@ class SecuritySettingsRepository(
         }
     }
 
-    override fun getAppLockEnabled(): Flow<Boolean> {
-        return dataStore.data
-            .map { preferences ->
-                try {
-                    preferences[KEY_APP_LOCK_ENABLED] ?: false
-                } catch (_: ClassCastException) {
-                    false
-                }
-            }
-            .catch {
-                emit(false)
-            }
-            .distinctUntilChanged()
-    }
+    // A read error (or a wrong-typed value) fails closed for App Lock and Privacy Mode, so the app never
+    // opens unauthenticated or shows unmasked amounts because the settings file could not be read.
+    // An absent key always means the protection was never switched on.
+    override fun getAppLockEnabled(): Flow<Boolean> = booleanFlow(KEY_APP_LOCK_ENABLED, unreadableValue = true)
 
     override suspend fun savePrivacyModeEnabled(isEnabled: Boolean) {
         dataStore.edit { preferences ->
@@ -51,20 +41,7 @@ class SecuritySettingsRepository(
         }
     }
 
-    override fun getPrivacyModeEnabled(): Flow<Boolean> {
-        return dataStore.data
-            .map { preferences ->
-                try {
-                    preferences[KEY_PRIVACY_MODE_ENABLED] ?: false
-                } catch (_: ClassCastException) {
-                    false
-                }
-            }
-            .catch {
-                emit(false)
-            }
-            .distinctUntilChanged()
-    }
+    override fun getPrivacyModeEnabled(): Flow<Boolean> = booleanFlow(KEY_PRIVACY_MODE_ENABLED, unreadableValue = true)
 
     override suspend fun saveSimulatorPrivacyModeEnabled(isEnabled: Boolean) {
         dataStore.edit { preferences ->
@@ -72,18 +49,21 @@ class SecuritySettingsRepository(
         }
     }
 
-    override fun getSimulatorPrivacyModeEnabled(): Flow<Boolean> {
-        return dataStore.data
+    override fun getSimulatorPrivacyModeEnabled(): Flow<Boolean> =
+        booleanFlow(KEY_SIMULATOR_PRIVACY_MODE_ENABLED, unreadableValue = false)
+
+    private fun booleanFlow(
+        key: Preferences.Key<Boolean>,
+        unreadableValue: Boolean,
+    ): Flow<Boolean> =
+        dataStore.data
             .map { preferences ->
                 try {
-                    preferences[KEY_SIMULATOR_PRIVACY_MODE_ENABLED] ?: false
+                    preferences[key] ?: false
                 } catch (_: ClassCastException) {
-                    false
+                    unreadableValue
                 }
             }
-            .catch {
-                emit(false)
-            }
+            .catch { emit(unreadableValue) }
             .distinctUntilChanged()
-    }
 }

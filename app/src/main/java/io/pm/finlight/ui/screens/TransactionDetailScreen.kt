@@ -33,7 +33,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -41,6 +40,7 @@ import androidx.compose.runtime.livedata.observeAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,7 +54,8 @@ import androidx.navigation.NavController
 import io.pm.finlight.TransactionImage
 import io.pm.finlight.TransactionType
 import io.pm.finlight.TransactionViewModel
-import io.pm.finlight.di.FinlightViewModelFactory
+import io.pm.finlight.ui.auth.RouteExitEffect
+import io.pm.finlight.ui.common.TransactionDetailSheetSaver
 import io.pm.finlight.ui.components.GlassPanel
 import io.pm.finlight.ui.components.HelpActionIcon
 import io.pm.finlight.ui.components.LinkedAsReimbursementBadge
@@ -86,7 +87,6 @@ import io.pm.finlight.ui.screens.transactiondetail.navigateToRuleCreation
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.ui.viewmodel.AccountViewModel
-import io.pm.finlight.ui.viewmodel.SettingsViewModel
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
@@ -104,17 +104,12 @@ fun TransactionDetailScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val settingsViewModel: SettingsViewModel =
-        viewModel(
-            factory = FinlightViewModelFactory.create(context.applicationContext as android.app.Application),
-        )
 
     val detailsState by viewModel.findTransactionDetailsById(transactionId).collectAsState(initial = null)
     val details = detailsState
 
     val splits by viewModel.getSplitDetailsForTransaction(transactionId).collectAsState(initial = emptyList())
     val reparseResult = navController.currentBackStackEntry?.savedStateHandle?.getLiveData<Boolean>("reparse_needed")?.observeAsState()
-    val retroScanResult = navController.currentBackStackEntry?.savedStateHandle?.getLiveData<Boolean>("start_retro_scan")?.observeAsState()
     val navigateBack: () -> Unit = { navController.popBackStack() }
 
     BackHandler { viewModel.onAttemptToLeaveScreen(onNavigationAllowed = navigateBack) }
@@ -123,16 +118,6 @@ fun TransactionDetailScreen(
         if (reparseResult?.value == true) {
             viewModel.reparseTransactionFromSms(transactionId)
             navController.currentBackStackEntry?.savedStateHandle?.set("reparse_needed", false)
-        }
-    }
-
-    LaunchedEffect(retroScanResult?.value) {
-        if (retroScanResult?.value == true) {
-            Toast.makeText(context, "Applying new rule to recent messages...", Toast.LENGTH_SHORT).show()
-            settingsViewModel.rescanSmsWithNewRule { count ->
-                Toast.makeText(context, "Found and saved $count new transaction(s)!", Toast.LENGTH_LONG).show()
-            }
-            navController.currentBackStackEntry?.savedStateHandle?.set("start_retro_scan", false)
         }
     }
 
@@ -159,9 +144,10 @@ fun TransactionDetailScreen(
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
+    var pendingDateTime by remember { mutableStateOf<Calendar?>(null) }
     var showImageViewer by remember { mutableStateOf<Uri?>(null) }
     var showImageDeleteDialog by remember { mutableStateOf<TransactionImage?>(null) }
-    var activeSheetContent by remember { mutableStateOf<SheetContent?>(null) }
+    var activeSheetContent by rememberSaveable(stateSaver = TransactionDetailSheetSaver) { mutableStateOf<SheetContent?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showCreateAccountDialog by remember { mutableStateOf(false) }
     var showCreateCategoryDialog by remember { mutableStateOf(false) }
@@ -180,17 +166,14 @@ fun TransactionDetailScreen(
             contract = ActivityResultContracts.GetContent(),
         ) { uri: Uri? -> uri?.let { viewModel.attachPhotoToTransaction(transactionId, it) } }
 
+    // One key per composition of this entry: a leaving detail screen must not clear state another one loaded (#552).
+    val detailOwnerKey = remember { Any() }
     LaunchedEffect(transactionId) {
         NotificationManagerCompat.from(context).cancel(transactionId)
-        viewModel.loadTransactionForDetailScreen(transactionId)
+        viewModel.loadTransactionForDetailScreen(transactionId, detailOwnerKey)
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            viewModel.clearSelectedTags()
-            viewModel.clearOriginalSms()
-        }
-    }
+    RouteExitEffect { viewModel.clearDetailScreenState(detailOwnerKey) }
 
     if (details == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -492,20 +475,24 @@ fun TransactionDetailScreen(
                 TransactionDateTimePickerFlow(
                     showDatePicker = showDatePicker,
                     showTimePicker = showTimePicker,
-                    initialDateTime = selectedDateTime,
+                    initialDateTime = pendingDateTime ?: selectedDateTime,
                     popupContainerColor = popupContainerColor,
                     onDateSelected = {
-                        selectedDateTime = it
+                        pendingDateTime = it
                         showDatePicker = false
                         showTimePicker = true
                     },
                     onTimeSelected = {
                         selectedDateTime = it
+                        pendingDateTime = null
                         viewModel.updateTransactionDate(transactionId, it.timeInMillis)
                         showTimePicker = false
                     },
                     onDismissDatePicker = { showDatePicker = false },
-                    onDismissTimePicker = { showTimePicker = false },
+                    onDismissTimePicker = {
+                        pendingDateTime = null
+                        showTimePicker = false
+                    },
                 )
 
                 TransactionDeleteDialog(
@@ -524,8 +511,7 @@ fun TransactionDetailScreen(
                     onDismiss = { showUnmergeDialog = false },
                     onConfirm = {
                         showUnmergeDialog = false
-                        viewModel.unmergeTransaction(transactionId)
-                        navigateBack()
+                        viewModel.unmergeTransaction(transactionId, onUnmerged = navigateBack)
                     },
                 )
 

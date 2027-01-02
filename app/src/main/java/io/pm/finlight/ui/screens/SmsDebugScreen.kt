@@ -24,11 +24,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
-import com.google.gson.Gson
 import io.pm.finlight.*
-import io.pm.finlight.ui.components.GlassPanel
 import io.pm.finlight.di.FinlightViewModelFactory
-import java.net.URLEncoder
+import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.MASKED_NUMBER_TEXT
+import io.pm.finlight.ui.components.maskSmsBodyForPrivacy
+import io.pm.finlight.ui.components.privacyAmountSemantics
+import io.pm.finlight.ui.theme.LocalPrivacyMode
+import io.pm.finlight.utils.PotentialTransactionNavArg
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -132,6 +135,7 @@ internal fun SmsDebugItem(
     viewModel: SmsDebugViewModel,
 ) {
     val context = LocalContext.current
+    val isPrivacyMode = LocalPrivacyMode.current
     // --- UPDATED: Handle the new IgnoredByClassifier state ---
     val statusColor =
         when (result.parseResult) {
@@ -181,7 +185,7 @@ internal fun SmsDebugItem(
             }
             Spacer(Modifier.height(12.dp))
             Text(
-                text = result.smsMessage.body,
+                text = maskSmsBodyForPrivacy(result.smsMessage.body, isPrivacyMode),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -192,7 +196,14 @@ internal fun SmsDebugItem(
             when (val parseResult = result.parseResult) {
                 is ParseResult.Success -> {
                     val txn = parseResult.transaction
-                    Text("Result: ${txn.merchantName ?: "Unknown"} (${txn.amount})", color = statusColor)
+                    // Display-only masking: Force Save below still receives the original transaction.
+                    val shownAmount = if (isPrivacyMode) MASKED_NUMBER_TEXT else txn.amount.toString()
+                    val resultText = "Result: ${txn.merchantName ?: "Unknown"} ($shownAmount)"
+                    Text(
+                        text = resultText,
+                        color = statusColor,
+                        modifier = Modifier.privacyAmountSemantics(isPrivacyMode, resultText),
+                    )
 
                     Spacer(Modifier.height(8.dp))
                     Button(
@@ -263,8 +274,7 @@ private fun CreateRuleButton(
                     originalMessage = sms.body,
                     date = sms.date,
                 )
-            val json = Gson().toJson(potentialTxn)
-            val encodedJson = URLEncoder.encode(json, "UTF-8")
+            val encodedJson = PotentialTransactionNavArg.encode(potentialTxn)
             navController.navigate("rule_creation_screen?potentialTransactionJson=$encodedJson")
         },
         modifier = Modifier.fillMaxWidth(),

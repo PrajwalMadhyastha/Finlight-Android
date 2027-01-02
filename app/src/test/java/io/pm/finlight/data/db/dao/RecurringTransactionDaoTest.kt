@@ -20,8 +20,8 @@ import java.util.Calendar
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
-@org.junit.Ignore("Temporarily disabled (Issue #105)")
 @ExperimentalCoroutinesApi
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [Build.VERSION_CODES.UPSIDE_DOWN_CAKE], application = TestApplication::class)
@@ -336,5 +336,27 @@ class RecurringTransactionDaoTest {
             val updatedRule = allRules.find { it.id == ruleId }
             assertNotNull(updatedRule)
             assertEquals(2, updatedRule?.accountId)
+        }
+
+    private fun rule(description: String) =
+        RecurringTransaction(
+            description = description,
+            amount = 10.0,
+            recurrenceInterval = "Monthly",
+            startDate = 0L,
+            accountId = 1,
+            categoryId = null,
+        )
+
+    @Test
+    fun `insertAll stores every rule and deleteAll removes them`() =
+        runTest {
+            val rules = listOf(rule("Water").copy(id = 1), rule("Power").copy(id = 2))
+
+            recurringTransactionDao.insertAll(rules)
+            assertEquals(rules, recurringTransactionDao.getAllRulesList().sortedBy { it.id })
+
+            recurringTransactionDao.deleteAll()
+            assertTrue(recurringTransactionDao.getAllRulesList().isEmpty())
         }
 }

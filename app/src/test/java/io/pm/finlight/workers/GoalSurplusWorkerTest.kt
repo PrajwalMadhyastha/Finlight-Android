@@ -3,6 +3,7 @@ package io.pm.finlight.workers
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
+import android.util.Log
 import androidx.datastore.preferences.core.edit
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -15,6 +16,7 @@ import io.mockk.mockkObject
 import io.mockk.unmockkAll
 import io.mockk.verify
 import io.pm.finlight.Account
+import io.pm.finlight.BuildConfig
 import io.pm.finlight.Category
 import io.pm.finlight.Goal
 import io.pm.finlight.GoalDao
@@ -29,6 +31,7 @@ import io.pm.finlight.data.db.dao.TransactionWriteDao
 import io.pm.finlight.data.financeSettingsDataStore
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.utils.IWorkScheduler
+import io.pm.finlight.utils.SecureLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.emptyFlow
@@ -39,6 +42,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -47,6 +51,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowApplication
+import org.robolectric.shadows.ShadowLog
 import java.util.Calendar
 
 @ExperimentalCoroutinesApi
@@ -107,39 +112,59 @@ class GoalSurplusWorkerTest {
         return cal.timeInMillis
     }
 
+    private suspend fun seedSurplusScenario(): Pair<Int, Int> {
+        ShadowApplication.getInstance().grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+
+        val (prevYear, prevMonth) = getPreviousYearAndMonth()
+
+        settingsRepository.saveGoalNudgesEnabled(true)
+        settingsRepository.saveOverallBudgetForMonth(prevYear, prevMonth, 5000f)
+
+        // Insert required data
+        db.accountDao().insert(Account(id = 1, name = "Cash", type = "Cash"))
+        db.categoryDao().insert(Category(id = 1, name = "Salary", iconKey = "work", colorKey = "green"))
+        db.categoryDao().insert(Category(id = 2, name = "Food", iconKey = "food", colorKey = "red"))
+
+        val activeGoal = Goal(id = 1, name = "Trip", targetAmount = 1000.0, accountId = 1, targetDate = null, notes = null, iconEmoji = "🎯", priority = 0)
+        goalDao.insert(activeGoal)
+
+        val txDate = getPreviousMonthTimestamp()
+
+        transactionWriteDao.insert(
+            Transaction(accountId = 1, categoryId = 1, amount = 5000.0, date = txDate, notes = "", description = "Salary", transactionType = TransactionType.INCOME)
+        )
+        transactionWriteDao.insert(
+            Transaction(accountId = 1, categoryId = 2, amount = 2000.0, date = txDate, notes = "", description = "Food", transactionType = TransactionType.EXPENSE)
+        )
+
+        return Pair(prevYear, prevMonth)
+    }
+
+    private suspend fun runSurplusWorkerAndExtractNotificationTexts(): Pair<String, String> {
+        val worker = SummaryWorkerTestFixtures.createWorker<GoalSurplusWorker>(context)
+        val result = worker.doWork()
+
+        assertEquals(ListenableWorker.Result.success(), result)
+        val notifications = getPostedNotifications()
+        assertTrue("Notification should be sent", notifications.isNotEmpty())
+        val notification = notifications.first()
+        val text = notification.extras.getString(Notification.EXTRA_TEXT).orEmpty()
+        val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+        return text to bigText
+    }
+
     @Test
     fun testDoWorkWithSurplus() =
         runTest {
-            ShadowApplication.getInstance().grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+            val (prevYear, prevMonth) = seedSurplusScenario()
 
-            val (prevYear, prevMonth) = getPreviousYearAndMonth()
-
-            settingsRepository.saveGoalNudgesEnabled(true)
-            settingsRepository.saveOverallBudgetForMonth(prevYear, prevMonth, 5000f)
-
-            // Insert required data
-            db.accountDao().insert(Account(id = 1, name = "Cash", type = "Cash"))
-            db.categoryDao().insert(Category(id = 1, name = "Salary", iconKey = "work", colorKey = "green"))
-            db.categoryDao().insert(Category(id = 2, name = "Food", iconKey = "food", colorKey = "red"))
-
-            val activeGoal = Goal(id = 1, name = "Trip", targetAmount = 1000.0, accountId = 1, targetDate = null, notes = null, iconEmoji = "🎯", priority = 0)
-            goalDao.insert(activeGoal)
-
-            val txDate = getPreviousMonthTimestamp()
-
-            transactionWriteDao.insert(
-                Transaction(accountId = 1, categoryId = 1, amount = 5000.0, date = txDate, notes = "", description = "Salary", transactionType = TransactionType.INCOME)
-            )
-            transactionWriteDao.insert(
-                Transaction(accountId = 1, categoryId = 2, amount = 2000.0, date = txDate, notes = "", description = "Food", transactionType = TransactionType.EXPENSE)
-            )
-
-            val worker = SummaryWorkerTestFixtures.createWorker<GoalSurplusWorker>(context)
-
-            val result = worker.doWork()
-
-            assertEquals(ListenableWorker.Result.success(), result)
-            assertTrue("Notification should be sent", getPostedNotifications().isNotEmpty())
+            val (text, bigText) = runSurplusWorkerAndExtractNotificationTexts()
+            assertEquals("You had a surplus last month. Tap to view.", text)
+            assertEquals("You had a surplus last month! Want to put some of it towards 'Trip'?", bigText)
+            listOf("3,000", "3000").forEach { amount ->
+                assertFalse("Must not show the surplus amount in text: $text", text.contains(amount))
+                assertFalse("Must not show the surplus amount in bigText: $bigText", bigText.contains(amount))
+            }
 
             val lastPrompt = settingsRepository.getLastSurplusPrompt().first()
             assertEquals(Pair(prevYear, prevMonth), lastPrompt)
@@ -452,6 +477,42 @@ class GoalSurplusWorkerTest {
                     forceNextMonth = true,
                     policy = ExistingWorkPolicy.REPLACE,
                 )
+            }
+        }
+
+    @Test
+    fun testDoWork_omitsFinancialAmountsFromLogsAndSuppressesDebugInRelease() =
+        runTest {
+            ShadowApplication.getInstance().grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+            val (prevYear, prevMonth) = getPreviousYearAndMonth()
+            settingsRepository.saveGoalNudgesEnabled(true)
+            settingsRepository.saveOverallBudgetForMonth(prevYear, prevMonth, 5432f)
+
+            val mockGoalRepo = mockk<IGoalRepository>()
+            every { mockGoalRepo.getActiveGoals() } returns
+                flowOf(listOf(Goal(id = 1, name = "Emergency Fund", targetAmount = 10000.0, accountId = 1, targetDate = null)))
+            every { mockGoalRepo.getAllGoalsWithAccountName() } returns flowOf(emptyList())
+            ServiceLocator.setGoalRepository(mockGoalRepo)
+
+            try {
+                SecureLog.isDebugProvider = { true }
+                ShadowLog.clear()
+
+                val worker = SummaryWorkerTestFixtures.createWorker<GoalSurplusWorker>(context)
+                assertEquals(ListenableWorker.Result.success(), worker.doWork())
+
+                val debugLogs = ShadowLog.getLogsForTag("GoalSurplusWorker")
+                assertTrue(debugLogs.any { it.type == Log.DEBUG })
+                assertFalse(debugLogs.any { it.msg.contains("5432") })
+
+                ShadowLog.clear()
+                SecureLog.isDebugProvider = { false }
+                settingsRepository.saveGoalNudgesEnabled(false)
+                assertEquals(ListenableWorker.Result.success(), worker.doWork())
+                assertTrue(ShadowLog.getLogsForTag("GoalSurplusWorker").none { it.type == Log.DEBUG })
+            } finally {
+                SecureLog.isDebugProvider = { BuildConfig.DEBUG }
+                ShadowLog.clear()
             }
         }
 }

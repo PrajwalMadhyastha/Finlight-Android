@@ -38,6 +38,7 @@ import io.pm.finlight.TransactionDetails
 import io.pm.finlight.TransactionType
 import io.pm.finlight.isCreditCard
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.components.rememberSafeBankLogoPainter
 import io.pm.finlight.ui.theme.ExpenseRedDark
 import io.pm.finlight.ui.theme.ExpenseRedLight
@@ -48,7 +49,6 @@ import io.pm.finlight.ui.viewmodel.AccountViewModel
 import io.pm.finlight.utils.FormatUtils
 import java.math.BigDecimal
 import java.math.RoundingMode
-import java.text.NumberFormat
 import java.util.*
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -183,13 +183,6 @@ private fun AccountDetailHeader(
     transactionCount: Int,
     creditCardMetrics: CreditCardMetrics? = null,
 ) {
-    val currencyFormat =
-        remember {
-            NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN")).apply {
-                maximumFractionDigits = 0
-                roundingMode = RoundingMode.HALF_EVEN
-            }
-        }
     val balanceColor =
         when {
             balance > 0 -> MaterialTheme.colorScheme.primary
@@ -244,21 +237,23 @@ private fun AccountDetailHeader(
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Text(
-                        text = currencyFormat.format(roundedUnbilled),
+                    PrivacyAwareText(
+                        amount = roundedUnbilled,
                         style = MaterialTheme.typography.displaySmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Personal Spend: ${currencyFormat.format(roundedSpend)}",
+                    PrivacyAwareText(
+                        amount = roundedSpend,
+                        prefix = "Personal Spend: ",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (displayedExcludedDelta > BigDecimal.ZERO) {
-                        Text(
-                            text = "Excluded / Repaid: ${currencyFormat.format(displayedExcludedDelta)}",
+                        PrivacyAwareText(
+                            amount = displayedExcludedDelta,
+                            prefix = "Excluded / Repaid: ",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -273,8 +268,9 @@ private fun AccountDetailHeader(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Total Balance: ${currencyFormat.format(balance)}",
+                    PrivacyAwareText(
+                        amount = balance,
+                        prefix = "Total Balance: ",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
                         color = balanceColor,
@@ -325,13 +321,15 @@ private fun AccountDetailHeader(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text(
-                                    text = "Available: ${currencyFormat.format(creditCardMetrics.availableLimit ?: 0.0)}",
+                                PrivacyAwareText(
+                                    amount = creditCardMetrics.availableLimit ?: 0.0,
+                                    prefix = "Available: ",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                Text(
-                                    text = "Limit: ${currencyFormat.format(creditCardMetrics.creditLimit)}",
+                                PrivacyAwareText(
+                                    amount = creditCardMetrics.creditLimit,
+                                    prefix = "Limit: ",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -346,15 +344,16 @@ private fun AccountDetailHeader(
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Text(
-                        text = currencyFormat.format(account.creditLimit),
+                    PrivacyAwareText(
+                        amount = account.creditLimit ?: 0.0,
                         style = MaterialTheme.typography.displaySmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Total Balance: ${currencyFormat.format(balance)}",
+                    PrivacyAwareText(
+                        amount = balance,
+                        prefix = "Total Balance: ",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
                         color = balanceColor,
@@ -367,8 +366,8 @@ private fun AccountDetailHeader(
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Text(
-                        text = currencyFormat.format(balance),
+                    PrivacyAwareText(
+                        amount = balance,
                         style = MaterialTheme.typography.displaySmall,
                         fontWeight = FontWeight.Bold,
                         color = balanceColor,
@@ -386,7 +385,6 @@ private fun AccountDetailTransactionItem(
     onClick: () -> Unit,
 ) {
     val contentAlpha = if (transactionDetails.transaction.isExcluded) 0.5f else 1f
-    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN")) }
     val dateFormatter = remember { FormatUtils.getFormatter("dd MMM, yyyy", Locale.getDefault()) }
 
     // --- UPDATED: Apply the clickable modifier to the GlassPanel ---
@@ -423,8 +421,9 @@ private fun AccountDetailTransactionItem(
                     if (isIncome) IncomeGreenLight else ExpenseRedLight
                 }.copy(alpha = contentAlpha)
 
-            Text(
-                text = currencyFormat.format(transactionDetails.transaction.amount),
+            PrivacyAwareText(
+                amount = transactionDetails.transaction.amount,
+                maximumFractionDigits = 2,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Bold,
                 color = amountColor,

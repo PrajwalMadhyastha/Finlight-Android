@@ -37,4 +37,5 @@ data class CsvValidationReport(
     val header: List<String> = emptyList(),
     val reviewableRows: List<ReviewableRow> = emptyList(),
     val totalRowCount: Int = 0,
+    val sessionId: Long = 0L,
 )

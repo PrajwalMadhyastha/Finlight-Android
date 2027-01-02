@@ -7,6 +7,7 @@
 package io.pm.finlight.utils
 
 import java.util.Calendar
+import java.util.TimeZone
 
 object DateUtils {
     /**
@@ -155,5 +156,69 @@ object DateUtils {
         val endMillis = nextCycleStartCal.timeInMillis - 1L
 
         return Pair(startCal.timeInMillis, endMillis)
+    }
+
+    /** Calendar day of a Material DatePicker value (UTC midnight), as 00:00:00.000 of that day in [zone]. */
+    fun pickerUtcMillisToStartOfLocalDay(
+        pickerUtcMillis: Long,
+        zone: TimeZone,
+    ): Long = dayBoundary(pickerUtcMillis, TimeZone.getTimeZone("UTC"), zone, endOfDay = false)
+
+    /** Calendar day of a Material DatePicker value (UTC midnight), as 23:59:59.999 of that day in [zone]. */
+    fun pickerUtcMillisToEndOfLocalDay(
+        pickerUtcMillis: Long,
+        zone: TimeZone,
+    ): Long = dayBoundary(pickerUtcMillis, TimeZone.getTimeZone("UTC"), zone, endOfDay = true)
+
+    /** The calendar day of [localMillis] in [zone], as the UTC-midnight value a Material DatePicker expects. */
+    fun localMillisToPickerUtcMillis(
+        localMillis: Long,
+        zone: TimeZone,
+    ): Long = dayBoundary(localMillis, zone, TimeZone.getTimeZone("UTC"), endOfDay = false)
+
+    /**
+     * A copy of [dateTime] moved to the calendar day of a Material DatePicker value, keeping its time of day
+     * and time zone. [dateTime] is not modified.
+     *
+     * The day is the UTC calendar day of [pickerUtcMillis] (any time on that UTC day maps to it, same as
+     * [pickerUtcMillisToStartOfLocalDay]). The wall-clock time is re-resolved on the new day with [dateTime]'s
+     * leniency: a lenient calendar (the default) moves a time inside a DST gap forward by the gap, and a
+     * non-lenient one throws IllegalArgumentException on read. On a DST fall-back day an ambiguous wall-clock
+     * time resolves to GregorianCalendar's choice (the first, daylight occurrence), so instant identity is not
+     * guaranteed for that repeated hour.
+     */
+    fun withPickerDate(
+        dateTime: Calendar,
+        pickerUtcMillis: Long,
+    ): Calendar {
+        val picked = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = pickerUtcMillis }
+        val year = picked.get(Calendar.YEAR)
+        val month = picked.get(Calendar.MONTH)
+        val day = picked.get(Calendar.DAY_OF_MONTH)
+        return (dateTime.clone() as Calendar).apply {
+            set(year, month, day)
+        }
+    }
+
+    private fun dayBoundary(
+        sourceMillis: Long,
+        sourceZone: TimeZone,
+        targetZone: TimeZone,
+        endOfDay: Boolean,
+    ): Long {
+        val source = Calendar.getInstance(sourceZone).apply { timeInMillis = sourceMillis }
+        val year = source.get(Calendar.YEAR)
+        val month = source.get(Calendar.MONTH)
+        val day = source.get(Calendar.DAY_OF_MONTH)
+        return Calendar.getInstance(targetZone).apply {
+            clear()
+            if (endOfDay) {
+                set(year, month, day, 23, 59, 59)
+                set(Calendar.MILLISECOND, 999)
+            } else {
+                set(year, month, day, 0, 0, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+        }.timeInMillis
     }
 }

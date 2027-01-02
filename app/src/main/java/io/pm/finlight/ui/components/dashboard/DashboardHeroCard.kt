@@ -1,7 +1,10 @@
 package io.pm.finlight.ui.components.dashboard
 
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.EaseOutCubic
+import androidx.compose.animation.core.TwoWayConverter
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateValueAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,6 +20,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,7 +35,27 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import io.pm.finlight.ui.components.AuroraProgressBar
 import io.pm.finlight.ui.components.PrivacyAwareText
-import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+// Animates the exact Long: only in-flight frames pass through Float, so the initial and settled
+// values are never narrowed to Float precision or clamped to the Int range.
+private val AmountLongVectorConverter: TwoWayConverter<Long, AnimationVector1D> =
+    TwoWayConverter(
+        convertToVector = { AnimationVector1D(it.toFloat()) },
+        convertFromVector = { it.value.roundToLong() },
+    )
+
+@Composable
+private fun animateExactAmountAsState(
+    amount: Long,
+    label: String,
+): State<Long> =
+    animateValueAsState(
+        targetValue = amount,
+        typeConverter = AmountLongVectorConverter,
+        animationSpec = tween(durationMillis = 400, easing = EaseOutCubic),
+        label = label,
+    )
 
 @Composable
 fun DashboardHeroCard(
@@ -164,11 +188,7 @@ private fun MinimalStatItem(
     isPrivacyModeEnabled: Boolean,
     onClick: (() -> Unit)? = null,
 ) {
-    val animatedAmount by animateFloatAsState(
-        targetValue = amount.toFloat(),
-        animationSpec = tween(durationMillis = 400, easing = EaseOutCubic),
-        label = "MinimalStatItemAnimation",
-    )
+    val animatedAmount by animateExactAmountAsState(amount, "MinimalStatItemAnimation")
 
     val clickableModifier =
         if (onClick != null) {
@@ -188,7 +208,7 @@ private fun MinimalStatItem(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         PrivacyAwareText(
-            amount = animatedAmount.roundToInt(),
+            amount = animatedAmount,
             isPrivacyMode = isPrivacyModeEnabled,
             isCurrency = true,
             style =
@@ -209,11 +229,7 @@ private fun EmphasizedMinimalStatItem(
     isPerDay: Boolean,
     isPrivacyModeEnabled: Boolean,
 ) {
-    val animatedAmount by animateFloatAsState(
-        targetValue = amount.toFloat(),
-        animationSpec = tween(durationMillis = 400, easing = EaseOutCubic),
-        label = "EmphasizedMinimalStatItemAnimation",
-    )
+    val animatedAmount by animateExactAmountAsState(amount, "EmphasizedMinimalStatItemAnimation")
 
     val isDark = isSystemInDarkTheme()
     val backgroundColor =
@@ -247,7 +263,7 @@ private fun EmphasizedMinimalStatItem(
                 horizontalArrangement = Arrangement.Center,
             ) {
                 PrivacyAwareText(
-                    amount = animatedAmount.roundToInt(),
+                    amount = animatedAmount,
                     isPrivacyMode = isPrivacyModeEnabled,
                     isCurrency = true,
                     style =

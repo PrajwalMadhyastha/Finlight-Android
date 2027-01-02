@@ -11,9 +11,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import java.text.NumberFormat
 import java.util.Locale
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -60,8 +60,6 @@ fun RelatedTransactionsCard(
     items: List<RelatedTransactionItem>,
     summary: RelatedTransactionSummary
 ) {
-    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale("en", "IN")) }
-
     GlassPanel(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -132,8 +130,10 @@ fun RelatedTransactionsCard(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Text(
-                            text = "${item.amountPrefix}${currencyFormat.format(item.amount)}",
+                        PrivacyAwareText(
+                            amount = item.amount,
+                            prefix = item.amountPrefix,
+                            maximumFractionDigits = 2,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = item.amountColor,
@@ -160,12 +160,6 @@ fun RelatedTransactionsCard(
                 HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
 
                 // --- Summary rows ---
-                val topFormatted =
-                    if (summary.topRowAmount < 0) {
-                        "- " + currencyFormat.format(kotlin.math.abs(summary.topRowAmount))
-                    } else {
-                        currencyFormat.format(summary.topRowAmount)
-                    }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -175,8 +169,8 @@ fun RelatedTransactionsCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Text(
-                        text = topFormatted,
+                    SignedSummaryAmount(
+                        amount = summary.topRowAmount,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -192,19 +186,15 @@ fun RelatedTransactionsCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = modifier.color,
                         )
-                        Text(
-                            text = "${modifier.prefix}${currencyFormat.format(modifier.amount)}",
+                        PrivacyAwareText(
+                            amount = modifier.amount,
+                            prefix = modifier.prefix,
+                            maximumFractionDigits = 2,
                             style = MaterialTheme.typography.bodySmall,
                             color = modifier.color,
                         )
                     }
                 }
-                val bottomFormatted =
-                    if (summary.bottomRowAmount < 0) {
-                        "- " + currencyFormat.format(kotlin.math.abs(summary.bottomRowAmount))
-                    } else {
-                        currencyFormat.format(summary.bottomRowAmount)
-                    }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -215,8 +205,8 @@ fun RelatedTransactionsCard(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    Text(
-                        text = bottomFormatted,
+                    SignedSummaryAmount(
+                        amount = summary.bottomRowAmount,
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -225,6 +215,26 @@ fun RelatedTransactionsCard(
             }
         }
     }
+}
+
+/**
+ * Renders a summary amount with a leading "- " for negative values, masked under Privacy Mode.
+ */
+@Composable
+private fun SignedSummaryAmount(
+    amount: Double,
+    style: TextStyle,
+    color: Color,
+    fontWeight: FontWeight? = null,
+) {
+    PrivacyAwareText(
+        amount = kotlin.math.abs(amount),
+        prefix = if (amount < 0) "- " else "",
+        maximumFractionDigits = 2,
+        style = style,
+        fontWeight = fontWeight,
+        color = color,
+    )
 }
 
 @Composable

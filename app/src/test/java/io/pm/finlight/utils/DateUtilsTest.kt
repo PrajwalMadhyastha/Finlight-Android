@@ -357,4 +357,299 @@ class DateUtilsTest : BaseViewModelTest() {
         assertTrue(start <= after)
         assertTrue(before <= end)
     }
+
+    private fun instantIn(
+        zone: TimeZone,
+        year: Int,
+        month: Int,
+        day: Int,
+        hour: Int,
+        minute: Int,
+        second: Int,
+        millisecond: Int,
+    ): Long =
+        Calendar.getInstance(zone).apply {
+            clear()
+            set(year, month, day, hour, minute, second)
+            set(Calendar.MILLISECOND, millisecond)
+        }.timeInMillis
+
+    private fun assertPickerBoundaries(
+        zoneId: String,
+        year: Int,
+        month: Int,
+        day: Int,
+        pickerHourUtc: Int = 0,
+    ) {
+        val zone = TimeZone.getTimeZone(zoneId)
+        val utc = TimeZone.getTimeZone("UTC")
+        val pickerMillis = instantIn(utc, year, month, day, pickerHourUtc, 0, 0, 0)
+        val expectedStart = instantIn(zone, year, month, day, 0, 0, 0, 0)
+        val expectedEnd = instantIn(zone, year, month, day, 23, 59, 59, 999)
+
+        assertEquals(
+            "start mismatch for $zoneId",
+            expectedStart,
+            DateUtils.pickerUtcMillisToStartOfLocalDay(pickerMillis, zone),
+        )
+        assertEquals(
+            "end mismatch for $zoneId",
+            expectedEnd,
+            DateUtils.pickerUtcMillisToEndOfLocalDay(pickerMillis, zone),
+        )
+    }
+
+    @Test
+    fun `pickerUtcMillis conversions preserve calendar day across time zones`() {
+        listOf(
+            "America/New_York",
+            "UTC",
+            "Asia/Kolkata",
+            "Pacific/Pago_Pago",
+            "Pacific/Kiritimati",
+        ).forEach { zoneId ->
+            assertPickerBoundaries(zoneId, 2026, Calendar.NOVEMBER, 12)
+        }
+    }
+
+    @Test
+    fun `pickerUtcMillis conversions take calendar day in UTC for non-midnight input`() {
+        assertPickerBoundaries("America/New_York", 2026, Calendar.NOVEMBER, 12, pickerHourUtc = 15)
+        assertPickerBoundaries("Asia/Kolkata", 2026, Calendar.NOVEMBER, 12, pickerHourUtc = 22)
+    }
+
+    @Test
+    fun `localMillisToPickerUtcMillis maps any local time on a day to UTC midnight of that day`() {
+        val expectedUtcMidnight = 1794441600000L // 2026-11-12T00:00:00.000Z
+        listOf("America/New_York", "Asia/Kolkata").forEach { zoneId ->
+            val zone = TimeZone.getTimeZone(zoneId)
+            listOf(
+                Triple(0, 0, 0 to 0),
+                Triple(12, 0, 0 to 0),
+                Triple(23, 59, 59 to 999),
+            ).forEach { (hour, minute, secMs) ->
+                val localMillis =
+                    instantIn(zone, 2026, Calendar.NOVEMBER, 12, hour, minute, secMs.first, secMs.second)
+                assertEquals(
+                    "picker UTC mismatch for $zoneId $hour:$minute",
+                    expectedUtcMidnight,
+                    DateUtils.localMillisToPickerUtcMillis(localMillis, zone),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `picker round trip keeps start and end of local day unchanged`() {
+        val ny = TimeZone.getTimeZone("America/New_York")
+        val originalStart = instantIn(ny, 2026, Calendar.NOVEMBER, 12, 0, 0, 0, 0)
+        val originalEnd = instantIn(ny, 2026, Calendar.NOVEMBER, 12, 23, 59, 59, 999)
+
+        assertEquals(
+            originalStart,
+            DateUtils.pickerUtcMillisToStartOfLocalDay(DateUtils.localMillisToPickerUtcMillis(originalStart, ny), ny),
+        )
+        assertEquals(
+            originalEnd,
+            DateUtils.pickerUtcMillisToEndOfLocalDay(DateUtils.localMillisToPickerUtcMillis(originalEnd, ny), ny),
+        )
+    }
+
+    @Test
+    fun `pickerUtcMillis conversions handle DST transition days`() {
+        assertPickerBoundaries("America/New_York", 2026, Calendar.MARCH, 8)
+        assertPickerBoundaries("America/New_York", 2026, Calendar.NOVEMBER, 1)
+
+        // America/Santiago springs forward at local midnight on 2026-09-06;
+        // assert only that the resolved instant falls on 2026-09-06 (independent of host tzdata hour).
+        val santiago = TimeZone.getTimeZone("America/Santiago")
+        val pickerUtc = instantIn(TimeZone.getTimeZone("UTC"), 2026, Calendar.SEPTEMBER, 6, 0, 0, 0, 0)
+        val resolvedStart =
+            Calendar.getInstance(santiago).apply {
+                timeInMillis = DateUtils.pickerUtcMillisToStartOfLocalDay(pickerUtc, santiago)
+            }
+        assertEquals(2026, resolvedStart.get(Calendar.YEAR))
+        assertEquals(Calendar.SEPTEMBER, resolvedStart.get(Calendar.MONTH))
+        assertEquals(6, resolvedStart.get(Calendar.DAY_OF_MONTH))
+    }
+
+    private fun formCalendar(
+        zoneId: String,
+        date: Triple<Int, Int, Int>,
+        time: Triple<Int, Int, Int> = Triple(22, 45, 30),
+        millisecond: Int = 123,
+    ): Calendar =
+        Calendar.getInstance(TimeZone.getTimeZone(zoneId)).apply {
+            clear()
+            set(date.first, date.second, date.third, time.first, time.second, time.third)
+            set(Calendar.MILLISECOND, millisecond)
+        }
+
+    private fun pickerUtcMillis(
+        date: Triple<Int, Int, Int>,
+        hourUtc: Int = 0,
+    ): Long = instantIn(TimeZone.getTimeZone("UTC"), date.first, date.second, date.third, hourUtc, 0, 0, 0)
+
+    private fun assertWithPickerDate(
+        form: Calendar,
+        pickDate: Triple<Int, Int, Int>,
+        pickerHourUtc: Int = 0,
+    ): Calendar {
+        val initialMillis = form.timeInMillis
+        val expectedHour = form.get(Calendar.HOUR_OF_DAY)
+        val expectedMinute = form.get(Calendar.MINUTE)
+        val expectedSecond = form.get(Calendar.SECOND)
+        val expectedMillisecond = form.get(Calendar.MILLISECOND)
+        val expectedZoneId = form.timeZone.id
+
+        val result = DateUtils.withPickerDate(form, pickerUtcMillis(pickDate, pickerHourUtc))
+
+        assertEquals(pickDate.first, result.get(Calendar.YEAR))
+        assertEquals(pickDate.second, result.get(Calendar.MONTH))
+        assertEquals(pickDate.third, result.get(Calendar.DAY_OF_MONTH))
+        assertEquals(expectedHour, result.get(Calendar.HOUR_OF_DAY))
+        assertEquals(expectedMinute, result.get(Calendar.MINUTE))
+        assertEquals(expectedSecond, result.get(Calendar.SECOND))
+        assertEquals(expectedMillisecond, result.get(Calendar.MILLISECOND))
+        assertEquals(expectedZoneId, result.timeZone.id)
+        assertEquals(initialMillis, form.timeInMillis)
+        return result
+    }
+
+    @Test
+    fun `withPickerDate keeps time of day and zone across time zones`() {
+        listOf(
+            "America/New_York",
+            "UTC",
+            "Asia/Kolkata",
+            "Pacific/Pago_Pago",
+            "Pacific/Kiritimati",
+        ).forEach { zoneId ->
+            assertWithPickerDate(
+                form = formCalendar(zoneId, Triple(2026, Calendar.NOVEMBER, 12)),
+                pickDate = Triple(2026, Calendar.NOVEMBER, 15),
+            )
+        }
+    }
+
+    @Test
+    fun `withPickerDate does not modify the input calendar`() {
+        val input = formCalendar("Asia/Kolkata", Triple(2026, Calendar.NOVEMBER, 12))
+        val result = assertWithPickerDate(input, Triple(2026, Calendar.NOVEMBER, 15))
+        assertTrue(result !== input)
+    }
+
+    @Test
+    fun `withPickerDate does not overflow at month end`() {
+        assertWithPickerDate(
+            form = formCalendar("Asia/Kolkata", Triple(2026, Calendar.JANUARY, 31)),
+            pickDate = Triple(2026, Calendar.FEBRUARY, 15),
+        )
+        assertWithPickerDate(
+            form = formCalendar("Asia/Kolkata", Triple(2026, Calendar.MARCH, 31)),
+            pickDate = Triple(2026, Calendar.FEBRUARY, 28),
+        )
+    }
+
+    @Test
+    fun `withPickerDate handles leap days`() {
+        assertWithPickerDate(
+            form = formCalendar("Asia/Kolkata", Triple(2024, Calendar.FEBRUARY, 29)),
+            pickDate = Triple(2026, Calendar.FEBRUARY, 28),
+        )
+        assertWithPickerDate(
+            form = formCalendar("Asia/Kolkata", Triple(2026, Calendar.MARCH, 31)),
+            pickDate = Triple(2024, Calendar.FEBRUARY, 29),
+        )
+    }
+
+    @Test
+    fun `withPickerDate crosses year boundaries`() {
+        assertWithPickerDate(
+            form = formCalendar("Asia/Kolkata", Triple(2026, Calendar.DECEMBER, 31), Triple(23, 59, 0), 0),
+            pickDate = Triple(2027, Calendar.JANUARY, 1),
+        )
+        assertWithPickerDate(
+            form = formCalendar("Asia/Kolkata", Triple(2027, Calendar.JANUARY, 1), Triple(0, 0, 0), 0),
+            pickDate = Triple(2026, Calendar.DECEMBER, 31),
+        )
+    }
+
+    @Test
+    fun `withPickerDate takes the UTC day of a non-midnight picker value`() {
+        assertWithPickerDate(
+            form = formCalendar("Asia/Kolkata", Triple(2026, Calendar.NOVEMBER, 12)),
+            pickDate = Triple(2026, Calendar.NOVEMBER, 15),
+            pickerHourUtc = 22,
+        )
+    }
+
+    @Test
+    fun `withPickerDate keeps the picked day across DST transitions`() {
+        assertWithPickerDate(
+            form = formCalendar("America/New_York", Triple(2026, Calendar.NOVEMBER, 12), Triple(10, 0, 0), 0),
+            pickDate = Triple(2026, Calendar.MARCH, 8),
+        )
+        assertWithPickerDate(
+            form = formCalendar("America/New_York", Triple(2026, Calendar.NOVEMBER, 12), Triple(10, 0, 0), 0),
+            pickDate = Triple(2026, Calendar.NOVEMBER, 1),
+        )
+
+        // Spring-forward gap: 02:30 does not exist on 2026-03-08 in America/New_York; lenient Calendar moves it forward.
+        val gapResult =
+            DateUtils.withPickerDate(
+                formCalendar("America/New_York", Triple(2026, Calendar.NOVEMBER, 12), Triple(2, 30, 0), 0),
+                pickerUtcMillis(Triple(2026, Calendar.MARCH, 8)),
+            )
+        assertEquals(2026, gapResult.get(Calendar.YEAR))
+        assertEquals(Calendar.MARCH, gapResult.get(Calendar.MONTH))
+        assertEquals(8, gapResult.get(Calendar.DAY_OF_MONTH))
+        assertEquals(3, gapResult.get(Calendar.HOUR_OF_DAY))
+        assertEquals(30, gapResult.get(Calendar.MINUTE))
+
+        // Fall-back repeated hour: 01:30 on 2026-11-01 keeps wall-clock day/time.
+        val fallBackResult =
+            DateUtils.withPickerDate(
+                formCalendar("America/New_York", Triple(2026, Calendar.NOVEMBER, 12), Triple(1, 30, 0), 0),
+                pickerUtcMillis(Triple(2026, Calendar.NOVEMBER, 1)),
+            )
+        assertEquals(2026, fallBackResult.get(Calendar.YEAR))
+        assertEquals(Calendar.NOVEMBER, fallBackResult.get(Calendar.MONTH))
+        assertEquals(1, fallBackResult.get(Calendar.DAY_OF_MONTH))
+        assertEquals(1, fallBackResult.get(Calendar.HOUR_OF_DAY))
+        assertEquals(30, fallBackResult.get(Calendar.MINUTE))
+
+        // America/Santiago springs forward at local midnight on 2026-09-06; assert only the calendar day.
+        val santiagoResult =
+            DateUtils.withPickerDate(
+                formCalendar("America/Santiago", Triple(2026, Calendar.NOVEMBER, 12), Triple(0, 0, 0), 0),
+                pickerUtcMillis(Triple(2026, Calendar.SEPTEMBER, 6)),
+            )
+        assertEquals(2026, santiagoResult.get(Calendar.YEAR))
+        assertEquals(Calendar.SEPTEMBER, santiagoResult.get(Calendar.MONTH))
+        assertEquals(6, santiagoResult.get(Calendar.DAY_OF_MONTH))
+    }
+
+    @Test
+    fun `withPickerDate round trip keeps the instant`() {
+        listOf("Asia/Kolkata", "America/New_York").forEach { zoneId ->
+            listOf(
+                Triple(0, 0, 0),
+                Triple(5, 29, 0),
+                Triple(23, 59, 0),
+            ).forEach { time ->
+                val cal = formCalendar(zoneId, Triple(2026, Calendar.NOVEMBER, 12), time, 123)
+                val roundTripped =
+                    DateUtils.withPickerDate(
+                        cal,
+                        DateUtils.localMillisToPickerUtcMillis(cal.timeInMillis, cal.timeZone),
+                    )
+                assertEquals(
+                    "round-trip mismatch for $zoneId $time",
+                    cal.timeInMillis,
+                    roundTripped.timeInMillis,
+                )
+            }
+        }
+    }
 }

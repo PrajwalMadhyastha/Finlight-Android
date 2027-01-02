@@ -2,14 +2,23 @@ package io.pm.finlight.ui.screens.transactiondetail
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -25,8 +34,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.pm.finlight.CanonicalNudgeSheetState
+
+internal val CANONICAL_NUDGE_TOP_GAP: Dp = 48.dp
+
+internal fun canonicalNudgeMaxContentHeight(
+    availableHeight: Dp,
+    topReservedHeight: Dp,
+): Dp = (availableHeight - topReservedHeight).coerceAtLeast(0.dp)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -39,6 +56,7 @@ fun CanonicalNudgeSheet(
     modifier: Modifier = Modifier,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val topInset = WindowInsets.safeDrawing.only(WindowInsetsSides.Top).asPaddingValues().calculateTopPadding()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -52,14 +70,19 @@ fun CanonicalNudgeSheet(
             onToggleVariant = onToggleVariant,
             onConfirm = onConfirm,
             onDismiss = onDismiss,
+            topReservedHeight = topInset + CANONICAL_NUDGE_TOP_GAP,
         )
     }
 }
 
 /**
- * Bottom sheet displayed after a rename rule is saved, surfacing historical transactions
+ * Bottom sheet content displayed after a rename rule is saved, surfacing historical transactions
  * from other accounts whose raw merchant name is canonically equivalent to the newly
  * saved canonical name. The user can tick each variant and apply the rename in bulk.
+ *
+ * Precondition: requires a height-bounded parent (`constraints.hasBoundedHeight`); unbounded
+ * parents are rejected via `check(constraints.hasBoundedHeight)` instead of silently
+ * collapsing the weighted `LazyColumn` to zero height.
  */
 @Composable
 fun CanonicalNudgeSheetContent(
@@ -68,85 +91,99 @@ fun CanonicalNudgeSheetContent(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    topReservedHeight: Dp = 0.dp,
 ) {
     val selectedCount = state.selectedRawNames.size
 
-    Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp),
-    ) {
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Text(
-            text = "Similar merchants found",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = "These merchant names from other accounts look like \"${state.canonicalName}\". Apply the rename to them too?",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        state.variants.forEach { variant ->
-            val isSelected = variant.rawName in state.selectedRawNames
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable { onToggleVariant(variant.rawName) }
-                        .padding(vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        check(constraints.hasBoundedHeight) {
+            "CanonicalNudgeSheetContent requires a height-bounded parent."
+        }
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = canonicalNudgeMaxContentHeight(maxHeight, topReservedHeight))
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 32.dp),
+        ) {
+            LazyColumn(
+                modifier = Modifier.weight(1f, fill = false),
             ) {
-                Checkbox(
-                    checked = isSelected,
-                    onCheckedChange = { onToggleVariant(variant.rawName) },
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
+                item {
+                    Spacer(modifier = Modifier.height(8.dp))
+
                     Text(
-                        text = variant.rawName,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        text = "Similar merchants found",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "${variant.transactionCount} transaction${if (variant.transactionCount != 1) "s" else ""}",
+                        text = "These merchant names from other accounts look like \"${state.canonicalName}\". Apply the rename to them too?",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+
+                items(state.variants, key = { it.rawName }) { variant ->
+                    val isSelected = variant.rawName in state.selectedRawNames
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleVariant(variant.rawName) }
+                                .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = isSelected,
+                            onCheckedChange = { onToggleVariant(variant.rawName) },
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = variant.rawName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "${variant.transactionCount} transaction${if (variant.transactionCount != 1) "s" else ""}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-        }
 
-        Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            OutlinedButton(
-                onClick = onDismiss,
-                modifier = Modifier.weight(1f),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Skip")
-            }
-            Button(
-                onClick = onConfirm,
-                enabled = selectedCount > 0,
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(
-                    text = if (selectedCount > 0) "Apply to $selectedCount variant${if (selectedCount != 1) "s" else ""}" else "Apply",
-                )
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Skip")
+                }
+                Button(
+                    onClick = onConfirm,
+                    enabled = selectedCount > 0,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        text = if (selectedCount > 0) "Apply to $selectedCount variant${if (selectedCount != 1) "s" else ""}" else "Apply",
+                    )
+                }
             }
         }
     }

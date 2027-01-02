@@ -3,14 +3,27 @@ package io.pm.finlight.ui.screens
 import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import androidx.navigation.NavController
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -27,18 +40,25 @@ import io.pm.finlight.TransactionType
 import io.pm.finlight.TransactionViewModel
 import io.pm.finlight.data.model.MergedTransactionItem
 import io.pm.finlight.ui.screens.transactiondetail.AccountCard
+import io.pm.finlight.ui.screens.transactiondetail.CANONICAL_NUDGE_TOP_GAP
 import io.pm.finlight.ui.screens.transactiondetail.CanonicalNudgeSheetContent
+import io.pm.finlight.ui.screens.transactiondetail.canonicalNudgeMaxContentHeight
 import io.pm.finlight.ui.screens.transactiondetail.CurrencyConversionInfoCard
 import io.pm.finlight.ui.screens.transactiondetail.EditTextFieldSheet
 import io.pm.finlight.ui.screens.transactiondetail.MultiAccountBreakdownCard
+import io.pm.finlight.ui.screens.transactiondetail.NotesRow
 import io.pm.finlight.ui.screens.transactiondetail.OriginalSmsCard
 import io.pm.finlight.ui.screens.transactiondetail.RetrospectiveUpdateSheetContent
 import io.pm.finlight.ui.screens.transactiondetail.ReviewBannerCard
 import io.pm.finlight.ui.screens.transactiondetail.SplitSummaryCard
 import io.pm.finlight.ui.screens.transactiondetail.TransactionActionsCard
 import io.pm.finlight.ui.screens.transactiondetail.TransactionPropertiesCard
-import io.pm.finlight.ui.screens.transactiondetail.TransactionSpotlightHeader
 import io.pm.finlight.ui.screens.transactiondetail.navigateToRuleCreation
+import io.pm.finlight.ui.MASKED_CURRENCY
+import io.pm.finlight.ui.assertTextCount
+import io.pm.finlight.ui.assertTextsAbsent
+import io.pm.finlight.ui.renderSpotlightHeader
+import io.pm.finlight.ui.setThemedContent
 import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -55,7 +75,8 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowToast
-import java.util.Date
+import java.text.NumberFormat
+import java.util.Locale
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [Build.VERSION_CODES.UPSIDE_DOWN_CAKE], application = TestApplication::class)
@@ -98,6 +119,252 @@ class TransactionDetailScreenTest {
         tagNames = "food, coffee",
     )
 
+    private fun mergedEntry(
+        accountId: Int,
+        accountName: String,
+        amount: Double,
+        isAnchor: Boolean,
+    ) = MergedTransactionItem(
+        accountId = accountId,
+        accountName = accountName,
+        amount = amount,
+        transactionType = TransactionType.EXPENSE,
+        isAnchor = isAnchor,
+        description = "Merged Txn $accountId",
+        date = 1700000000000L,
+    )
+
+    private fun sampleMergedEntries() =
+        listOf(
+            mergedEntry(accountId = 10, accountName = "ICICI Bank", amount = 1200.0, isAnchor = true),
+            mergedEntry(accountId = 20, accountName = "Axis Bank", amount = 800.0, isAnchor = false),
+        )
+
+    private fun sampleRepayments() =
+        listOf(
+            createSampleDetails(
+                txn = createSampleTransaction(id = 3, amount = 500.0, type = TransactionType.INCOME),
+                accountName = "SBI Bank",
+            ),
+        )
+
+    private fun splitDetails(
+        id: Int,
+        amount: Double,
+        categoryName: String,
+    ) = SplitTransactionDetails(
+        splitTransaction =
+            SplitTransaction(
+                id = id,
+                parentTransactionId = 101,
+                categoryId = id,
+                amount = amount,
+                notes = null,
+            ),
+        categoryName = categoryName,
+        categoryIconKey = "category",
+        categoryColorKey = "green",
+    )
+
+    private fun sampleSplits() =
+        listOf(
+            splitDetails(id = 1, amount = 600.0, categoryName = "Groceries"),
+            splitDetails(id = 2, amount = 850.50, categoryName = "Entertainment"),
+        )
+
+    private fun conversionTransaction(originalAmount: Double = 100.0) =
+        createSampleTransaction(amount = 8300.0).copy(
+            originalAmount = originalAmount,
+            currencyCode = "USD",
+            conversionRate = 83.0,
+        )
+
+    private fun renderRetroSheet(
+        isPrivacyModeEnabled: Boolean = false,
+        onToggleSelection: (Int) -> Unit = {},
+        onToggleSelectAll: () -> Unit = {},
+        onToggleUpdateFuture: () -> Unit = {},
+        onConfirm: () -> Unit = {},
+        onDismiss: () -> Unit = {},
+    ) {
+        val state =
+            RetroUpdateSheetState(
+                originalDescription = "UBER*INDIA",
+                newDescription = "Uber Ride",
+                similarTransactions =
+                    listOf(
+                        createSampleTransaction(id = 201, desc = "Uber Trip 1", amount = 350.0),
+                        createSampleTransaction(id = 202, desc = "Uber Trip 2", amount = 420.0),
+                    ),
+                selectedIds = setOf(201),
+                updateFutureTransactions = true,
+                isLoading = false,
+            )
+        composeTestRule.setThemedContent(isPrivacyModeEnabled) {
+            Box(modifier = Modifier.size(400.dp, 800.dp)) {
+                RetrospectiveUpdateSheetContent(
+                    state = state,
+                    onToggleSelection = onToggleSelection,
+                    onToggleSelectAll = onToggleSelectAll,
+                    onToggleUpdateFuture = onToggleUpdateFuture,
+                    onConfirm = onConfirm,
+                    onDismiss = onDismiss,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun spotlightHeader_privacyModeEnabled_masksAmountAndKeepsClickTarget() {
+        var amountClicked = false
+        composeTestRule.renderSpotlightHeader(
+            details = createSampleDetails(),
+            isPrivacyModeEnabled = true,
+            onAmountClick = { amountClicked = true },
+        )
+
+        composeTestRule.assertTextsAbsent("1,450.50")
+        composeTestRule.onNodeWithText(MASKED_CURRENCY).assertIsDisplayed().performClick()
+        assertTrue(amountClicked)
+    }
+
+    @Test
+    fun spotlightHeader_lakhAmount_usesEnInCurrencyFormat() {
+        // Formatted with the same en-IN formatter the app uses, so this holds for both the JVM
+        // (Western grouping) and Android ICU (lakh grouping, e.g. "₹1,25,000.50").
+        val expected = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN")).format(125000.5)
+        composeTestRule.renderSpotlightHeader(details = createSampleDetails(txn = createSampleTransaction(amount = 125000.5)))
+
+        composeTestRule.onNodeWithText(expected).assertExists()
+    }
+
+    private fun renderNotesRows(
+        isPrivacyModeEnabled: Boolean,
+        vararg notes: String?,
+    ): List<TransactionDetails> {
+        val details = notes.map { createSampleDetails(txn = createSampleTransaction().copy(notes = it)) }
+        composeTestRule.setThemedContent(isPrivacyModeEnabled) {
+            Column { details.forEach { NotesRow(details = it, onClick = {}) } }
+        }
+        return details
+    }
+
+    @Test
+    fun notesRow_privacyModeEnabled_masksAllMergeNoteForms() {
+        val notes =
+            arrayOf(
+                "Merged on 12 Nov 2026, 10:30 AM:\nRs 1,500.75 debited from A/C XX1234 Avl Bal 25,000.00",
+                "Merged Transaction: 350.0 on Thu Nov 12 10:30:00 IST 2026",
+                "[Merged] Cab (-₹350.00) · 12 Nov",
+            )
+        val details = renderNotesRows(true, *notes)
+
+        composeTestRule.assertTextsAbsent("1,500.75", "1234", "25,000.00", "350")
+        composeTestRule.onNodeWithText("[Merged] Cab (-₹****) · **** Nov").assertIsDisplayed()
+        assertEquals(notes.toList(), details.map { it.transaction.notes })
+    }
+
+    @Test
+    fun notesRow_privacyModeEnabled_masksNativeDigitMergeNote() {
+        renderNotesRows(true, "[Merged] Cab (-₹३५०.००) · १२ Nov")
+
+        composeTestRule.assertTextsAbsent("३५०", "१२")
+        composeTestRule.onNodeWithText("[Merged] Cab (-₹****) · **** Nov").assertIsDisplayed()
+    }
+
+    @Test
+    fun notesRow_privacyModeDisabled_showsNotesExactlyAsStored() {
+        renderNotesRows(false, "[Merged] Cab (-₹350.00) · 12 Nov")
+
+        composeTestRule.onNodeWithText("[Merged] Cab (-₹350.00) · 12 Nov").assertIsDisplayed()
+    }
+
+    @Test
+    fun notesRow_nullNotes_showsTapToAddInPrivacyMode() {
+        renderNotesRows(true, null)
+
+        composeTestRule.onNodeWithText("Tap to add").assertIsDisplayed()
+    }
+
+    @Test
+    fun originalSmsCard_privacyModeEnabled_masksDigitsInSmsBody() {
+        composeTestRule.setThemedContent(isPrivacyModeEnabled = true) {
+            OriginalSmsCard(originalSms = "Rs 1,500.75 debited from A/C XX1234 at POS")
+        }
+
+        composeTestRule.assertTextsAbsent("1,500.75", "1234")
+        composeTestRule.onNodeWithText("Rs **** debited from A/C XX**** at POS").assertIsDisplayed()
+    }
+
+    @Test
+    fun multiAccountBreakdownCard_privacyModeEnabled_masksEntryAndRepaymentAmounts() {
+        composeTestRule.setThemedContent(isPrivacyModeEnabled = true) {
+            MultiAccountBreakdownCard(entries = sampleMergedEntries(), reimbursements = sampleRepayments(), onCardClick = {})
+        }
+
+        composeTestRule.assertTextsAbsent("1,200.00", "800.00", "500.00")
+        composeTestRule.assertTextCount("−$MASKED_CURRENCY", 2)
+        composeTestRule.assertTextCount("+$MASKED_CURRENCY", 1)
+    }
+
+    @Test
+    fun multiAccountBreakdownCard_privacyModeDisabled_rendersSignedAmounts() {
+        composeTestRule.setThemedContent {
+            MultiAccountBreakdownCard(entries = sampleMergedEntries(), reimbursements = sampleRepayments(), onCardClick = {})
+        }
+
+        composeTestRule.onNodeWithText("−₹1,200.00").assertIsDisplayed()
+        composeTestRule.onNodeWithText("−₹800.00").assertIsDisplayed()
+        composeTestRule.onNodeWithText("+₹500.00").assertIsDisplayed()
+    }
+
+    @Test
+    fun splitSummaryCard_privacyModeEnabled_masksSplitAmounts() {
+        composeTestRule.setThemedContent(isPrivacyModeEnabled = true) {
+            SplitSummaryCard(splits = sampleSplits())
+        }
+
+        composeTestRule.onNodeWithText("Groceries").assertIsDisplayed()
+        composeTestRule.assertTextsAbsent("600.00", "850.50")
+        composeTestRule.assertTextCount(MASKED_CURRENCY, 2)
+    }
+
+    @Test
+    fun currencyConversionInfoCard_privacyModeEnabled_masksOriginalAndConvertedAmounts() {
+        composeTestRule.setThemedContent(isPrivacyModeEnabled = true) {
+            CurrencyConversionInfoCard(transaction = conversionTransaction())
+        }
+
+        composeTestRule.assertTextsAbsent("$100", "₹8,300")
+        composeTestRule.onNodeWithText("$****").assertIsDisplayed()
+        composeTestRule.onNodeWithText("₹****").assertIsDisplayed()
+    }
+
+    @Test
+    fun currencyConversionInfoCard_fractionalForeignAmount_keepsVariableDecimals() {
+        composeTestRule.setThemedContent {
+            CurrencyConversionInfoCard(transaction = conversionTransaction(originalAmount = 12.5))
+        }
+
+        composeTestRule.onNodeWithText("$12.5").assertIsDisplayed()
+    }
+
+    @Test
+    fun retrospectiveUpdateSheet_privacyModeEnabled_masksSimilarTransactionAmounts() {
+        renderRetroSheet(isPrivacyModeEnabled = true)
+
+        composeTestRule.onNodeWithText("Uber Trip 1").assertIsDisplayed()
+        composeTestRule.assertTextsAbsent("350.00", "420.00")
+        composeTestRule.onNodeWithText(MASKED_CURRENCY).assertExists()
+    }
+
+    @Test
+    fun retrospectiveUpdateSheet_privacyModeDisabled_rendersTwoDecimalAmounts() {
+        renderRetroSheet()
+
+        composeTestRule.onNodeWithText("₹350.00").assertExists()
+    }
+
     @Test
     fun spotlightHeader_rendersMerchantAndDispatchesClicks() {
         val details = createSampleDetails()
@@ -106,22 +373,14 @@ class TransactionDetailScreenTest {
         var categoryClicked = false
         var visitClicked = false
 
-        composeTestRule.setContent {
-            PersonalFinanceAppTheme {
-                TransactionSpotlightHeader(
-                    details = details,
-                    displayDate = Date(details.transaction.date),
-                    visitCount = 3,
-                    isSplit = false,
-                    onDescriptionClick = { descClicked = true },
-                    onAmountClick = { amountClicked = true },
-                    onCategoryClick = { categoryClicked = true },
-                    onDateTimeClick = {},
-                    onSplitClick = {},
-                    onVisitCountClick = { visitClicked = true },
-                )
-            }
-        }
+        composeTestRule.renderSpotlightHeader(
+            details = details,
+            visitCount = 3,
+            onDescriptionClick = { descClicked = true },
+            onAmountClick = { amountClicked = true },
+            onCategoryClick = { categoryClicked = true },
+            onVisitCountClick = { visitClicked = true },
+        )
 
         composeTestRule.onNodeWithText("Starbucks Coffee").assertIsDisplayed().performClick()
         assertTrue(descClicked)
@@ -142,22 +401,7 @@ class TransactionDetailScreenTest {
         val details = createSampleDetails(txn = splitTxn)
         var splitClicked = false
 
-        composeTestRule.setContent {
-            PersonalFinanceAppTheme {
-                TransactionSpotlightHeader(
-                    details = details,
-                    displayDate = Date(details.transaction.date),
-                    visitCount = 1,
-                    isSplit = true,
-                    onDescriptionClick = {},
-                    onAmountClick = {},
-                    onCategoryClick = {},
-                    onDateTimeClick = {},
-                    onSplitClick = { splitClicked = true },
-                    onVisitCountClick = {},
-                )
-            }
-        }
+        composeTestRule.renderSpotlightHeader(details = details, isSplit = true, onSplitClick = { splitClicked = true })
 
         composeTestRule.onNodeWithText("Split Transaction").assertIsDisplayed()
         composeTestRule.onNodeWithText("Edit Splits").assertIsDisplayed().performClick()
@@ -189,44 +433,14 @@ class TransactionDetailScreenTest {
 
     @Test
     fun multiAccountBreakdownCard_rendersMergedEntriesAndRepayments() {
-        val merged =
-            listOf(
-                MergedTransactionItem(
-                    accountId = 10,
-                    accountName = "ICICI Bank",
-                    amount = 1200.0,
-                    transactionType = TransactionType.EXPENSE,
-                    isAnchor = true,
-                    description = "Merged Txn 1",
-                    date = 1700000000000L,
-                ),
-                MergedTransactionItem(
-                    accountId = 20,
-                    accountName = "Axis Bank",
-                    amount = 800.0,
-                    transactionType = TransactionType.EXPENSE,
-                    isAnchor = false,
-                    description = "Merged Txn 2",
-                    date = 1700000000000L,
-                ),
-            )
-        val repayment =
-            listOf(
-                createSampleDetails(
-                    txn = createSampleTransaction(id = 3, amount = 500.0, type = TransactionType.INCOME),
-                    accountName = "SBI Bank",
-                ),
-            )
         var cardClicked = false
 
-        composeTestRule.setContent {
-            PersonalFinanceAppTheme {
-                MultiAccountBreakdownCard(
-                    entries = merged,
-                    reimbursements = repayment,
-                    onCardClick = { cardClicked = true },
-                )
-            }
+        composeTestRule.setThemedContent {
+            MultiAccountBreakdownCard(
+                entries = sampleMergedEntries(),
+                reimbursements = sampleRepayments(),
+                onCardClick = { cardClicked = true },
+            )
         }
 
         composeTestRule.onNodeWithText("ICICI Bank").assertIsDisplayed()
@@ -263,40 +477,8 @@ class TransactionDetailScreenTest {
 
     @Test
     fun splitSummaryCard_rendersSplitRows() {
-        val splits =
-            listOf(
-                SplitTransactionDetails(
-                    splitTransaction =
-                        SplitTransaction(
-                            id = 1,
-                            parentTransactionId = 101,
-                            categoryId = 1,
-                            amount = 600.0,
-                            notes = null,
-                        ),
-                    categoryName = "Groceries",
-                    categoryIconKey = "shopping_cart",
-                    categoryColorKey = "green",
-                ),
-                SplitTransactionDetails(
-                    splitTransaction =
-                        SplitTransaction(
-                            id = 2,
-                            parentTransactionId = 101,
-                            categoryId = 2,
-                            amount = 850.50,
-                            notes = null,
-                        ),
-                    categoryName = "Entertainment",
-                    categoryIconKey = "movie",
-                    categoryColorKey = "purple",
-                ),
-            )
-
-        composeTestRule.setContent {
-            PersonalFinanceAppTheme {
-                SplitSummaryCard(splits = splits)
-            }
+        composeTestRule.setThemedContent {
+            SplitSummaryCard(splits = sampleSplits())
         }
 
         composeTestRule.onNodeWithText("Split Details").assertIsDisplayed()
@@ -308,17 +490,8 @@ class TransactionDetailScreenTest {
 
     @Test
     fun currencyConversionInfoCard_rendersRatesAndAmounts() {
-        val txn =
-            createSampleTransaction(amount = 8300.0).copy(
-                originalAmount = 100.0,
-                currencyCode = "USD",
-                conversionRate = 83.0,
-            )
-
-        composeTestRule.setContent {
-            PersonalFinanceAppTheme {
-                CurrencyConversionInfoCard(transaction = txn)
-            }
+        composeTestRule.setThemedContent {
+            CurrencyConversionInfoCard(transaction = conversionTransaction())
         }
 
         composeTestRule.onNodeWithText("Currency Conversion").assertIsDisplayed()
@@ -329,41 +502,19 @@ class TransactionDetailScreenTest {
 
     @Test
     fun retrospectiveUpdateSheet_togglesFutureAndSelection() {
-        val txns =
-            listOf(
-                createSampleTransaction(id = 201, desc = "Uber Trip 1", amount = 350.0),
-                createSampleTransaction(id = 202, desc = "Uber Trip 2", amount = 420.0),
-            )
-        val state =
-            RetroUpdateSheetState(
-                originalDescription = "UBER*INDIA",
-                newDescription = "Uber Ride",
-                similarTransactions = txns,
-                selectedIds = setOf(201),
-                updateFutureTransactions = true,
-                isLoading = false,
-            )
-
         var toggledFuture = false
         var toggledId: Int? = null
         var selectAllToggled = false
         var confirmed = false
         var dismissed = false
 
-        composeTestRule.setContent {
-            PersonalFinanceAppTheme {
-                Box(modifier = Modifier.size(400.dp, 800.dp)) {
-                    RetrospectiveUpdateSheetContent(
-                        state = state,
-                        onToggleSelection = { toggledId = it },
-                        onToggleSelectAll = { selectAllToggled = true },
-                        onToggleUpdateFuture = { toggledFuture = true },
-                        onConfirm = { confirmed = true },
-                        onDismiss = { dismissed = true },
-                    )
-                }
-            }
-        }
+        renderRetroSheet(
+            onToggleSelection = { toggledId = it },
+            onToggleSelectAll = { selectAllToggled = true },
+            onToggleUpdateFuture = { toggledFuture = true },
+            onConfirm = { confirmed = true },
+            onDismiss = { dismissed = true },
+        )
 
         composeTestRule.onNodeWithText("Smart Update").assertIsDisplayed()
         composeTestRule.onNodeWithText("Update future transactions").performClick()
@@ -421,6 +572,111 @@ class TransactionDetailScreenTest {
 
         composeTestRule.onNodeWithText("Skip").performClick()
         assertTrue(skipped)
+    }
+
+    private fun renderBoundedCanonicalNudge(
+        variantCount: Int,
+        maxHeight: Dp = 780.dp,
+        topReservedHeight: Dp = 0.dp,
+        onToggle: (String) -> Unit = {},
+        onConfirm: () -> Unit = {},
+    ) {
+        val state =
+            CanonicalNudgeSheetState(
+                canonicalName = "SWIGGY",
+                variants = (1..variantCount).map { CanonicalVariant("SWIGGY VARIANT $it", it, listOf(it)) },
+            )
+        composeTestRule.setThemedContent {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = maxHeight),
+            ) {
+                CanonicalNudgeSheetContent(
+                    state = state,
+                    onToggleVariant = onToggle,
+                    onConfirm = onConfirm,
+                    onDismiss = {},
+                    modifier = Modifier.testTag("canonical_nudge_content"),
+                    topReservedHeight = topReservedHeight,
+                )
+            }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp")
+    fun canonicalNudgeSheet_manyVariants_keepsActionsVisible() {
+        var confirmed = false
+        renderBoundedCanonicalNudge(variantCount = 9, maxHeight = 780.dp, onConfirm = { confirmed = true })
+
+        composeTestRule.onNodeWithText("Apply to 9 variants").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithText("Skip").assertIsDisplayed()
+        assertTrue(confirmed)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp")
+    fun canonicalNudgeSheet_fewVariants_staysWrapContent() {
+        renderBoundedCanonicalNudge(variantCount = 2, maxHeight = 780.dp)
+
+        val contentHeight = composeTestRule.onNodeWithTag("canonical_nudge_content").getUnclippedBoundsInRoot().height
+        assertTrue("Expected compact wrap-content height (< 500.dp), got $contentHeight", contentHeight < 500.dp)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp")
+    fun canonicalNudgeSheet_manyVariants_lastVariantReachableAndToggleable() {
+        var toggled: String? = null
+        renderBoundedCanonicalNudge(variantCount = 15, maxHeight = 780.dp, onToggle = { toggled = it })
+
+        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("SWIGGY VARIANT 15"))
+        composeTestRule.onNodeWithText("SWIGGY VARIANT 15").assertIsDisplayed().performClick()
+        assertEquals("SWIGGY VARIANT 15", toggled)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp")
+    fun canonicalNudgeSheet_topReservedHeight_capsContent() {
+        val reserved = 24.dp + CANONICAL_NUDGE_TOP_GAP
+        val expectedMax = canonicalNudgeMaxContentHeight(780.dp, reserved)
+        renderBoundedCanonicalNudge(variantCount = 15, maxHeight = 780.dp, topReservedHeight = reserved)
+
+        val contentHeight = composeTestRule.onNodeWithTag("canonical_nudge_content").getUnclippedBoundsInRoot().height
+        assertTrue("Expected content height <= $expectedMax, got $contentHeight", contentHeight <= expectedMax)
+    }
+
+    @Test
+    @Config(qualifiers = "w800dp-h360dp")
+    fun canonicalNudgeSheet_landscape_keepsActionsAndHeaderReachable() {
+        val reserved = 24.dp + CANONICAL_NUDGE_TOP_GAP
+        renderBoundedCanonicalNudge(variantCount = 9, maxHeight = 312.dp, topReservedHeight = reserved)
+
+        composeTestRule.onNodeWithText("Apply to 9 variants").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Similar merchants found").assertIsDisplayed()
+        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("SWIGGY VARIANT 1"))
+        composeTestRule.onNodeWithText("SWIGGY VARIANT 1").assertIsDisplayed()
+    }
+
+    @Test(expected = IllegalStateException::class)
+    @Config(qualifiers = "w360dp-h800dp")
+    fun canonicalNudgeSheet_unboundedParent_throwsIllegalState() {
+        val state =
+            CanonicalNudgeSheetState(
+                canonicalName = "SWIGGY",
+                variants = listOf(CanonicalVariant("SWIGGY VARIANT 1", 1, listOf(1))),
+            )
+        composeTestRule.setThemedContent {
+            Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                CanonicalNudgeSheetContent(
+                    state = state,
+                    onToggleVariant = {},
+                    onConfirm = {},
+                    onDismiss = {},
+                )
+            }
+        }
     }
 
     @Test

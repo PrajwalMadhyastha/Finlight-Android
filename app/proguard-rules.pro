@@ -89,3 +89,29 @@
 
 # --- SQLCipher ---
 -keep class net.zetetic.database.sqlcipher.** { *; }
+
+# --- Google AI Edge LiteRT / TensorFlow Lite ---
+-keep class com.google.ai.edge.litert.** { *; }
+# Keep the LiteRT interpreter runtime (JNI-bound and reflectively loaded classes
+# such as NativeInterpreterWrapper, TensorImpl, InterpreterFactoryImpl) but not the
+# Java-only TFLite Support library (org.tensorflow.lite.support.**). The app never
+# uses it, and it references compile-only AutoValue annotations that are absent at
+# runtime, so force-keeping it makes R8 fail with "Missing class
+# com.google.auto.value.AutoValue" (#487).
+-keep class !org.tensorflow.lite.support.**, org.tensorflow.lite.** { *; }
+
+# --- Release Log Stripping ---
+-assumenosideeffects class android.util.Log {
+    public static boolean isLoggable(java.lang.String, int);
+    public static int v(...);
+    public static int d(...);
+}
+
+-assumenosideeffects class io.pm.finlight.utils.SecureLog {
+    public static void v(...);
+    public static void v$default(...);
+    public static void d(...);
+    public static void d$default(...);
+    public *** v*(...);
+    public *** d*(...);
+}

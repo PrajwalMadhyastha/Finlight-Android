@@ -23,11 +23,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.ui.viewmodel.BudgetViewModel
 import io.pm.finlight.utils.CategoryIconHelper
-import io.pm.finlight.utils.FormatUtils
 
 private fun Color.isDark() = (red * 0.299 + green * 0.587 + blue * 0.114) < 0.5
 
@@ -93,10 +93,10 @@ fun AnnualBudgetPlanningScreen(
                         Text("Overall Annual Budget", style = MaterialTheme.typography.titleMedium)
                         Spacer(modifier = Modifier.height(12.dp))
                         val amount = overallSummary?.totalBudget ?: 0f
-                        Text(
-                            FormatUtils.currencyFormatter.apply { maximumFractionDigits = 0 }.format(amount),
+                        PrivacyAwareText(
+                            amount = amount,
                             style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         if (overallSummary != null && overallSummary!!.overrideCount > 0) {
@@ -156,10 +156,10 @@ fun AnnualBudgetPlanningScreen(
                                 )
                             }
                         }
-                        Text(
-                            FormatUtils.currencyFormatter.apply { maximumFractionDigits = 0 }.format(summary.totalBudget),
+                        PrivacyAwareText(
+                            amount = summary.totalBudget,
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
                         )
                     }
                 }

@@ -6,10 +6,20 @@ import app.cash.turbine.awaitItem
 import app.cash.turbine.test
 import io.pm.finlight.*
 import io.pm.finlight.data.repository.*
+import io.pm.finlight.domain.usecase.LinkedReimbursementAnchorMergeException
+import io.pm.finlight.domain.usecase.LinkedReimbursementChildMergeException
+import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
+import io.pm.finlight.domain.usecase.ReimbursedNetIncomeMergeException
+import io.pm.finlight.domain.usecase.SplitOrPendingMergeException
+import io.pm.finlight.ui.viewmodel.delegate.LINKED_REIMBURSEMENT_ANCHOR_MERGE_MESSAGE
+import io.pm.finlight.ui.viewmodel.delegate.LINKED_REIMBURSEMENT_CHILD_MERGE_MESSAGE
+import io.pm.finlight.ui.viewmodel.delegate.REIMBURSED_CHILD_MERGE_MESSAGE
+import io.pm.finlight.ui.viewmodel.delegate.SPLIT_OR_PENDING_MERGE_MESSAGE
 import io.pm.finlight.utils.TimeProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -984,48 +994,155 @@ open class DashboardViewModelTest : BaseViewModelTest() {
         }
 
     // --- NEW: Tests for Smart Transaction Merge ---
+    private fun mergeCandidateDetails(
+        id: Int,
+        amount: Double,
+        date: Long,
+        mergeDismissed: Boolean = false,
+        isSplit: Boolean = false,
+        status: TransactionStatus = TransactionStatus.CONFIRMED,
+        parentReimbursementId: Int? = null,
+    ): TransactionDetails =
+        TransactionDetails(
+            transaction =
+                Transaction(
+                    id = id,
+                    description = "Test",
+                    amount = amount,
+                    date = date,
+                    accountId = 1,
+                    categoryId = 1,
+                    notes = null,
+                    transactionType = TransactionType.EXPENSE,
+                    mergeDismissed = mergeDismissed,
+                    isSplit = isSplit,
+                    status = status,
+                    parentReimbursementId = parentReimbursementId,
+                ),
+            images = emptyList(),
+            accountName = "Account",
+            categoryName = "Category",
+            categoryIconKey = null,
+            categoryColorKey = null,
+            tagNames = null,
+        )
+
+    private fun mergePair(
+        customizeParent: (TransactionDetails) -> TransactionDetails = { it },
+        customizeChild: (TransactionDetails) -> TransactionDetails = { it },
+    ): List<TransactionDetails> {
+        val now = System.currentTimeMillis()
+        val parentDetails = customizeParent(mergeCandidateDetails(id = 1, amount = 100.0, date = now - 3600000L))
+        val childDetails = customizeChild(mergeCandidateDetails(id = 2, amount = 50.0, date = now))
+        // DESC order: child is newer
+        return listOf(childDetails, parentDetails)
+    }
+
+    private suspend fun TestScope.assertMergeSuggestion(
+        recentTxns: List<TransactionDetails>,
+        expectedPair: Pair<Int, Int>?,
+    ) {
+        `when`(transactionRepository.recentTransactions).thenReturn(flowOf(recentTxns))
+        initializeViewModel()
+
+        viewModel.mergeSuggestion.test {
+            advanceUntilIdle()
+            val suggestion = awaitItem()
+            if (expectedPair == null) {
+                assertEquals(null, suggestion)
+            } else {
+                assertEquals(expectedPair.first, suggestion?.first?.transaction?.id)
+                assertEquals(expectedPair.second, suggestion?.second?.first()?.transaction?.id)
+            }
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
     @Test
     fun `mergeSuggestion identifies valid mergeable transactions`() =
         runTest {
-            val now = System.currentTimeMillis()
-            val parentTxn = Transaction(id = 1, description = "Test", amount = 100.0, date = now - 3600000L, accountId = 1, categoryId = 1, notes = null, transactionType = TransactionType.EXPENSE, mergeDismissed = false)
-            val childTxn = Transaction(id = 2, description = "Test", amount = 50.0, date = now, accountId = 1, categoryId = 1, notes = null, transactionType = TransactionType.EXPENSE, mergeDismissed = false)
-
-            val parentDetails = TransactionDetails(parentTxn, emptyList(), "Account", "Category", null, null, null)
-            val childDetails = TransactionDetails(childTxn, emptyList(), "Account", "Category", null, null, null)
-
-            // DESC order: child is newer
-            `when`(transactionRepository.recentTransactions).thenReturn(flowOf(listOf(childDetails, parentDetails)))
-            initializeViewModel()
-
-            viewModel.mergeSuggestion.test {
-                advanceUntilIdle()
-                val suggestion = awaitItem()
-                assertEquals(1, suggestion?.first?.transaction?.id)
-                assertEquals(2, suggestion?.second?.first()?.transaction?.id)
-                cancelAndIgnoreRemainingEvents()
-            }
+            assertMergeSuggestion(mergePair(), expectedPair = 1 to 2)
         }
 
     @Test
     fun `mergeSuggestion ignores dismissed transactions`() =
         runTest {
-            val now = System.currentTimeMillis()
-            val parentTxn = Transaction(id = 1, description = "Test", amount = 100.0, date = now - 3600000L, accountId = 1, categoryId = 1, notes = null, transactionType = TransactionType.EXPENSE, mergeDismissed = true)
-            val childTxn = Transaction(id = 2, description = "Test", amount = 50.0, date = now, accountId = 1, categoryId = 1, notes = null, transactionType = TransactionType.EXPENSE, mergeDismissed = false)
+            assertMergeSuggestion(
+                mergePair(customizeParent = { it.copy(transaction = it.transaction.copy(mergeDismissed = true)) }),
+                expectedPair = null,
+            )
+        }
 
-            val parentDetails = TransactionDetails(parentTxn, emptyList(), "Account", "Category", null, null, null)
-            val childDetails = TransactionDetails(childTxn, emptyList(), "Account", "Category", null, null, null)
+    @Test
+    fun `mergeSuggestion skips split anchor`() =
+        runTest {
+            assertMergeSuggestion(
+                mergePair(customizeParent = { it.copy(transaction = it.transaction.copy(isSplit = true)) }),
+                expectedPair = null,
+            )
+        }
 
-            `when`(transactionRepository.recentTransactions).thenReturn(flowOf(listOf(childDetails, parentDetails)))
-            initializeViewModel()
+    @Test
+    fun `mergeSuggestion skips split candidate`() =
+        runTest {
+            assertMergeSuggestion(
+                mergePair(customizeChild = { it.copy(transaction = it.transaction.copy(isSplit = true)) }),
+                expectedPair = null,
+            )
+        }
 
-            viewModel.mergeSuggestion.test {
-                advanceUntilIdle()
-                val suggestion = awaitItem()
-                assertEquals(null, suggestion)
-                cancelAndIgnoreRemainingEvents()
-            }
+    @Test
+    fun `mergeSuggestion skips pending anchor`() =
+        runTest {
+            assertMergeSuggestion(
+                mergePair(customizeParent = { it.copy(transaction = it.transaction.copy(status = TransactionStatus.PENDING)) }),
+                expectedPair = null,
+            )
+        }
+
+    @Test
+    fun `mergeSuggestion skips pending candidate`() =
+        runTest {
+            assertMergeSuggestion(
+                mergePair(customizeChild = { it.copy(transaction = it.transaction.copy(status = TransactionStatus.PENDING)) }),
+                expectedPair = null,
+            )
+        }
+
+    @Test
+    fun `mergeSuggestion skips skipped anchor`() =
+        runTest {
+            assertMergeSuggestion(
+                mergePair(customizeParent = { it.copy(transaction = it.transaction.copy(status = TransactionStatus.SKIPPED)) }),
+                expectedPair = null,
+            )
+        }
+
+    @Test
+    fun `mergeSuggestion skips skipped candidate`() =
+        runTest {
+            assertMergeSuggestion(
+                mergePair(customizeChild = { it.copy(transaction = it.transaction.copy(status = TransactionStatus.SKIPPED)) }),
+                expectedPair = null,
+            )
+        }
+
+    @Test
+    fun `mergeSuggestion skips linked reimbursement anchor`() =
+        runTest {
+            assertMergeSuggestion(
+                mergePair(customizeParent = { it.copy(transaction = it.transaction.copy(parentReimbursementId = 99)) }),
+                expectedPair = null,
+            )
+        }
+
+    @Test
+    fun `mergeSuggestion skips linked reimbursement candidate`() =
+        runTest {
+            assertMergeSuggestion(
+                mergePair(customizeChild = { it.copy(transaction = it.transaction.copy(parentReimbursementId = 99)) }),
+                expectedPair = null,
+            )
         }
 
     @Test
@@ -1037,6 +1154,56 @@ open class DashboardViewModelTest : BaseViewModelTest() {
 
             verify(mergeTransactionsUseCase).manualMerge(1, listOf(2))
         }
+
+    @Test
+    fun `executeMerge swallows reimbursed net income rejection without crashing`() =
+        runTest {
+            executeRejectedMerge(ReimbursedNetIncomeMergeException())
+
+            verify(mergeTransactionsUseCase).manualMerge(1, listOf(2))
+            viewModel.uiEvent.test { expectNoEvents() }
+        }
+
+    @Test
+    fun `executeMerge announces reimbursed child rejection via uiEvent`() =
+        runTest {
+            executeRejectedMerge(ReimbursedChildMergeException())
+
+            viewModel.uiEvent.test { assertEquals(REIMBURSED_CHILD_MERGE_MESSAGE, awaitItem()) }
+        }
+
+    @Test
+    fun `executeMerge announces linked reimbursement rejection via uiEvent`() =
+        runTest {
+            executeRejectedMerge(LinkedReimbursementChildMergeException())
+
+            viewModel.uiEvent.test { assertEquals(LINKED_REIMBURSEMENT_CHILD_MERGE_MESSAGE, awaitItem()) }
+        }
+
+    @Test
+    fun `executeMerge announces linked reimbursement anchor rejection via uiEvent`() =
+        runTest {
+            executeRejectedMerge(LinkedReimbursementAnchorMergeException())
+
+            viewModel.uiEvent.test { assertEquals(LINKED_REIMBURSEMENT_ANCHOR_MERGE_MESSAGE, awaitItem()) }
+        }
+
+    @Test
+    fun `executeMerge announces split or pending rejection via uiEvent`() =
+        runTest {
+            executeRejectedMerge(SplitOrPendingMergeException())
+
+            viewModel.uiEvent.test { assertEquals(SPLIT_OR_PENDING_MERGE_MESSAGE, awaitItem()) }
+        }
+
+    /** Initializes the ViewModel with the suggested merge of 2 into 1 throwing [error], and runs it. */
+    private suspend fun TestScope.executeRejectedMerge(error: Exception) {
+        `when`(mergeTransactionsUseCase.manualMerge(1, listOf(2))).thenThrow(error)
+        initializeViewModel()
+
+        viewModel.executeMerge(1, listOf(2))
+        advanceUntilIdle()
+    }
 
     @Test
     fun `dismissMergeSuggestion calls repository`() =

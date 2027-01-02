@@ -177,6 +177,23 @@ class SettingsRepositoryTest {
             coVerify(exactly = 1) { featureSettingsRepository.toggleExpenseMonthExclusion("2026-02") }
         }
 
+    // --- SMS Ingestion Settings ---
+
+    @Test
+    fun `saveSmsIngestionEnabled delegates to featureSettingsRepository`() =
+        runTest {
+            repository.saveSmsIngestionEnabled(false)
+            coVerify(exactly = 1) { featureSettingsRepository.saveSmsIngestionEnabled(false) }
+        }
+
+    @Test
+    fun `getSmsIngestionEnabled delegates to featureSettingsRepository`() =
+        runTest {
+            every { featureSettingsRepository.getSmsIngestionEnabled() } returns flowOf(false)
+            val result = repository.getSmsIngestionEnabled().first()
+            assertEquals(false, result)
+        }
+
     // --- Backup Settings ---
 
     @Test

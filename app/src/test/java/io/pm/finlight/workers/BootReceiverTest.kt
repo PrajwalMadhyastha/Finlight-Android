@@ -14,9 +14,13 @@ import io.mockk.spyk
 import io.mockk.verify
 import io.pm.finlight.BaseViewModelTest
 import io.pm.finlight.BootReceiver
+import io.pm.finlight.BuildConfig
 import io.pm.finlight.TestApplication
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.utils.IWorkScheduler
+import io.pm.finlight.utils.SecureLog
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
@@ -25,6 +29,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 
 @ExperimentalCoroutinesApi
 @RunWith(AndroidJUnit4::class)
@@ -39,6 +44,8 @@ class BootReceiverTest : BaseViewModelTest() {
         super.setup()
         context = ApplicationProvider.getApplicationContext()
         receiver = BootReceiver()
+        SecureLog.isDebugProvider = { true }
+        ShadowLog.clear()
 
         ServiceLocator.setApplicationScope(CoroutineScope(testDispatcher))
         ServiceLocator.setWorkScheduler(workScheduler)
@@ -46,6 +53,8 @@ class BootReceiverTest : BaseViewModelTest() {
 
     @After
     override fun tearDown() {
+        SecureLog.isDebugProvider = { BuildConfig.DEBUG }
+        ShadowLog.clear()
         ServiceLocator.reset()
         super.tearDown()
     }
@@ -139,5 +148,23 @@ class BootReceiverTest : BaseViewModelTest() {
 
             coVerify(timeout = 3000) { workScheduler.reconcileWorkOnStartup() }
             verify(timeout = 3000) { mockPendingResult.finish() }
+        }
+
+    @Test
+    fun `onReceive logs reconciliation failure via SecureLog and redacts PII in release mode`() =
+        runTest {
+            SecureLog.isDebugProvider = { false }
+            coEvery { workScheduler.reconcileWorkOnStartup() } throws
+                RuntimeException("Failed for +919876543210 acct 1234567890")
+
+            receiver.onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+
+            coVerify(timeout = 3000) { workScheduler.reconcileWorkOnStartup() }
+            val logs = ShadowLog.getLogsForTag("BootReceiver")
+            assertTrue(logs.isNotEmpty())
+            val combined = logs.joinToString("\n") { "${it.msg}\n${it.throwable?.stackTraceToString().orEmpty()}" }
+            assertTrue(combined.contains("Failed to reconcile work on startup"))
+            assertFalse(combined.contains("9876543210"))
+            assertFalse(combined.contains("1234567890"))
         }
 }

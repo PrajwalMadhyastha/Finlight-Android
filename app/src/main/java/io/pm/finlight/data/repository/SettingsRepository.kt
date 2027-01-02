@@ -135,6 +135,14 @@ class SettingsRepository(
     override suspend fun addDismissedMergeSuggestion(suggestionKey: String) =
         smsRuleSettingsRepository.addDismissedMergeSuggestion(suggestionKey)
 
+    // --- SMS Ingestion Settings ---
+
+    override suspend fun saveSmsIngestionEnabled(isEnabled: Boolean) =
+        featureSettingsRepository.saveSmsIngestionEnabled(isEnabled)
+
+    override fun getSmsIngestionEnabled(): Flow<Boolean> =
+        featureSettingsRepository.getSmsIngestionEnabled()
+
     // --- Notification and Report Settings ---
 
     override suspend fun saveDailyReportEnabled(isEnabled: Boolean) =

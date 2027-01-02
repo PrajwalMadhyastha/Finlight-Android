@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -35,20 +36,38 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.pm.finlight.TransactionViewModel
 import io.pm.finlight.data.model.MerchantPrediction
+import io.pm.finlight.ui.auth.RouteExitEffect
 import kotlinx.coroutines.delay
+
+/**
+ * Holds the merchant search query in the caller's composition (outside the ModalBottomSheet popup), so it is
+ * saved by the route's SaveableStateRegistry across an App Lock relock, and clears the ViewModel's merchant
+ * search when the caller leaves the composition for real (RouteExitEffect). Call it only while the merchant
+ * sheet is selected: each new selection starts from [initialDescription] with the cursor at the end.
+ */
+@Composable
+fun rememberMerchantSheetQuery(
+    viewModel: TransactionViewModel,
+    initialDescription: String,
+): MutableState<TextFieldValue> {
+    val query =
+        rememberSaveable(stateSaver = TextFieldValue.Saver) {
+            mutableStateOf(TextFieldValue(initialDescription, TextRange(initialDescription.length)))
+        }
+    RouteExitEffect { viewModel.clearMerchantSearch() }
+    return query
+}
 
 @Composable
 fun MerchantPredictionSheet(
     viewModel: TransactionViewModel,
-    initialDescription: String,
+    query: TextFieldValue,
+    onQueryValueChange: (TextFieldValue) -> Unit,
     onQueryChanged: (String) -> Unit,
     onPredictionSelected: (prediction: MerchantPrediction) -> Unit,
     onManualSave: (newDescription: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var currentDescription by remember {
-        mutableStateOf(TextFieldValue(initialDescription, TextRange(initialDescription.length)))
-    }
     var isSelectionCommitted by remember { mutableStateOf(false) }
     val predictions by viewModel.merchantPredictions.collectAsState()
     val focusRequester = remember { FocusRequester() }
@@ -57,21 +76,15 @@ fun MerchantPredictionSheet(
     val inlineToolbar = rememberInlineTextToolbar()
 
     // Trigger search when the description text changes
-    LaunchedEffect(currentDescription.text) {
-        viewModel.onMerchantSearchQueryChanged(currentDescription.text)
+    // Also re-pushes a query restored after an App Lock relock.
+    LaunchedEffect(query.text) {
+        viewModel.onMerchantSearchQueryChanged(query.text)
     }
 
     // Request focus when the sheet appears
     LaunchedEffect(Unit) {
         delay(100) // Small delay to ensure UI is ready
         focusRequester.requestFocus()
-    }
-
-    // Clear search when the sheet is dismissed
-    DisposableEffect(Unit) {
-        onDispose {
-            viewModel.clearMerchantSearch()
-        }
     }
 
     // Provide the custom toolbar to all children
@@ -95,10 +108,10 @@ fun MerchantPredictionSheet(
             InlineTextToolbarActionBar(inlineToolbar)
 
             OutlinedTextField(
-                value = currentDescription,
+                value = query,
                 onValueChange = {
-                    val previousText = currentDescription.text
-                    currentDescription = it
+                    val previousText = query.text
+                    onQueryValueChange(it)
                     if (!isSelectionCommitted && it.text != previousText) {
                         onQueryChanged(it.text)
                     }
@@ -122,17 +135,18 @@ fun MerchantPredictionSheet(
                             prediction = prediction,
                             onClick = {
                                 isSelectionCommitted = true
-                                currentDescription =
+                                onQueryValueChange(
                                     TextFieldValue(
                                         prediction.description,
                                         TextRange(prediction.description.length),
-                                    )
+                                    ),
+                                )
                                 onPredictionSelected(prediction)
                             },
                         )
                     }
                 }
-            } else if (currentDescription.text.length > 1) {
+            } else if (query.text.length > 1) {
                 Box(
                     modifier =
                         Modifier
@@ -141,7 +155,7 @@ fun MerchantPredictionSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        "No past transactions found matching '${currentDescription.text}'",
+                        "No past transactions found matching '${query.text}'",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -158,9 +172,9 @@ fun MerchantPredictionSheet(
                 Button(
                     onClick = {
                         isSelectionCommitted = true
-                        onManualSave(currentDescription.text)
+                        onManualSave(query.text)
                     },
-                    enabled = currentDescription.text.isNotBlank(),
+                    enabled = query.text.isNotBlank(),
                     modifier = Modifier.testTag("merchant_save_button")
                 ) {
                     Text("Save")

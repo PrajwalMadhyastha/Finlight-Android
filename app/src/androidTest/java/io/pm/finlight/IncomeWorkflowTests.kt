@@ -121,6 +121,6 @@ class IncomeWorkflowTests {
             composeTestRule.onAllNodesWithText(description).fetchSemanticsNodes().isNotEmpty()
         }
         composeTestRule.onNodeWithText(description).assertExists()
-        composeTestRule.onNodeWithText("5000.00", substring = true).assertExists()
+        composeTestRule.onNodeWithText("5,000.00", substring = true).assertExists()
     }
 }

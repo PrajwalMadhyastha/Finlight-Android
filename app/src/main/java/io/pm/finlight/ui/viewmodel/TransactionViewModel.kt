@@ -3,7 +3,6 @@ package io.pm.finlight
 import android.app.Application
 import android.content.Context
 import android.net.Uri
-import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -15,6 +14,7 @@ import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.domain.usecase.AutoSaveSmsTransactionUseCase
 import io.pm.finlight.domain.usecase.ManageReimbursementUseCase
 import io.pm.finlight.domain.usecase.MergeTransactionsUseCase
+import io.pm.finlight.domain.usecase.ResolveCatchupTravelSettingsUseCase
 import io.pm.finlight.domain.usecase.ResolveTravelModeTagUseCase
 import io.pm.finlight.ui.components.ShareableField
 import io.pm.finlight.ui.viewmodel.AnalysisTransactionType
@@ -29,7 +29,9 @@ import io.pm.finlight.utils.DefaultDispatcherProvider
 import io.pm.finlight.utils.DispatcherProvider
 import io.pm.finlight.utils.HeuristicCategorizer
 import io.pm.finlight.utils.ImageAttachmentHelper
+import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.utils.SmsProviderHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.Channel
@@ -58,6 +60,9 @@ import java.util.Calendar
 
 private const val TAG = "TransactionViewModel"
 
+private const val NO_TRIP_FOR_FOREIGN_APPROVAL_MESSAGE =
+    "Not saved: no international trip covers this transaction's date."
+
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class TransactionViewModel(
     application: Application,
@@ -79,6 +84,8 @@ class TransactionViewModel(
     private val customSmsRuleRepository: ICustomSmsRuleRepository = ServiceLocator.provideCustomSmsRuleRepository(application),
     private val ignoreRuleRepository: IIgnoreRuleRepository = ServiceLocator.provideIgnoreRuleRepository(application),
     private val smsParseTemplateRepository: ISmsParseTemplateRepository = ServiceLocator.provideSmsParseTemplateRepository(application),
+    private val resolveCatchupTravelSettingsUseCase: ResolveCatchupTravelSettingsUseCase =
+        ResolveCatchupTravelSettingsUseCase(ServiceLocator.provideTripRepository(application)),
     initialReimbursementDelegate: TransactionReimbursementDelegate? = null,
     initialMergeDelegate: TransactionMergeDelegate? = null,
     initialBatchOperationDelegate: TransactionBatchOperationDelegate? = null,
@@ -114,6 +121,9 @@ class TransactionViewModel(
 
     private var areTagsLoadedForCurrentTxn = false
     private var currentTxnIdForTags: Int? = null
+
+    // The detail screen that loaded the tag/SMS state last; only it may clear that state on exit (#552).
+    private var detailScreenOwner: Any? = null
     private var initialTransactionStateForRetroUpdate: Transaction? = null
 
     private val _selectedMonth = MutableStateFlow(Calendar.getInstance())
@@ -247,7 +257,7 @@ class TransactionViewModel(
                     filters.keyword.takeIf { it.isNotBlank() },
                     filters.account?.id, filters.category?.id,
                 ).catch { e ->
-                    Log.e(TAG, "Failed to load transactions for month", e)
+                    SecureLog.e(TAG, "Failed to load transactions for month", e)
                     _uiEvent.send("Failed to load transactions.")
                     emit(emptyList())
                 }
@@ -315,7 +325,15 @@ class TransactionViewModel(
         }
     }
 
-    fun loadTransactionForDetailScreen(transactionId: Int) {
+    /**
+     * Loads [transactionId] for a detail screen and makes [ownerKey] the owner of the detail tag/SMS state,
+     * so only that screen's [clearDetailScreenState] clears it.
+     */
+    fun loadTransactionForDetailScreen(
+        transactionId: Int,
+        ownerKey: Any = transactionId,
+    ) {
+        detailScreenOwner = ownerKey
         viewModelScope.launch {
             initialTransactionStateForRetroUpdate = transactionRepository.getTransactionById(transactionId).first()
             initialTransactionStateForRetroUpdate?.let {
@@ -363,7 +381,10 @@ class TransactionViewModel(
 
     fun observeMergeRecord(parentTxnId: Int) = mergeDelegate.observeMergeRecord(parentTxnId)
 
-    fun unmergeTransaction(parentTxnId: Int) = mergeDelegate.unmergeTransaction(parentTxnId) { _uiEvent.send(it) }
+    fun unmergeTransaction(
+        parentTxnId: Int,
+        onUnmerged: () -> Unit = {},
+    ) = mergeDelegate.unmergeTransaction(parentTxnId, { _uiEvent.send(it) }, onUnmerged)
 
     fun enterSelectionMode(initialTransactionId: Int) = batchOperationDelegate.enterSelectionMode(initialTransactionId)
 
@@ -579,12 +600,21 @@ class TransactionViewModel(
         onComplete: (Long?) -> Unit,
     ) {
         viewModelScope.launch {
-            val transactionData = _showCategoryNudge.value
-            if (transactionData != null) {
-                saveManualTransaction(transactionData, categoryId)?.let(onComplete)
-            }
-            _showCategoryNudge.value = null
+            savePendingNudge(categoryId)?.let(onComplete)
         }
+    }
+
+    /** Claims the pending nudge snapshot (if any) and ends the nudge before saving it with [categoryId]; returns the saved id or null. */
+    private suspend fun savePendingNudge(categoryId: Int?): Long? {
+        val data = _showCategoryNudge.value ?: return null
+        // Claim synchronously before suspending so no concurrent nudge exit can save this snapshot a second time.
+        _showCategoryNudge.value = null
+        return saveManualTransaction(data, categoryId)
+    }
+
+    /** Ends a pending category nudge without saving (the user cancelled out of the nudge flow). */
+    fun cancelCategoryNudge() {
+        _showCategoryNudge.value = null
     }
 
     private suspend fun saveManualTransaction(
@@ -598,7 +628,7 @@ class TransactionViewModel(
             val finalTags = resolveTravelModeTagUseCase.getFinalTags(transactionToSave.date, data.tags, travelModeSettings.value)
             transactionRepository.insertTransactionWithTagsAndImages(transactionToSave, finalTags, savedImagePaths)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to save transaction", e)
+            SecureLog.e(TAG, "Failed to save transaction", e)
             _validationError.value = "An error occurred while saving."
             null
         }
@@ -646,23 +676,23 @@ class TransactionViewModel(
     // -------------------------------------------------------------------------
     fun reparseTransactionFromSms(transactionId: Int) {
         val logTag = "ReparseSms"
-        Log.d(logTag, "--- Starting reparse for transactionId: $transactionId ---")
+        SecureLog.d(logTag, "--- Starting reparse for transactionId: $transactionId ---")
         viewModelScope.launch {
             val transaction =
                 transactionRepository.getTransactionById(transactionId).first() ?: run {
-                    Log.w(logTag, "FAILURE: Transaction with ID $transactionId not found.")
+                    SecureLog.w(logTag, "FAILURE: Transaction with ID $transactionId not found.")
                     return@launch
                 }
 
             val sourceSmsId =
                 transaction.sourceSmsId ?: run {
-                    Log.w(logTag, "FAILURE: Transaction $transactionId has no sourceSmsId.")
+                    SecureLog.w(logTag, "FAILURE: Transaction $transactionId has no sourceSmsId.")
                     return@launch
                 }
 
             val smsMessage =
                 smsRepository.getSmsDetailsById(sourceSmsId) ?: run {
-                    Log.w(logTag, "FAILURE: Could not find original SMS for sourceSmsId: $sourceSmsId")
+                    SecureLog.w(logTag, "FAILURE: Could not find original SMS for sourceSmsId: $sourceSmsId")
                     return@launch
                 }
 
@@ -709,7 +739,7 @@ class TransactionViewModel(
                     }
                 }
             }
-            Log.d(logTag, "--- Reparse finished for transactionId: $transactionId ---")
+            SecureLog.d(logTag, "--- Reparse finished for transactionId: $transactionId ---")
         }
     }
 
@@ -781,20 +811,61 @@ class TransactionViewModel(
         name: String,
         iconKey: String,
         colorKey: String,
-        onCategoryCreated: (Category) -> Unit
+        onCategoryCreated: (Category) -> Unit,
     ) {
         if (name.isBlank()) return
         viewModelScope.launch {
-            if (categoryRepository.findByName(name) != null) {
-                _validationError.value = "A category named '$name' already exists."
+            insertNewCategory(name, iconKey, colorKey)?.let(onCategoryCreated)
+        }
+    }
+
+    /**
+     * Creates a category from the category nudge and, when it is created, saves the pending nudge snapshot with it.
+     * Any normal exit that does not produce a category (blank or existing name, or the inserted row cannot be read
+     * back) ends the nudge it was started from, so no stale snapshot outlives the nudge UI. [onSaveComplete] runs only
+     * after a successful save. Repository exceptions are not caught (same as [createCategory]).
+     */
+    fun createCategoryAndSaveNudge(
+        name: String,
+        iconKey: String,
+        colorKey: String,
+        onSaveComplete: (Long?) -> Unit,
+    ) {
+        // Captured on the caller's thread before launching: onSaveTapped allocates a fresh ManualTransactionData per
+        // nudge, so identity (===) distinguishes nudge A from a newer nudge B even with identical field values.
+        val expectedNudge = _showCategoryNudge.value
+        if (name.isBlank()) {
+            _showCategoryNudge.value = null
+            return
+        }
+        viewModelScope.launch {
+            val category = insertNewCategory(name, iconKey, colorKey)
+            if (category == null) {
+                if (_showCategoryNudge.value === expectedNudge) _showCategoryNudge.value = null
                 return@launch
             }
-            val usedColorKeys = categoryRepository.getAllCategoriesSnapshot().map { it.colorKey }
-            val finalIconKey = if (iconKey == "category") "letter_default" else iconKey
-            val finalColorKey = if (colorKey == "gray_light") CategoryIconHelper.getNextAvailableColor(usedColorKeys) else colorKey
-            val newCategoryId = categoryRepository.insert(Category(name = name, iconKey = finalIconKey, colorKey = finalColorKey))
-            categoryRepository.getCategoryById(newCategoryId.toInt())?.let(onCategoryCreated)
+            // If the nudge was ended or replaced while the insert was suspended, touch no form state or completion.
+            if (expectedNudge == null || _showCategoryNudge.value !== expectedNudge) return@launch
+            onAddTransactionCategoryChanged(category)
+            savePendingNudge(category.id)?.let(onSaveComplete)
         }
+    }
+
+    /** Inserts a category with a non-blank [name] (callers check blank); returns it, or null (setting the validation error for a duplicate). */
+    private suspend fun insertNewCategory(
+        name: String,
+        iconKey: String,
+        colorKey: String,
+    ): Category? {
+        if (categoryRepository.findByName(name) != null) {
+            _validationError.value = "A category named '$name' already exists."
+            return null
+        }
+        val usedColorKeys = categoryRepository.getAllCategoriesSnapshot().map { it.colorKey }
+        val finalIconKey = if (iconKey == "category") "letter_default" else iconKey
+        val finalColorKey = if (colorKey == "gray_light") CategoryIconHelper.getNextAvailableColor(usedColorKeys) else colorKey
+        val newCategoryId = categoryRepository.insert(Category(name = name, iconKey = finalIconKey, colorKey = finalColorKey))
+        return categoryRepository.getCategoryById(newCategoryId.toInt())
     }
 
     // -------------------------------------------------------------------------
@@ -812,9 +883,9 @@ class TransactionViewModel(
             transactionRepository.deleteImage(image)
             withContext(dispatcherProvider.io) {
                 try {
-                    if (!File(image.imageUri).delete()) Log.w(TAG, "Failed to delete image file: ${image.imageUri}")
+                    if (!File(image.imageUri).delete()) SecureLog.w(TAG, "Failed to delete image file (id=${image.id})")
                 } catch (e: Exception) {
-                    Log.e(TAG, "Failed to delete image file: ${image.imageUri}", e)
+                    SecureLog.e(TAG, "Failed to delete image file (id=${image.id})", e)
                 }
             }
         }
@@ -845,7 +916,7 @@ class TransactionViewModel(
                     transactionRepository.updateDescription(id, newDescription)
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to update transaction description", e)
+                SecureLog.e(TAG, "Failed to update transaction description", e)
                 _uiEvent.send("Failed to update description. Please try again.")
             }
         }
@@ -909,7 +980,7 @@ class TransactionViewModel(
             try {
                 transactionRepository.updateTransactionType(id, transactionType)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to update transaction type", e)
+                SecureLog.e(TAG, "Failed to update transaction type", e)
                 _uiEvent.send("Failed to update transaction type.")
             }
         }
@@ -931,7 +1002,7 @@ class TransactionViewModel(
             try {
                 transactionRepository.clearReviewFlag(transactionId)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to clear review flag", e)
+                SecureLog.e(TAG, "Failed to clear review flag", e)
                 _uiEvent.send("Failed to mark as reviewed.")
             }
         }
@@ -941,7 +1012,7 @@ class TransactionViewModel(
             try {
                 transactionRepository.updateTagsForTransaction(transactionId, _selectedTags.value)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to update tags", e)
+                SecureLog.e(TAG, "Failed to update tags", e)
                 _uiEvent.send("Failed to update tags. Please try again.")
             }
         }
@@ -962,7 +1033,7 @@ class TransactionViewModel(
                 val newId = tagRepository.insert(newTag)
                 if (newId != -1L) _selectedTags.update { it + newTag.copy(id = newId.toInt()) }
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to add new tag", e)
+                SecureLog.e(TAG, "Failed to add new tag", e)
                 _uiEvent.send("Failed to add new tag. Please try again.")
             }
         }
@@ -977,11 +1048,36 @@ class TransactionViewModel(
         }
     }
 
+    /** Clears detail tag/SMS state only if [ownerKey] is the detail screen that loaded it last. */
+    fun clearDetailScreenState(ownerKey: Any) {
+        if (detailScreenOwner != ownerKey) return
+        detailScreenOwner = null
+        clearSelectedTags()
+        clearOriginalSms()
+    }
+
     fun clearSelectedTags() {
         _selectedTags.value = emptySet()
         areTagsLoadedForCurrentTxn = false
         currentTxnIdForTags = null
     }
+
+    /** Travel settings a foreign approval of an SMS dated [atMillis] converts with, or null when no international trip covers it. */
+    suspend fun resolveForeignTravelSettings(atMillis: Long): TravelModeSettings? =
+        withContext(dispatcherProvider.io) {
+            try {
+                findForeignTravelSettings(atMillis)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                SecureLog.e(TAG, "Failed to resolve the trip for a foreign SMS approval", e)
+                null
+            }
+        }
+
+    /** Reads the active settings one-shot (not the stateIn value, which may still be its initial null). */
+    private suspend fun findForeignTravelSettings(atMillis: Long): TravelModeSettings? =
+        resolveCatchupTravelSettingsUseCase.findInternationalCovering(settingsRepository.getTravelModeSettings().first(), atMillis)
 
     suspend fun approveSmsTransaction(
         potentialTxn: PotentialTransaction,
@@ -994,24 +1090,27 @@ class TransactionViewModel(
         withContext(dispatcherProvider.io) {
             try {
                 if (potentialTxn.amount <= 0.0 || potentialTxn.amount.isNaN() || potentialTxn.amount.isInfinite()) {
-                    Log.e(TAG, "Invalid transaction amount: ${potentialTxn.amount}. Approve dropped.")
+                    SecureLog.e(TAG, "Invalid transaction amount. Approve dropped.")
                     return@withContext false
                 }
 
                 if (autoSaveSmsTransactionUseCase.isDuplicateOrDeleted(potentialTxn)) return@withContext false
 
+                val foreignTravel = if (isForeign) findForeignTravelSettings(potentialTxn.date) else null
+                if (isForeign && foreignTravel == null) {
+                    SecureLog.w(TAG, "No international trip covers the SMS date. Foreign approve refused.")
+                    _uiEvent.send(NO_TRIP_FOR_FOREIGN_APPROVAL_MESSAGE)
+                    return@withContext false
+                }
+
                 val accountName = SmsParser.sanitizeAccountName(potentialTxn.potentialAccount?.formattedName)
                 val accountType = potentialTxn.potentialAccount?.accountType ?: "General"
                 val account = accountRepository.findOrCreateByName(accountName, accountType)
 
-                val currentTravel = travelModeSettings.value
-                if (isForeign && currentTravel == null) {
-                    Log.e(TAG, "Attempted to save foreign SMS transaction, but Travel Mode is not configured.")
-                    return@withContext false
-                }
-                val rawRate = currentTravel?.conversionRate?.toDouble()
+                val travelForSave = if (isForeign) foreignTravel else travelModeSettings.value
+                val rawRate = travelForSave?.conversionRate?.toDouble()
                 val rate = if (isForeign && rawRate != null && rawRate > 0.0 && !rawRate.isNaN() && !rawRate.isInfinite()) rawRate else 1.0
-                val currencyCode = if (isForeign) currentTravel?.currencyCode else null
+                val currencyCode = if (isForeign) travelForSave?.currencyCode else null
                 val originalAmt = if (isForeign) potentialTxn.amount else null
 
                 val transactionToSave =
@@ -1032,7 +1131,7 @@ class TransactionViewModel(
                         conversionRate = if (isForeign) rate else null,
                     )
 
-                val finalTags = resolveTravelModeTagUseCase.getFinalTags(transactionToSave.date, tags, currentTravel)
+                val finalTags = resolveTravelModeTagUseCase.getFinalTags(transactionToSave.date, tags, travelForSave)
                 val newId = transactionRepository.insertTransactionWithTags(transactionToSave, finalTags)
                 if (newId <= 0L) return@withContext false
 
@@ -1041,8 +1140,10 @@ class TransactionViewModel(
                     merchantCategoryMappingRepository.insert(MerchantCategoryMapping(parsedName = merchantName, categoryId = categoryId))
                 }
                 true
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to approve SMS transaction", e)
+                SecureLog.e(TAG, "Failed to approve SMS transaction", e)
                 false
             }
         }
@@ -1059,7 +1160,7 @@ class TransactionViewModel(
                 transaction.sourceSmsHash?.let { hash -> transactionRepository.insertDeletedSmsHash(hash) }
                 transactionRepository.delete(transaction)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to delete transaction", e)
+                SecureLog.e(TAG, "Failed to delete transaction", e)
                 _uiEvent.send("Failed to delete transaction. Please try again.")
             }
         }

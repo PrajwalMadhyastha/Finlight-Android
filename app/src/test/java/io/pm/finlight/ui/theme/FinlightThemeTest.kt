@@ -123,6 +123,49 @@ class FinlightThemeTest {
         assertEquals(LightFinlightColors, observedColors)
     }
 
+    @Test
+    fun localPrivacyMode_unprovided_defaultsToFalse() {
+        var observedPrivacyMode: Boolean? = null
+        composeTestRule.setContent {
+            observedPrivacyMode = LocalPrivacyMode.current
+        }
+        assertEquals(false, observedPrivacyMode)
+    }
+
+    @Test
+    fun personalFinanceAppTheme_providesPrivacyModeFalseByDefault() {
+        assertObservedPrivacyMode(isPrivacyModeEnabled = null, expected = false)
+    }
+
+    @Test
+    fun personalFinanceAppTheme_providesPrivacyModeTrueWhenEnabled() {
+        assertObservedPrivacyMode(isPrivacyModeEnabled = true, expected = true)
+    }
+
+    @Test
+    fun personalFinanceAppTheme_providesPrivacyModeFalseWhenDisabled() {
+        assertObservedPrivacyMode(isPrivacyModeEnabled = false, expected = false)
+    }
+
+    private fun assertObservedPrivacyMode(
+        isPrivacyModeEnabled: Boolean?,
+        expected: Boolean,
+    ) {
+        var observedPrivacyMode: Boolean? = null
+        composeTestRule.setContent {
+            if (isPrivacyModeEnabled == null) {
+                PersonalFinanceAppTheme {
+                    observedPrivacyMode = LocalPrivacyMode.current
+                }
+            } else {
+                PersonalFinanceAppTheme(isPrivacyModeEnabled = isPrivacyModeEnabled) {
+                    observedPrivacyMode = LocalPrivacyMode.current
+                }
+            }
+        }
+        assertEquals(expected, observedPrivacyMode)
+    }
+
     private fun assertResolvesToExpected(
         theme: AppTheme,
         isSystemDark: Boolean,

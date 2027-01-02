@@ -19,7 +19,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.pm.finlight.TransactionDetails
-import java.text.NumberFormat
 import java.util.*
 
 /**
@@ -36,7 +35,6 @@ fun LinkedAsReimbursementBadge(
     onNavigateToExpense: () -> Unit,
     onUnlinkClick: () -> Unit,
 ) {
-    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale("en", "IN")) }
     var showUnlinkConfirmation by remember { mutableStateOf(false) }
 
     if (showUnlinkConfirmation) {
@@ -126,8 +124,9 @@ fun LinkedAsReimbursementBadge(
                         )
                     }
                 }
-                Text(
-                    text = currencyFormat.format(linkedExpense.transaction.amount),
+                PrivacyAwareText(
+                    amount = linkedExpense.transaction.amount,
+                    maximumFractionDigits = 2,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,

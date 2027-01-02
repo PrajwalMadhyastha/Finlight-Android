@@ -73,7 +73,7 @@ class RecurringTransactionWorkerTest : BaseViewModelTest() {
         WorkManagerTestInitHelper.initializeTestWorkManager(context, config)
 
         mockkObject(NotificationHelper)
-        every { NotificationHelper.showAutoApprovedPaymentNotification(any(), any()) } returns Unit
+        every { NotificationHelper.showAutoApprovedPaymentNotification(any(), any(), any()) } returns Unit
         every { NotificationHelper.showRecurringTransactionDueNotification(any(), any(), any()) } returns Unit
     }
 
@@ -129,7 +129,7 @@ class RecurringTransactionWorkerTest : BaseViewModelTest() {
 
             assertEquals(ListenableWorker.Result.success(), result)
             coVerify(exactly = 1) { useCase(any()) }
-            verify(exactly = 1) { NotificationHelper.showAutoApprovedPaymentNotification(any(), rule) }
+            verify(exactly = 1) { NotificationHelper.showAutoApprovedPaymentNotification(any(), rule, 101) }
             verify(exactly = 0) { NotificationHelper.showRecurringTransactionDueNotification(any(), any(), any()) }
             verify(exactly = 1) {
                 workScheduler.scheduleRecurringTransactionWorker(ExistingWorkPolicy.REPLACE)
@@ -149,7 +149,7 @@ class RecurringTransactionWorkerTest : BaseViewModelTest() {
             assertEquals(ListenableWorker.Result.success(), result)
             coVerify(exactly = 1) { useCase(any()) }
             verify(exactly = 1) { NotificationHelper.showRecurringTransactionDueNotification(any(), rule, 202) }
-            verify(exactly = 0) { NotificationHelper.showAutoApprovedPaymentNotification(any(), any()) }
+            verify(exactly = 0) { NotificationHelper.showAutoApprovedPaymentNotification(any(), any(), any()) }
             verify(exactly = 1) {
                 workScheduler.scheduleRecurringTransactionWorker(ExistingWorkPolicy.REPLACE)
             }
@@ -166,7 +166,7 @@ class RecurringTransactionWorkerTest : BaseViewModelTest() {
             val result = worker.doWork()
 
             assertEquals(ListenableWorker.Result.success(), result)
-            verify(exactly = 0) { NotificationHelper.showAutoApprovedPaymentNotification(any(), any()) }
+            verify(exactly = 0) { NotificationHelper.showAutoApprovedPaymentNotification(any(), any(), any()) }
             verify(exactly = 0) { NotificationHelper.showRecurringTransactionDueNotification(any(), any(), any()) }
             verify(exactly = 1) {
                 workScheduler.scheduleRecurringTransactionWorker(ExistingWorkPolicy.REPLACE)

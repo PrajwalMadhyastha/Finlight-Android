@@ -19,7 +19,6 @@ import io.pm.finlight.ui.screens.TimePeriodReportScreen
 import io.pm.finlight.ui.viewmodel.AnalysisDimension
 import io.pm.finlight.ui.viewmodel.DrilldownType
 import io.pm.finlight.ui.viewmodel.ReportsViewModel
-import java.net.URLDecoder
 
 fun NavGraphBuilder.reportsNavGraph(navController: NavController) {
     composable(
@@ -51,14 +50,14 @@ fun NavGraphBuilder.reportsNavGraph(navController: NavController) {
     }
 
     composable(
-        route = "analysis_detail_screen/{dimension}/{dimensionId}/{startDate}/{endDate}?title={title}",
+        route = ReportDrilldownRoutes.ANALYSIS_DETAIL_ROUTE,
         arguments =
             listOf(
                 navArgument("dimension") { type = NavType.EnumType(AnalysisDimension::class.java) },
                 navArgument("dimensionId") { type = NavType.StringType },
                 navArgument("startDate") { type = NavType.LongType },
                 navArgument("endDate") { type = NavType.LongType },
-                navArgument("title") { type = NavType.StringType },
+                navArgument(ReportDrilldownRoutes.ARG_TITLE) { type = NavType.StringType },
             ),
         enterTransition = standardEnterTransition,
         exitTransition = standardExitTransition,
@@ -73,7 +72,7 @@ fun NavGraphBuilder.reportsNavGraph(navController: NavController) {
                 backStackEntry.arguments?.getSerializable("dimension") as? AnalysisDimension
             }
         val dimensionId = backStackEntry.arguments?.getString("dimensionId")
-        val title = URLDecoder.decode(backStackEntry.arguments?.getString("title"), "UTF-8")
+        val title = ReportDrilldownRoutes.requireNameArg(backStackEntry.arguments, ReportDrilldownRoutes.ARG_TITLE)
         val startDate = backStackEntry.arguments?.getLong("startDate")
         val endDate = backStackEntry.arguments?.getLong("endDate")
 
@@ -138,15 +137,15 @@ fun NavGraphBuilder.reportsNavGraph(navController: NavController) {
     }
 
     composable(
-        route = "category_detail/{categoryName}/{month}/{year}",
+        route = ReportDrilldownRoutes.CATEGORY_DETAIL_ROUTE,
         arguments =
             listOf(
-                navArgument("categoryName") { type = NavType.StringType },
+                navArgument(ReportDrilldownRoutes.ARG_CATEGORY_NAME) { type = NavType.StringType },
                 navArgument("month") { type = NavType.IntType },
                 navArgument("year") { type = NavType.IntType },
             ),
     ) { backStackEntry ->
-        val categoryName = URLDecoder.decode(backStackEntry.arguments?.getString("categoryName"), "UTF-8")
+        val categoryName = ReportDrilldownRoutes.requireNameArg(backStackEntry.arguments, ReportDrilldownRoutes.ARG_CATEGORY_NAME)
         val month = backStackEntry.arguments?.getInt("month") ?: 0
         val year = backStackEntry.arguments?.getInt("year") ?: 0
         val transactionViewModel: TransactionViewModel = resolveActivityViewModel()
@@ -161,15 +160,15 @@ fun NavGraphBuilder.reportsNavGraph(navController: NavController) {
     }
 
     composable(
-        route = "merchant_detail/{merchantName}/{month}/{year}",
+        route = ReportDrilldownRoutes.MERCHANT_DETAIL_ROUTE,
         arguments =
             listOf(
-                navArgument("merchantName") { type = NavType.StringType },
+                navArgument(ReportDrilldownRoutes.ARG_MERCHANT_NAME) { type = NavType.StringType },
                 navArgument("month") { type = NavType.IntType },
                 navArgument("year") { type = NavType.IntType },
             ),
     ) { backStackEntry ->
-        val merchantName = URLDecoder.decode(backStackEntry.arguments?.getString("merchantName"), "UTF-8")
+        val merchantName = ReportDrilldownRoutes.requireNameArg(backStackEntry.arguments, ReportDrilldownRoutes.ARG_MERCHANT_NAME)
         val month = backStackEntry.arguments?.getInt("month") ?: 0
         val year = backStackEntry.arguments?.getInt("year") ?: 0
         val transactionViewModel: TransactionViewModel = resolveActivityViewModel()

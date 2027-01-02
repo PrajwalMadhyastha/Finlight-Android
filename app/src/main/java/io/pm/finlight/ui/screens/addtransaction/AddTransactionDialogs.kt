@@ -13,16 +13,18 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.navigation.NavController
 import io.pm.finlight.Goal
 import io.pm.finlight.TransactionViewModel
 import io.pm.finlight.ui.components.CreateAccountDialog
 import io.pm.finlight.ui.components.CreateCategoryDialog
 import io.pm.finlight.ui.components.GoalAllocationDialog
 import io.pm.finlight.ui.viewmodel.GoalViewModel
+import io.pm.finlight.utils.DateUtils
 import java.util.Calendar
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -44,26 +46,28 @@ fun AddTransactionDialogs(
     popupContainerColor: Color,
     activeGoals: List<Goal>,
     isCategoryNudgeActive: Boolean,
+    onCategoryNudgeSave: (Long?) -> Unit,
     viewModel: TransactionViewModel,
     goalViewModel: GoalViewModel,
-    navController: NavController,
     onOpenTimePicker: () -> Unit,
+    onDateConfirmed: () -> Unit = {},
 ) {
     if (showDatePicker) {
-        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = selectedDateTime.timeInMillis)
+        val datePickerState =
+            rememberDatePickerState(
+                initialSelectedDateMillis =
+                    DateUtils.localMillisToPickerUtcMillis(
+                        selectedDateTime.timeInMillis,
+                        selectedDateTime.timeZone,
+                    ),
+            )
         DatePickerDialog(
             onDismissRequest = onDismissDatePicker,
             confirmButton = {
                 TextButton(onClick = {
                     datePickerState.selectedDateMillis?.let {
-                        val cal = Calendar.getInstance().apply { timeInMillis = it }
-                        val updated =
-                            (selectedDateTime.clone() as Calendar).apply {
-                                set(Calendar.YEAR, cal.get(Calendar.YEAR))
-                                set(Calendar.MONTH, cal.get(Calendar.MONTH))
-                                set(Calendar.DAY_OF_MONTH, cal.get(Calendar.DAY_OF_MONTH))
-                            }
-                        onDateTimeChanged(updated)
+                        onDateTimeChanged(DateUtils.withPickerDate(selectedDateTime, it))
+                        onDateConfirmed()
                     }
                     onDismissDatePicker()
                     onOpenTimePicker()
@@ -122,18 +126,23 @@ fun AddTransactionDialogs(
     }
 
     if (showCreateCategoryDialog) {
+        // Reset automatically: the remember leaves composition when the dialog closes.
+        val confirmSubmitted = remember { mutableStateOf(false) }
         CreateCategoryDialog(
-            onDismiss = onDismissCreateCategory,
-            onConfirm = { name, iconKey, colorKey ->
-                viewModel.createCategory(name, iconKey, colorKey) { newCategory ->
-                    viewModel.onAddTransactionCategoryChanged(newCategory)
-                    if (isCategoryNudgeActive) {
-                        viewModel.saveWithSelectedCategory(newCategory.id) {
-                            navController.popBackStack()
-                        }
-                    }
-                }
+            onDismiss = {
+                if (isCategoryNudgeActive && !confirmSubmitted.value) viewModel.cancelCategoryNudge()
                 onDismissCreateCategory()
+            },
+            onConfirm = { name, iconKey, colorKey ->
+                if (!confirmSubmitted.value) {
+                    confirmSubmitted.value = true
+                    if (isCategoryNudgeActive) {
+                        viewModel.createCategoryAndSaveNudge(name, iconKey, colorKey, onCategoryNudgeSave)
+                    } else {
+                        viewModel.createCategory(name, iconKey, colorKey) { viewModel.onAddTransactionCategoryChanged(it) }
+                    }
+                    onDismissCreateCategory()
+                }
             },
         )
     }

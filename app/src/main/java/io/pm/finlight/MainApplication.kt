@@ -1,8 +1,8 @@
 // =================================================================================
 // FILE: ./app/src/main/java/io/pm/finlight/MainApplication.kt
-// REASON: MIGRATION - Added a call to System.loadLibrary("sqlcipher"). This is
-// now required to manually load the native SQLCipher libraries into memory
-// before any database operations are performed.
+// REASON: SQLCipher's native library is loaded through SqlCipherLibraryLoader,
+// which AppDatabase.getInstance also calls, so processes that skip this class
+// (e.g. restricted-mode backup) can still open the encrypted database.
 // =================================================================================
 package io.pm.finlight
 
@@ -19,6 +19,7 @@ import com.github.mikephil.charting.utils.Utils
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.diagnostics.CrashDiagnosticsManager
 import io.pm.finlight.ml.MlModelFactory
+import io.pm.finlight.security.SqlCipherLibraryLoader
 import kotlinx.coroutines.launch
 
 class MainApplication :
@@ -67,12 +68,8 @@ class MainApplication :
         super.onCreate()
         CrashDiagnosticsManager.install(this)
 
-        // --- MIGRATION: Manually load the native SQLCipher library ---
-        try {
-            System.loadLibrary("sqlcipher")
-        } catch (_: UnsatisfiedLinkError) {
-            // Ignored in Robolectric/JVM unit test environments
-        }
+        // Load SQLCipher eagerly on normal launches; AppDatabase.getInstance also loads it on demand.
+        SqlCipherLibraryLoader.ensureLoaded()
 
         Utils.init(this)
 

@@ -3,6 +3,7 @@ package io.pm.finlight.data.repository
 import android.app.Application
 import android.os.Build
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.cash.turbine.test
@@ -10,6 +11,7 @@ import io.pm.finlight.BaseViewModelTest
 import io.pm.finlight.SecuritySettingsRepository
 import io.pm.finlight.TestApplication
 import io.pm.finlight.data.financeSettingsDataStore
+import io.pm.finlight.utils.throwingPreferencesDataStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -17,6 +19,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import java.io.IOException
 import kotlin.test.assertEquals
 
 @ExperimentalCoroutinesApi
@@ -80,27 +83,33 @@ class SecuritySettingsRepositoryTest : BaseViewModelTest() {
         kotlin.test.assertNotNull(repo)
     }
 
-    @Test
-    fun `getters handle IOException by emitting defaults`() =
-        runTest {
-            val mockDataStore = io.mockk.mockk<androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>>()
-            io.mockk.every { mockDataStore.data } returns kotlinx.coroutines.flow.flow { throw java.io.IOException("Disk error") }
-            val repo = SecuritySettingsRepository(mockDataStore)
+    private suspend fun assertUnreadableValues(repo: SecuritySettingsRepository) {
+        assertEquals(true, repo.getAppLockEnabled().first())
+        assertEquals(true, repo.getPrivacyModeEnabled().first())
+        assertEquals(false, repo.getSimulatorPrivacyModeEnabled().first())
+    }
 
-            assertEquals(false, repo.getAppLockEnabled().first())
-            assertEquals(false, repo.getPrivacyModeEnabled().first())
-            assertEquals(false, repo.getSimulatorPrivacyModeEnabled().first())
+    @Test
+    fun `IOException read errors fail closed for app lock and privacy mode`() =
+        runTest {
+            assertUnreadableValues(SecuritySettingsRepository(throwingPreferencesDataStore(IOException("Disk error"))))
         }
 
     @Test
-    fun `getters handle non-IOException exceptions by emitting defaults`() =
+    fun `non-IOException read errors fail closed for app lock and privacy mode`() =
         runTest {
-            val mockDataStore = io.mockk.mockk<androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>>()
-            io.mockk.every { mockDataStore.data } returns kotlinx.coroutines.flow.flow { throw IllegalStateException("Fatal error") }
-            val repo = SecuritySettingsRepository(mockDataStore)
+            assertUnreadableValues(SecuritySettingsRepository(throwingPreferencesDataStore(IllegalStateException("Fatal error"))))
+        }
 
-            assertEquals(false, repo.getAppLockEnabled().first())
-            assertEquals(false, repo.getPrivacyModeEnabled().first())
-            assertEquals(false, repo.getSimulatorPrivacyModeEnabled().first())
+    @Test
+    fun `wrong-typed values fail closed for app lock and privacy mode`() =
+        runTest {
+            context.financeSettingsDataStore.edit {
+                it[stringPreferencesKey("app_lock_enabled")] = "corrupt"
+                it[stringPreferencesKey("privacy_mode_enabled")] = "corrupt"
+                it[stringPreferencesKey("simulator_privacy_mode_enabled")] = "corrupt"
+            }
+
+            assertUnreadableValues(repository)
         }
 }

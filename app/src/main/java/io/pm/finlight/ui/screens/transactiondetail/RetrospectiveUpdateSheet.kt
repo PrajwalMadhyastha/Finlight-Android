@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import io.pm.finlight.RetroUpdateSheetState
 import io.pm.finlight.Transaction
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.utils.FormatUtils
 import java.util.Date
 
@@ -282,8 +283,9 @@ fun SelectableTransactionItem(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Text(
-                text = "₹${"%,.2f".format(transaction.amount)}",
+            PrivacyAwareText(
+                amount = transaction.amount,
+                maximumFractionDigits = 2,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,

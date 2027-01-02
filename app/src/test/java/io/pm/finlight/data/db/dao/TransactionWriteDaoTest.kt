@@ -454,4 +454,22 @@ class TransactionWriteDaoTest {
             assertNotNull(untouchedTxn)
             assertEquals("UBER", untouchedTxn.description)
         }
+
+    @Test
+    fun `insertAllImages stores every image and getAllImages returns them`() =
+        runTest {
+            val txnId =
+                writeDao.insert(
+                    Transaction(description = "Receipt", amount = 9.0, date = 4000L, accountId = 1, categoryId = 1, notes = null),
+                ).toInt()
+            val images =
+                listOf(
+                    TransactionImage(id = 1, transactionId = txnId, imageUri = "attachments/a.jpg"),
+                    TransactionImage(id = 2, transactionId = txnId, imageUri = "attachments/b.jpg"),
+                )
+
+            writeDao.insertAllImages(images)
+
+            assertEquals(images, queryDao.getAllImages().sortedBy { it.id })
+        }
 }

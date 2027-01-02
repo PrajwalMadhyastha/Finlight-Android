@@ -125,6 +125,9 @@ interface TransactionQueryDao {
     @Query("SELECT * FROM transaction_images WHERE transactionId = :transactionId")
     fun getImagesForTransaction(transactionId: Int): Flow<List<TransactionImage>>
 
+    @Query("SELECT * FROM transaction_images")
+    suspend fun getAllImages(): List<TransactionImage>
+
     @RoomTransaction
     @Query(
         """
@@ -430,6 +433,9 @@ interface TransactionQueryDao {
         AND accountId = :accountId 
         AND transactionType = :transactionType 
         AND mergeDismissed = 0 
+        AND parentReimbursementId IS NULL 
+        AND isSplit = 0 
+        AND $SQL_STATUS_ACTIVE 
         AND date >= :timeWindowStart 
         AND id != :newTxnId 
         ORDER BY date DESC LIMIT 1

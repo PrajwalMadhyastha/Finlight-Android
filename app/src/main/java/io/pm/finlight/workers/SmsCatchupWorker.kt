@@ -18,7 +18,6 @@ package io.pm.finlight.workers
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
@@ -26,10 +25,14 @@ import io.pm.finlight.ParseResult
 import io.pm.finlight.SmsMessage
 import io.pm.finlight.SmsParser
 import io.pm.finlight.di.ServiceLocator
+import io.pm.finlight.domain.usecase.ResolveCatchupTravelSettingsUseCase
 import io.pm.finlight.domain.usecase.ResolveTravelModeTagUseCase
+import io.pm.finlight.domain.usecase.SmsCurrencyRoute
+import io.pm.finlight.domain.usecase.SmsCurrencyRouter
 import io.pm.finlight.ml.MlModelFactory
 import io.pm.finlight.ml.NerExtractor
 import io.pm.finlight.ml.SmsClassifier
+import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.utils.SmsProviderHelper
 import io.pm.finlight.utils.SmsTransactionSaver
 import kotlinx.coroutines.CancellationException
@@ -56,20 +59,24 @@ class SmsCatchupWorker(
 
     override suspend fun doWork(): Result {
         if (runAttemptCount >= MAX_OUTER_RETRIES) {
-            Log.e(tag, "SmsCatchupWorker exceeded max retries ($MAX_OUTER_RETRIES). Failing permanently.")
+            SecureLog.e(tag, "SmsCatchupWorker exceeded max retries ($MAX_OUTER_RETRIES). Failing permanently.")
             return Result.failure()
         }
-        Log.d(tag, "Starting catch-up scan for missed SMS transactions...")
+        SecureLog.d(tag, "Starting catch-up scan for missed SMS transactions...")
 
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS)
             != PackageManager.PERMISSION_GRANTED
         ) {
-            Log.w(tag, "READ_SMS permission not granted. Skipping catch-up scan.")
+            SecureLog.w(tag, "READ_SMS permission not granted. Skipping catch-up scan.")
             return Result.success()
         }
 
         return try {
             val settingsRepository = ServiceLocator.provideSettingsRepository(context)
+            if (!settingsRepository.getSmsIngestionEnabled().first()) {
+                SecureLog.d(tag, "SMS ingestion is disabled by user preference. Skipping catch-up scan.")
+                return Result.success()
+            }
             val tagRepository = ServiceLocator.provideTagRepository(context)
             val resolveTravelModeTagUseCase = ResolveTravelModeTagUseCase(tagRepository)
             val transactionRepository = ServiceLocator.provideTransactionRepository(context)
@@ -81,6 +88,8 @@ class SmsCatchupWorker(
             val mappingRepository = ServiceLocator.provideMerchantMappingRepository(context)
             val saver = SmsTransactionSaver(context, resolveTravelModeTagUseCase)
             val smsRepository = ServiceLocator.provideSmsRepository(context)
+            val resolveCatchupTravelSettings =
+                ResolveCatchupTravelSettingsUseCase(ServiceLocator.provideTripRepository(context))
 
             val now = System.currentTimeMillis()
             val endDate = now - cooldownMs
@@ -89,7 +98,7 @@ class SmsCatchupWorker(
                 smsRepository.fetchAllSms(startDate = startDate, endDate = endDate)
 
             if (allRecentSms.isEmpty()) {
-                Log.d(tag, "No SMS messages found in the catch-up window. Nothing to catch up.")
+                SecureLog.d(tag, "No SMS messages found in the catch-up window. Nothing to catch up.")
                 return Result.success()
             }
 
@@ -128,7 +137,7 @@ class SmsCatchupWorker(
             val recentSms: List<SmsMessage> = unhandledSms.take(MAX_BATCH_SIZE)
 
             if (recentSms.isEmpty()) {
-                Log.d(tag, "No unhandled SMS messages found in the catch-up window. Nothing to catch up.")
+                SecureLog.d(tag, "No unhandled SMS messages found in the catch-up window. Nothing to catch up.")
                 return Result.success()
             }
 
@@ -154,8 +163,9 @@ class SmsCatchupWorker(
             val smsParseTemplateProvider =
                 SmsProviderHelper.createPreCachedSmsParseTemplateProvider(allTemplates, templatesBySignature)
 
-            // Load travel settings once for the entire scan batch.
+            // Load travel settings and home currency once for the entire scan batch.
             val travelSettings = settingsRepository.getCurrentTravelModeSettings()
+            val homeCurrency = settingsRepository.getHomeCurrency().first()
 
             // Track hashes we save during this run so we don't double-save within one batch.
             val savedHashesThisRun = mutableSetOf<String>()
@@ -170,7 +180,7 @@ class SmsCatchupWorker(
 
                 for (sms in recentSms) {
                     if (isStopped) {
-                        Log.i(tag, "Worker stopped. Exiting catch-up processing loop early.")
+                        SecureLog.i(tag, "Worker stopped. Exiting catch-up processing loop early.")
                         break
                     }
 
@@ -210,7 +220,7 @@ class SmsCatchupWorker(
 
                         // --- HIERARCHY STEP 3: NER + main parser ---
                         val nerEntities = nerExtractor.extract(sms.body)
-                        Log.d(tag, "NER extraction complete. Entity types found: ${nerEntities.keys}")
+                        SecureLog.d(tag, "NER extraction complete. Entity types found: ${nerEntities.keys}")
                         parseResult =
                             SmsParser.parseWithReason(
                                 sms = sms,
@@ -239,11 +249,27 @@ class SmsCatchupWorker(
                         continue
                     }
 
+                    // Route by the trip covering the SMS date: the active trip, or the stored
+                    // international trip when the active settings were cleared or don't cover it.
+                    val smsTravelSettings = resolveCatchupTravelSettings(travelSettings, potentialTxn.date)
+                    val route =
+                        SmsCurrencyRouter.route(
+                            potentialTxn = potentialTxn,
+                            travelSettings = smsTravelSettings,
+                            homeCurrency = homeCurrency,
+                            atMillis = potentialTxn.date,
+                        )
+                    if (route == SmsCurrencyRoute.Unresolved) {
+                        SecureLog.d(tag, "Skipping unresolved currency SMS during international trip.")
+                        continue
+                    }
+
                     // Save silently — no notifications for catch-up transactions.
                     val newId =
                         saver.resolveAndSaveTransaction(
                             potentialTxn = potentialTxn,
-                            travelSettings = travelSettings,
+                            isForeign = route == SmsCurrencyRoute.Foreign,
+                            travelSettings = smsTravelSettings,
                             source = "Auto-Recovered",
                         )
 
@@ -251,7 +277,7 @@ class SmsCatchupWorker(
                         existingSmsHashes.add(txnHash)
                         savedHashesThisRun.add(txnHash)
                         savedCount++
-                        Log.d(tag, "Recovered missed transaction: ${potentialTxn.merchantName} (₹${potentialTxn.amount})")
+                        SecureLog.d(tag, "Recovered missed transaction. ID: $newId")
                     }
                 }
             } finally {
@@ -263,19 +289,19 @@ class SmsCatchupWorker(
             }
 
             if (savedCount > 0) {
-                Log.i(tag, "Catch-up scan complete. Recovered $savedCount missed transaction(s).")
+                SecureLog.i(tag, "Catch-up scan complete. Recovered $savedCount missed transaction(s).")
             } else {
-                Log.d(tag, "Catch-up scan complete. No missed transactions found.")
+                SecureLog.d(tag, "Catch-up scan complete. No missed transactions found.")
             }
 
             Result.success()
         } catch (e: CancellationException) {
             throw e
         } catch (oom: OutOfMemoryError) {
-            Log.e(tag, "SmsCatchupWorker encountered OOM on attempt $runAttemptCount. Failing permanently.", oom)
+            SecureLog.e(tag, "SmsCatchupWorker encountered OOM on attempt $runAttemptCount. Failing permanently.", oom)
             Result.failure()
         } catch (e: Exception) {
-            Log.e(tag, "SmsCatchupWorker failed (attempt $runAttemptCount): ${e.javaClass.simpleName}", e)
+            SecureLog.e(tag, "SmsCatchupWorker failed (attempt $runAttemptCount): ${e.javaClass.simpleName}", e)
             if (runAttemptCount >= MAX_OUTER_RETRIES - 1) Result.failure() else Result.retry()
         }
     }

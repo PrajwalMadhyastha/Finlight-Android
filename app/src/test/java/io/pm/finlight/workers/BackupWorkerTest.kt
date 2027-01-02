@@ -14,6 +14,10 @@ import io.pm.finlight.TestApplication
 import io.pm.finlight.data.DataExportService
 import io.pm.finlight.utils.NotificationHelper
 import io.pm.finlight.utils.ReminderManager
+import io.pm.finlight.utils.arrangePendingRestore
+import io.pm.finlight.utils.assertSnapshotBytes
+import io.pm.finlight.utils.clearPendingRestore
+import io.pm.finlight.utils.stubEmptyBackupExport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
@@ -58,6 +62,7 @@ class BackupWorkerTest : BaseViewModelTest() {
 
     @After
     override fun tearDown() {
+        clearPendingRestore(context)
         unmockkConstructor(BackupManager::class)
         unmockkObject(DataExportService)
         unmockkObject(NotificationHelper)
@@ -182,4 +187,17 @@ class BackupWorkerTest : BaseViewModelTest() {
             }
         }
     }
+
+    @Test
+    fun `doWork does not overwrite a restored snapshot awaiting import`() =
+        runTest {
+            arrangePendingRestore(context)
+            stubEmptyBackupExport()
+
+            val result = TestListenableWorkerBuilder<BackupWorker>(context).build().doWork()
+
+            assertEquals(ListenableWorker.Result.retry(), result)
+            assertSnapshotBytes(context)
+            verify(exactly = 0) { anyConstructed<BackupManager>().dataChanged() }
+        }
 }

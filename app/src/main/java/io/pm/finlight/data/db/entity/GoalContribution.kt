@@ -5,7 +5,9 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import io.pm.finlight.Goal
+import kotlinx.serialization.Serializable
 
+@Serializable
 @Entity(
     tableName = "goal_contributions",
     foreignKeys = [

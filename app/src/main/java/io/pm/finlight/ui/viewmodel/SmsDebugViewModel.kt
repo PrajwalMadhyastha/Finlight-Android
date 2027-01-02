@@ -14,6 +14,7 @@ import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.pm.finlight.domain.usecase.AutoSaveSmsTransactionUseCase
+import io.pm.finlight.domain.usecase.SmsAutoSaveOutcome
 import io.pm.finlight.ml.MlModelFactory
 import io.pm.finlight.ml.SmsClassifier
 import io.pm.finlight.ml.SmsEntityExtractor
@@ -213,7 +214,12 @@ class SmsDebugViewModel(
         onResult: (Boolean) -> Unit,
     ) {
         viewModelScope.launch(dispatchers.io) {
-            val success = autoSaveSmsTransactionUseCase(transaction, source = "Manual Import")
+            val success =
+                autoSaveSmsTransactionUseCase.saveWithCurrencyRouting(
+                    transaction,
+                    source = "Manual Import",
+                    saveUnresolvedAsHome = true,
+                ) == SmsAutoSaveOutcome.Saved
             withContext(dispatchers.main) {
                 onResult(success)
             }
@@ -296,7 +302,8 @@ class SmsDebugViewModel(
             if (transactionsToImport.isNotEmpty()) {
                 withContext(dispatchers.io) {
                     for (txn in transactionsToImport) {
-                        val success = autoSaveSmsTransactionUseCase(txn, source = "Imported")
+                        val success =
+                            autoSaveSmsTransactionUseCase.saveWithCurrencyRouting(txn, source = "Imported") == SmsAutoSaveOutcome.Saved
                         if (success) {
                             importedCount++
                         }

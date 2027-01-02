@@ -53,6 +53,8 @@ import io.pm.finlight.Category
 import io.pm.finlight.Tag
 import io.pm.finlight.data.model.SpendingAnalysisItem
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
+import io.pm.finlight.ui.navigation.ReportDrilldownRoutes
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.di.FinlightViewModelFactory
@@ -60,8 +62,6 @@ import io.pm.finlight.ui.viewmodel.AnalysisDimension
 import io.pm.finlight.ui.viewmodel.AnalysisTimePeriod
 import io.pm.finlight.ui.viewmodel.AnalysisUiState
 import io.pm.finlight.ui.viewmodel.AnalysisViewModel
-import java.net.URLEncoder
-import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.ZoneId
@@ -204,7 +204,6 @@ fun AnalysisScreen(navController: NavController) {
                         AnalysisItemRow(
                             item = item,
                             onClick = {
-                                val encodedName = URLEncoder.encode(item.dimensionName, "UTF-8")
                                 val (start, end) =
                                     viewModel.run {
                                         val (s, e) =
@@ -216,7 +215,13 @@ fun AnalysisScreen(navController: NavController) {
                                         s to e
                                     }
                                 navController.navigate(
-                                    "analysis_detail_screen/${uiState.selectedDimension.name}/${item.dimensionId}/$start/$end?title=$encodedName",
+                                    ReportDrilldownRoutes.analysisDetail(
+                                        uiState.selectedDimension,
+                                        item.dimensionId,
+                                        start,
+                                        end,
+                                        item.dimensionName,
+                                    ),
                                 )
                             },
                         )
@@ -392,11 +397,6 @@ private fun TotalSpendingHero(
     dimension: AnalysisDimension,
     timePeriod: AnalysisTimePeriod,
 ) {
-    val currencyFormat =
-        remember {
-            NumberFormat.getCurrencyInstance(Locale("en", "IN"))
-                .apply { maximumFractionDigits = 0 }
-        }
     val timeText =
         when (timePeriod) {
             AnalysisTimePeriod.CUSTOM -> "in custom range"
@@ -418,11 +418,12 @@ private fun TotalSpendingHero(
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text(
-                currencyFormat.format(total),
+            PrivacyAwareText(
+                amount = total,
                 style = MaterialTheme.typography.displaySmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
+                maximumFractionDigits = 0,
             )
         }
     }
@@ -433,7 +434,6 @@ private fun AnalysisItemRow(
     item: SpendingAnalysisItem,
     onClick: () -> Unit,
 ) {
-    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale("en", "IN")) }
     GlassPanel(
         modifier =
             Modifier
@@ -459,11 +459,12 @@ private fun AnalysisItemRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Text(
-                currencyFormat.format(item.totalAmount),
+            PrivacyAwareText(
+                amount = item.totalAmount,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.error,
+                maximumFractionDigits = 2,
             )
         }
     }

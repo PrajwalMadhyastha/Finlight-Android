@@ -1,21 +1,27 @@
 package io.pm.finlight.ui.viewmodel
 
+import android.util.Log
 import app.cash.turbine.test
 import androidx.lifecycle.viewModelScope
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkStatic
 import io.mockk.slot
 import io.mockk.unmockkAll
+import io.mockk.unmockkStatic
 import io.pm.finlight.BaseViewModelTest
+import io.pm.finlight.BuildConfig
 import io.pm.finlight.IRecurringTransactionRepository
 import io.pm.finlight.ITransactionRepository
 import io.pm.finlight.RecurringTransaction
 import io.pm.finlight.Transaction
 import io.pm.finlight.TransactionStatus
 import io.pm.finlight.TransactionType
+import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.utils.TestDispatcherProvider
+import org.junit.Assert.assertFalse
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -581,6 +587,27 @@ class PendingTransactionsViewModelTest : BaseViewModelTest() {
                     lastRunDate = explicitDate,
                     skipCount = 2,
                 )
+            }
+        }
+
+    @Test
+    fun `confirmPending with invalid amount omits numeric amount from SecureLog`() =
+        runTest {
+            mockkStatic(Log::class)
+            val loggedMessages = mutableListOf<String>()
+            every { Log.e(any(), capture(loggedMessages)) } returns 0
+            every { Log.e(any(), capture(loggedMessages), any()) } returns 0
+            SecureLog.isDebugProvider = { true }
+
+            try {
+                viewModel.confirmPending(draftId = 7, confirmedAmount = -987.65)
+                advanceUntilIdle()
+
+                assertTrue(loggedMessages.isNotEmpty())
+                assertFalse(loggedMessages.any { it.contains("-987.65") })
+            } finally {
+                SecureLog.isDebugProvider = { BuildConfig.DEBUG }
+                unmockkStatic(Log::class)
             }
         }
 }

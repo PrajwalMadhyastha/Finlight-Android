@@ -14,7 +14,6 @@ import io.pm.finlight.ui.viewmodel.ManageIgnoreRulesViewModel
 import io.pm.finlight.ui.viewmodel.ManageMerchantRulesViewModel
 import io.pm.finlight.ui.viewmodel.ManageParseRulesViewModel
 import io.pm.finlight.ui.viewmodel.TagViewModel
-import java.net.URLDecoder
 
 fun NavGraphBuilder.rulesNavGraph(navController: NavController) {
     composable(
@@ -83,7 +82,7 @@ fun NavGraphBuilder.rulesNavGraph(navController: NavController) {
         val ruleId = backStackEntry.arguments?.getInt("ruleId")
         RuleCreationScreen(
             navController = navController,
-            potentialTransactionJson = json?.let { URLDecoder.decode(it, "UTF-8") },
+            potentialTransactionJson = json,
             ruleId = if (ruleId == -1) null else ruleId,
         )
     }

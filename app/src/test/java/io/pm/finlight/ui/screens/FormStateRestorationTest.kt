@@ -25,6 +25,10 @@ import io.pm.finlight.TransactionType
 import io.pm.finlight.TransactionViewModel
 import io.pm.finlight.ui.common.AccountSaver
 import io.pm.finlight.ui.common.CategorySaver
+import io.pm.finlight.ui.common.ComposerSheetSaver
+import io.pm.finlight.ui.common.TransactionDetailSheetSaver
+import io.pm.finlight.ui.screens.addtransaction.ComposerSheet
+import io.pm.finlight.ui.screens.transactiondetail.SheetContent
 import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
 import io.pm.finlight.ui.viewmodel.AccountViewModel
 import io.pm.finlight.ui.viewmodel.BudgetViewModel
@@ -32,6 +36,7 @@ import io.pm.finlight.ui.viewmodel.GoalViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -63,11 +68,41 @@ class FormStateRestorationTest {
             override fun canBeSaved(value: Any): Boolean = true
         }
 
-    private fun <T> saveWith(
-        saver: androidx.compose.runtime.saveable.Saver<T, Any>,
+    private fun <T, S : Any> saveWith(
+        saver: androidx.compose.runtime.saveable.Saver<T, S>,
         value: T
-    ): Any? =
+    ): S? =
         with(saver) { testSaverScope.save(value) }
+
+    /** Issue #525: only the merchant sheet is saved; every other sheet (and no sheet) restores closed. */
+    private fun <T : Any> assertSavesOnlyMerchantSheet(
+        saver: androidx.compose.runtime.saveable.Saver<T?, String>,
+        merchant: T,
+        otherSheets: List<T>,
+    ) {
+        assertEquals("merchant", saveWith(saver, merchant))
+        assertSame(merchant, saver.restore("merchant"))
+        (otherSheets + null).forEach { sheet -> assertNull("$sheet must not be saved", saveWith(saver, sheet)) }
+        assertNull(saver.restore("unknown"))
+    }
+
+    @Test
+    fun composerSheetSaver_savesOnlyTheMerchantSheet() {
+        assertSavesOnlyMerchantSheet(
+            ComposerSheetSaver,
+            ComposerSheet.Merchant,
+            listOf(ComposerSheet.Category, ComposerSheet.Account, ComposerSheet.Tags, ComposerSheet.Notes, ComposerSheet.History),
+        )
+    }
+
+    @Test
+    fun transactionDetailSheetSaver_savesOnlyTheMerchantSheet() {
+        assertSavesOnlyMerchantSheet(
+            TransactionDetailSheetSaver,
+            SheetContent.Merchant,
+            listOf(SheetContent.Amount, SheetContent.Notes, SheetContent.Account, SheetContent.Category, SheetContent.Tags),
+        )
+    }
 
     @Test
     fun categorySaver_savesAndRestoresStateCorrectly() {
@@ -77,7 +112,7 @@ class FormStateRestorationTest {
 
         assertEquals(original, restored)
 
-        val savedNull = saveWith<Category?>(CategorySaver, null)
+        val savedNull = saveWith(CategorySaver, null)
         assertNull(savedNull)
         assertNull(CategorySaver.restore(emptyList<Any>()))
     }
@@ -108,7 +143,7 @@ class FormStateRestorationTest {
         val restoredWithNulls = AccountSaver.restore(savedWithNulls!!)
         assertEquals(accountWithNulls, restoredWithNulls)
 
-        val savedNull = saveWith<Account?>(AccountSaver, null)
+        val savedNull = saveWith(AccountSaver, null)
         assertNull(savedNull)
         assertNull(AccountSaver.restore(emptyList<Any>()))
     }

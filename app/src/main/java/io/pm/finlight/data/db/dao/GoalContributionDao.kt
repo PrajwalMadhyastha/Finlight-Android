@@ -20,4 +20,13 @@ interface GoalContributionDao {
 
     @Delete
     suspend fun deleteContribution(contribution: GoalContribution)
+
+    @Query("SELECT * FROM goal_contributions")
+    suspend fun getAll(): List<GoalContribution>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(contributions: List<GoalContribution>)
+
+    @Query("DELETE FROM goal_contributions")
+    suspend fun deleteAll()
 }

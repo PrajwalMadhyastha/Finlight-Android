@@ -41,7 +41,7 @@ import java.util.Locale
 fun OrbitalChipsSection(
     selectedCategory: Category?,
     selectedAccount: Account?,
-    selectedDateTime: Date,
+    selectedDateTime: Date?,
     notes: String,
     tags: Set<Tag>,
     imageCount: Int,
@@ -81,7 +81,7 @@ fun OrbitalChipsSection(
 fun OrbitalChips(
     selectedCategory: Category?,
     selectedAccount: Account?,
-    selectedDateTime: Date,
+    selectedDateTime: Date?,
     onCategoryClick: () -> Unit,
     onAccountClick: () -> Unit,
     onDateClick: () -> Unit,
@@ -106,7 +106,10 @@ fun OrbitalChips(
         )
         DetailChip(
             icon = Icons.Default.CalendarToday,
-            text = FormatUtils.getFormatter("dd MMM", Locale.getDefault()).format(selectedDateTime),
+            text =
+                selectedDateTime?.let {
+                    FormatUtils.getFormatter("dd MMM", Locale.getDefault()).format(it)
+                } ?: "Date",
             onClick = onDateClick,
             modifier = Modifier.testTag("date_select_chip"),
         )

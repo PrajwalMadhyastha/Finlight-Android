@@ -6,6 +6,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.pm.finlight.data.db.AppDatabase
 import io.pm.finlight.data.financeSettingsDataStore
 import kotlinx.coroutines.runBlocking
+import androidx.test.rule.GrantPermissionRule
+import org.junit.rules.RuleChain
 import org.junit.rules.TestRule
 import org.junit.runner.Description
 import org.junit.runners.model.Statement
@@ -197,6 +199,30 @@ class SeedDatabaseRule : TestRule {
             }
         }
     }
+}
+
+/**
+ * Standard rule chain for tests that launch [MainActivity] themselves (for example with
+ * `createEmptyComposeRule()` plus `startActivitySync`): onboarding and App Lock off, optional
+ * [ClearDatabaseRule], [SeedDatabaseRule], then the SMS and notification permissions.
+ */
+internal fun mainActivityTestRuleChain(clearDatabase: Boolean = false): RuleChain {
+    var chain =
+        RuleChain
+            .outerRule(DisableOnboardingRule())
+            .around(DisableAppLockRule())
+    if (clearDatabase) {
+        chain = chain.around(ClearDatabaseRule())
+    }
+    return chain
+        .around(SeedDatabaseRule())
+        .around(
+            GrantPermissionRule.grant(
+                android.Manifest.permission.READ_SMS,
+                android.Manifest.permission.RECEIVE_SMS,
+                android.Manifest.permission.POST_NOTIFICATIONS,
+            ),
+        )
 }
 
 /**

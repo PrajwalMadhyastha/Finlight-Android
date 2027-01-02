@@ -44,10 +44,9 @@ import io.pm.finlight.RecurringTransactionViewModel
 import io.pm.finlight.TransactionType
 import io.pm.finlight.di.FinlightViewModelFactory
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
-import java.text.NumberFormat
-import java.util.Locale
 
 private fun Color.isDark() = (red * 0.299 + green * 0.587 + blue * 0.114) < 0.5
 
@@ -127,7 +126,6 @@ private fun RecurringTransactionItem(
     onEditClick: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
-    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN")) }
     val amountColor =
         if (rule.transactionType == TransactionType.EXPENSE) {
             MaterialTheme.colorScheme.error
@@ -154,8 +152,9 @@ private fun RecurringTransactionItem(
                 )
             }
             Spacer(Modifier.width(8.dp))
-            Text(
-                text = currencyFormat.format(rule.amount),
+            PrivacyAwareText(
+                amount = rule.amount,
+                maximumFractionDigits = 2,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = amountColor,

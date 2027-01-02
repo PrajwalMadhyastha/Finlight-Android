@@ -49,6 +49,9 @@ import io.pm.finlight.ui.components.GlassPanel
 import io.pm.finlight.ui.components.pickers.CategoryPickerBottomSheet
 import io.pm.finlight.di.FinlightViewModelFactory
 import io.pm.finlight.ui.components.HelpActionIcon
+import io.pm.finlight.ui.components.MASKED_CURRENCY_TEXT
+import io.pm.finlight.ui.components.privacyAmountSemantics
+import io.pm.finlight.ui.theme.LocalPrivacyMode
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.ui.viewmodel.SplitItem
@@ -243,6 +246,20 @@ internal fun SplitHeader(
             remainingAmount > 0.001 || remainingAmount < -0.001 -> MaterialTheme.colorScheme.error
             else -> MaterialTheme.colorScheme.primary
         }
+    val isPrivacyMode = LocalPrivacyMode.current
+    val totalText =
+        if (isPrivacyMode) {
+            MASKED_CURRENCY_TEXT
+        } else {
+            CurrencyHelper.formatAmountWithSymbol(totalAmount, currencySymbol, numberFormat)
+        }
+    val remainingText =
+        "Remaining: " +
+            if (isPrivacyMode) {
+                MASKED_CURRENCY_TEXT
+            } else {
+                CurrencyHelper.formatAmountWithSymbol(remainingAmount, currencySymbol, numberFormat)
+            }
 
     GlassPanel {
         Column(
@@ -259,13 +276,15 @@ internal fun SplitHeader(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                CurrencyHelper.formatAmountWithSymbol(totalAmount, currencySymbol, numberFormat),
+                totalText,
+                modifier = Modifier.privacyAmountSemantics(isPrivacyMode),
                 style = MaterialTheme.typography.displaySmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-                "Remaining: ${CurrencyHelper.formatAmountWithSymbol(remainingAmount, currencySymbol, numberFormat)}",
+                remainingText,
+                modifier = Modifier.privacyAmountSemantics(isPrivacyMode, remainingText),
                 style = MaterialTheme.typography.titleMedium,
                 color = remainingColor,
             )

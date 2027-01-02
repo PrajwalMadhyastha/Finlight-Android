@@ -7,6 +7,7 @@
 package io.pm.finlight.utils
 
 import android.os.Build
+import android.util.Log
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.mockk.*
@@ -14,6 +15,7 @@ import io.pm.finlight.*
 import io.pm.finlight.data.db.AppDatabase
 import io.pm.finlight.data.db.dao.*
 import io.pm.finlight.data.db.entity.*
+import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.domain.usecase.DetectSelfTransferUseCase
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
@@ -23,6 +25,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -46,6 +49,8 @@ class SmsTransactionSaverTest : BaseViewModelTest() {
     @Before
     override fun setup() {
         super.setup()
+        SecureLog.isDebugProvider = { true }
+        ShadowLog.clear()
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
 
         db = mockk(relaxed = true)
@@ -83,6 +88,9 @@ class SmsTransactionSaverTest : BaseViewModelTest() {
 
     @After
     override fun tearDown() {
+        SecureLog.isDebugProvider = { BuildConfig.DEBUG }
+        ShadowLog.clear()
+        ServiceLocator.reset()
         unmockkAll()
         super.tearDown()
     }
@@ -585,6 +593,8 @@ class SmsTransactionSaverTest : BaseViewModelTest() {
     @Test
     fun `convenience constructor resolves dependencies via ServiceLocator`() =
         runTest {
+            mockkObject(AppDatabase)
+            every { AppDatabase.getInstance(any()) } returns db
             val context = ApplicationProvider.getApplicationContext<android.content.Context>()
             val tagRepo = TagRepository(tagDao, db.transactionQueryDao())
             val resolveTravelModeTagUseCase = io.pm.finlight.domain.usecase.ResolveTravelModeTagUseCase(tagRepo)
@@ -595,5 +605,39 @@ class SmsTransactionSaverTest : BaseViewModelTest() {
             @Suppress("DEPRECATION")
             val deprecatedContextSaver = SmsTransactionSaver(context, resolveTravelModeTagUseCase, db)
             assertNotNull(deprecatedContextSaver)
+        }
+
+    @Test
+    fun `resolveAndSaveTransaction sanitizes amount, account names, and SMS hashes across all log paths`() =
+        runTest {
+            // Invalid amount
+            saver.resolveAndSaveTransaction(makeTxn().copy(amount = -42.75))
+
+            // Alias path
+            coEvery { accountAliasDao.findByAlias("SecretAliasBank") } returns AccountAlias("SecretAliasBank", 42)
+            saver.resolveAndSaveTransaction(makeTxn(account = "SecretAliasBank").copy(sourceSmsHash = "secret_hash_alias"))
+
+            // IGNORE conflict fallback & failure path
+            coEvery { accountAliasDao.findByAlias("SecretFailBank") } returns null
+            coEvery { accountDao.findByName("SecretFailBank") } returns null
+            coEvery { accountDao.insert(any()) } returns -1L
+            saver.resolveAndSaveTransaction(makeTxn(account = "SecretFailBank").copy(sourceSmsHash = "secret_hash_fail"))
+
+            // Duplicate hash path
+            coEvery { accountAliasDao.findByAlias("SecretDupBank") } returns AccountAlias("SecretDupBank", 7)
+            coEvery { transactionQueryDao.existsBySmsHash("secret_hash_dup") } returns true
+            saver.resolveAndSaveTransaction(makeTxn(account = "SecretDupBank").copy(sourceSmsHash = "secret_hash_dup"))
+
+            val msgs = ShadowLog.getLogsForTag("SmsTransactionSaver").map { it.msg }
+            assertTrue(msgs.isNotEmpty())
+            listOf("42.75", "SecretAliasBank", "SecretFailBank", "SecretDupBank", "secret_hash_dup").forEach { secret ->
+                assertFalse(msgs.any { it.contains(secret) }, "Must not log '$secret'")
+            }
+
+            // Release mode suppresses debug logs
+            ShadowLog.clear()
+            SecureLog.isDebugProvider = { false }
+            saver.resolveAndSaveTransaction(makeTxn(account = "SecretDupBank").copy(sourceSmsHash = "secret_hash_dup"))
+            assertTrue(ShadowLog.getLogsForTag("SmsTransactionSaver").none { it.type == Log.DEBUG })
         }
 }

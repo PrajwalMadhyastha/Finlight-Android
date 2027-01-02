@@ -30,9 +30,8 @@ import io.pm.finlight.RecurringTransactionViewModel
 import io.pm.finlight.Transaction
 import io.pm.finlight.di.FinlightViewModelFactory
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.viewmodel.PendingTransactionsViewModel
-import java.text.NumberFormat
-import java.util.Locale
 
 @Composable
 fun UpcomingPaymentsCard(
@@ -47,7 +46,6 @@ fun UpcomingPaymentsCard(
         ),
 ) {
     val pending by pendingViewModel.pendingTransactions.collectAsState()
-    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN")) }
 
     var selectedTransaction by remember { mutableStateOf<Transaction?>(null) }
 
@@ -93,7 +91,7 @@ fun UpcomingPaymentsCard(
                             onClick = { selectedTransaction = txn },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                         ) {
-                            Text(currencyFormat.format(txn.amount), style = MaterialTheme.typography.labelMedium)
+                            PrivacyAwareText(amount = txn.amount, maximumFractionDigits = 2, style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }

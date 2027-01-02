@@ -16,7 +16,10 @@ import io.pm.finlight.Account
 import io.pm.finlight.Category
 import io.pm.finlight.Tag
 import io.pm.finlight.TestApplication
+import io.pm.finlight.ui.assertContentDescriptionCount
+import io.pm.finlight.ui.assertNoContentDescriptionMatches
 import io.pm.finlight.ui.components.CategoryIconDisplay
+import io.pm.finlight.ui.components.HIDDEN_BALANCE_DESCRIPTION
 import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -70,6 +73,36 @@ class PickerSheetsTest {
 
         composeTestRule.onNodeWithText("SBI Credit").performClick()
         assertEquals(2, selectedAccount?.id)
+    }
+
+    @Test
+    fun accountPickerBottomSheet_privacyModeEnabled_masksCreditLimits() {
+        val accountsWithSelectedCard =
+            listOf(
+                Account(id = 1, name = "HDFC Savings", type = "SAVINGS"),
+                Account(id = 2, name = "SBI Credit", type = "CREDIT_CARD", creditLimit = 75000.0),
+                Account(id = 3, name = "Axis Credit", type = "CREDIT_CARD", creditLimit = 50000.0),
+            )
+
+        composeTestRule.setContent {
+            PersonalFinanceAppTheme(isPrivacyModeEnabled = true) {
+                AccountPickerBottomSheet(
+                    accounts = accountsWithSelectedCard,
+                    selectedAccountId = 2,
+                    onAccountSelected = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("Currently Selected • Limit: ₹ ****").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Currently Selected • Limit: hidden balance").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Limit: ₹ ****").assertIsDisplayed()
+        composeTestRule.onNodeWithText("₹75,000", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("₹50,000", substring = true).assertDoesNotExist()
+        // The unselected card keeps its own label, distinct from the selected card's.
+        composeTestRule.onNodeWithContentDescription("Limit: hidden balance").assertIsDisplayed()
+        composeTestRule.assertContentDescriptionCount(HIDDEN_BALANCE_DESCRIPTION, 0)
+        composeTestRule.assertNoContentDescriptionMatches(Regex("\\d"))
     }
 
     @Test

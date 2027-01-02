@@ -53,8 +53,12 @@ import io.pm.finlight.AccountWithBalance
 import io.pm.finlight.CreditCardMetrics
 import io.pm.finlight.isCreditCard
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
+import io.pm.finlight.ui.components.formatPrivacyAwareCurrency
+import io.pm.finlight.ui.components.privacyAmountSemantics
 import io.pm.finlight.ui.components.rememberDragDropState
 import io.pm.finlight.ui.components.rememberSafeBankLogoPainter
+import io.pm.finlight.ui.theme.LocalPrivacyMode
 import io.pm.finlight.ui.theme.PersonalFinanceAppTheme
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
@@ -354,6 +358,7 @@ private fun AccountListItem(
     onMoveDown: () -> Unit = {},
 ) {
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN")) }
+    val isPrivacyMode = LocalPrivacyMode.current
     val backgroundColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else Color.Transparent
     val interactionModifier =
         if (isReorderMode) {
@@ -403,10 +408,14 @@ private fun AccountListItem(
                 if (creditCardMetrics != null) {
                     Spacer(Modifier.height(2.dp))
                     if (creditCardMetrics.creditLimit != null) {
+                        val unbilledText = formatPrivacyAwareCurrency(creditCardMetrics.currentCycleUnbilled, isPrivacyMode, currencyFormat)
+                        val limitText = formatPrivacyAwareCurrency(creditCardMetrics.creditLimit, isPrivacyMode, currencyFormat)
+                        val unbilledLine = "Unbilled: $unbilledText / $limitText"
                         Text(
-                            text = "Unbilled: ${currencyFormat.format(creditCardMetrics.currentCycleUnbilled)} / ${currencyFormat.format(creditCardMetrics.creditLimit)}",
+                            text = unbilledLine,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.privacyAmountSemantics(isPrivacyMode, unbilledLine),
                         )
                         Spacer(Modifier.height(6.dp))
                         val utilization = creditCardMetrics.utilizationPercentage ?: 0f
@@ -425,29 +434,38 @@ private fun AccountListItem(
                             color = progressColor,
                         )
                     } else {
-                        Text(
-                            text = "Unbilled: ${currencyFormat.format(creditCardMetrics.currentCycleUnbilled)} • ${creditCardMetrics.daysRemainingInCycle}d left",
+                        PrivacyAwareText(
+                            amount = creditCardMetrics.currentCycleUnbilled,
+                            prefix = "Unbilled: ",
+                            suffix = " • ${creditCardMetrics.daysRemainingInCycle}d left",
+                            maximumFractionDigits = 2,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     if (creditCardMetrics.excludedAndRepaidAmount >= 0.01) {
                         Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "Personal spend: ${currencyFormat.format(creditCardMetrics.currentCycleSpend)}",
+                        PrivacyAwareText(
+                            amount = creditCardMetrics.currentCycleSpend,
+                            prefix = "Personal spend: ",
+                            maximumFractionDigits = 2,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 } else if (accountWithBalance.account.isCreditCard && (accountWithBalance.account.creditLimit ?: 0.0) > 0.0) {
-                    Text(
-                        text = "Limit: ${currencyFormat.format(accountWithBalance.account.creditLimit)}",
+                    PrivacyAwareText(
+                        amount = accountWithBalance.account.creditLimit ?: 0.0,
+                        prefix = "Limit: ",
+                        maximumFractionDigits = 2,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
-                    Text(
-                        text = "Balance: ${currencyFormat.format(accountWithBalance.balance)}",
+                    PrivacyAwareText(
+                        amount = accountWithBalance.balance,
+                        prefix = "Balance: ",
+                        maximumFractionDigits = 2,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

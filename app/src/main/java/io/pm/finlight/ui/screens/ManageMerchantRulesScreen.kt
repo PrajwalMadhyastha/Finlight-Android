@@ -35,6 +35,7 @@ import io.pm.finlight.TransactionType
 import io.pm.finlight.ui.components.ConfirmationDialog
 import io.pm.finlight.ui.components.EmptyStateMessage
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.ui.viewmodel.ManageMerchantRulesViewModel
@@ -990,11 +991,13 @@ fun ImpactedTransactionsSheet(
                                 }
 
                                 Column(horizontalAlignment = Alignment.End) {
-                                    Text(
-                                        text = "${if (isExpense) "-" else "+"}${FormatUtils.currencyFormatter.format(tx.transaction.amount)}",
+                                    PrivacyAwareText(
+                                        amount = tx.transaction.amount,
+                                        prefix = if (isExpense) "-" else "+",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = amountColor,
+                                        maximumFractionDigits = 2,
                                     )
                                     Spacer(Modifier.height(2.dp))
                                     Icon(

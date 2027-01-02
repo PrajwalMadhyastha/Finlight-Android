@@ -18,6 +18,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.pm.finlight.MerchantSpendingSummary
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
 import io.pm.finlight.ui.theme.ExpenseRedDark
 
 @Composable
@@ -78,11 +79,12 @@ fun MerchantSpendingCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Text(
-                "₹${"%,.2f".format(merchant.totalAmount)}",
+            PrivacyAwareText(
+                amount = merchant.totalAmount,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = ExpenseRedDark,
+                maximumFractionDigits = 2,
             )
         }
     }

@@ -15,7 +15,6 @@ import android.app.Application
 import android.app.backup.BackupManager
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.util.Log
 import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -27,22 +26,28 @@ import io.pm.finlight.data.health.DatabaseHealthChecker
 import io.pm.finlight.data.health.IDatabaseHealthChecker
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.domain.usecase.AutoSaveSmsTransactionUseCase
+import io.pm.finlight.domain.usecase.SmsAutoSaveOutcome
 import io.pm.finlight.ml.MlModelFactory
 import io.pm.finlight.ml.SmsClassifier
 import io.pm.finlight.ml.SmsEntityExtractor
 import io.pm.finlight.ui.theme.AppTheme
 import io.pm.finlight.utils.CategoryIconHelper
+import io.pm.finlight.utils.CsvRowEdit
 import io.pm.finlight.utils.DefaultDispatcherProvider
 import io.pm.finlight.utils.DispatcherProvider
 import io.pm.finlight.utils.FormatUtils
 import io.pm.finlight.utils.IWorkScheduler
+import io.pm.finlight.utils.SecureLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.OutputStream
 import java.util.*
+import java.util.concurrent.atomic.AtomicLong
 
 sealed class ScanResult {
     data class Success(val count: Int) : ScanResult()
@@ -158,6 +163,13 @@ class SettingsViewModel(
 
     val appLockEnabled: StateFlow<Boolean?> =
         settingsRepository.getAppLockEnabled().stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = null,
+        )
+
+    val isSmsIngestionEnabled: StateFlow<Boolean?> =
+        settingsRepository.getSmsIngestionEnabled().stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = null,
@@ -387,101 +399,6 @@ class SettingsViewModel(
                 merchantCategoryMappingRepository.getCategoryIdForMerchant(merchantName)
         }
 
-    fun rescanSmsWithNewRule(onComplete: (Int) -> Unit) {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) {
-            onComplete(0)
-            return
-        }
-
-        viewModelScope.launch {
-            _isScanning.value = true
-            var newTransactionsFound = 0
-            try {
-                val startDate = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -30) }.timeInMillis
-                val rawMessages = smsRepository.fetchAllSms(startDate)
-
-                val existingMappings =
-                    withContext(dispatchers.io) {
-                        merchantMappingRepository.allMappings.first().associateBy({ it.smsSender }, { it.merchantName })
-                    }
-                val existingSmsHashes =
-                    withContext(dispatchers.io) {
-                        transactionRepository.getAllSmsHashes().first().toMutableSet()
-                    }
-                val deletedSmsHashes =
-                    withContext(dispatchers.io) {
-                        transactionRepository.getAllDeletedSmsHashes().toMutableSet()
-                    }
-
-                val categoryFinderProvider = createCategoryFinderProvider()
-                val customSmsRuleProvider = createCustomSmsRuleProvider()
-                val merchantRenameRuleProvider = createMerchantRenameRuleProvider()
-                val ignoreRuleProvider = createIgnoreRuleProvider()
-                val merchantCategoryMappingProvider = createMerchantCategoryMappingProvider()
-
-                val parsedList =
-                    if (rawMessages.isEmpty()) {
-                        emptyList()
-                    } else {
-                        nerExtractorProvider().use { nerExtractor ->
-                            withContext(dispatchers.default) {
-                                rawMessages.map { sms ->
-                                    async {
-                                        val customRuleResult =
-                                            SmsParser.parseWithOnlyCustomRules(
-                                                sms = sms,
-                                                customSmsRuleProvider = customSmsRuleProvider,
-                                                merchantRenameRuleProvider = merchantRenameRuleProvider,
-                                                merchantCategoryMappingProvider = merchantCategoryMappingProvider,
-                                                categoryFinderProvider = categoryFinderProvider,
-                                            )
-                                        val potential =
-                                            if (customRuleResult is ParseResult.Success) {
-                                                customRuleResult.transaction
-                                            } else {
-                                                SmsParser.parse(
-                                                    sms,
-                                                    existingMappings,
-                                                    customSmsRuleProvider,
-                                                    merchantRenameRuleProvider,
-                                                    ignoreRuleProvider,
-                                                    merchantCategoryMappingProvider,
-                                                    categoryFinderProvider,
-                                                    smsParseTemplateProvider,
-                                                    nerEntities = nerExtractor.extract(sms.body),
-                                                )
-                                            }
-                                        if (potential != null) {
-                                            val legacyHash = SmsParser.computeLegacySmsHash(sms.sender, sms.body)
-                                            Pair(potential, legacyHash)
-                                        } else {
-                                            null
-                                        }
-                                    }
-                                }.awaitAll().filterNotNull()
-                            }
-                        }
-                    }
-
-                val newPotentialTransactions =
-                    filterAndUpgradePotentialTransactions(parsedList, existingSmsHashes, deletedSmsHashes)
-
-                for (potentialTxn in newPotentialTransactions) {
-                    val success = autoSaveSmsTransactionUseCase(potentialTxn, source = "Imported")
-                    if (success) {
-                        newTransactionsFound++
-                        potentialTxn.sourceSmsHash?.let { existingSmsHashes.add(it) }
-                    }
-                }
-            } catch (e: Exception) {
-                Log.e("SettingsViewModel", "Error during retro SMS scan", e)
-            } finally {
-                _isScanning.value = false
-                onComplete(newTransactionsFound)
-            }
-        }
-    }
-
     // --- REFACTORED: This function now implements chunked processing with progress reporting ---
     fun startSmsScanAndIdentifyMappings(
         startDate: Long?,
@@ -499,6 +416,8 @@ class SettingsViewModel(
             _processedSmsCount.value = 0
             _totalSmsToScan.value = 0
             var autoImportedCount = 0
+            var skippedUnresolvedCount = 0
+            val skippedUnresolvedHashes = mutableSetOf<String>()
 
             try {
                 // 2. Fetch all messages
@@ -580,9 +499,18 @@ class SettingsViewModel(
                             filterAndUpgradePotentialTransactions(parsedList, existingSmsHashes, deletedSmsHashes)
 
                         for (potentialTxn in newPotentialTransactions) {
-                            if (autoSaveSmsTransactionUseCase(potentialTxn, source = "Imported")) {
-                                autoImportedCount++
-                                potentialTxn.sourceSmsHash?.let { existingSmsHashes.add(it) }
+                            when (autoSaveSmsTransactionUseCase.saveWithCurrencyRouting(potentialTxn, source = "Imported")) {
+                                SmsAutoSaveOutcome.Saved -> {
+                                    autoImportedCount++
+                                    potentialTxn.sourceSmsHash?.let { existingSmsHashes.add(it) }
+                                }
+                                SmsAutoSaveOutcome.SkippedUnresolved -> {
+                                    val hash = potentialTxn.sourceSmsHash
+                                    if (hash == null || skippedUnresolvedHashes.add(hash)) {
+                                        skippedUnresolvedCount++
+                                    }
+                                }
+                                SmsAutoSaveOutcome.NotSaved -> Unit
                             }
                         }
 
@@ -592,11 +520,23 @@ class SettingsViewModel(
                 }
 
                 // Report final count
-                val message = if (autoImportedCount > 0) "Successfully imported $autoImportedCount new transactions." else "No new transactions found."
+                val message =
+                    when {
+                        skippedUnresolvedCount > 0 && autoImportedCount > 0 ->
+                            "Successfully imported $autoImportedCount new transactions. " +
+                                "Skipped $skippedUnresolvedCount with an unclear currency during a trip."
+                        skippedUnresolvedCount > 0 ->
+                            "No new transactions imported. " +
+                                "Skipped $skippedUnresolvedCount with an unclear currency during a trip."
+                        autoImportedCount > 0 -> "Successfully imported $autoImportedCount new transactions."
+                        else -> "No new transactions found."
+                    }
                 _uiEvent.send(message)
                 onComplete(autoImportedCount)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Log.e("SettingsViewModel", "Error during SMS scan", e)
+                SecureLog.e("SettingsViewModel", "Error during SMS scan", e)
                 _uiEvent.send("An error occurred during scan.")
                 onComplete(0) // Return 0 imported on error
             } finally {
@@ -750,11 +690,19 @@ class SettingsViewModel(
         }
     }
 
+    fun setSmsIngestionEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.saveSmsIngestionEnabled(enabled)
+        }
+    }
+
     fun setUnknownTransactionPopupEnabled(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.saveUnknownTransactionPopupEnabled(enabled)
         }
     }
+
+    private val csvReportSessionIds = AtomicLong(0L)
 
     fun validateCsvFile(uri: Uri) {
         viewModelScope.launch {
@@ -762,32 +710,17 @@ class SettingsViewModel(
             withContext(dispatchers.io) {
                 try {
                     val report = generateValidationReport(uri)
-                    _csvValidationReport.value = report
+                    _csvValidationReport.value = report.copy(sessionId = csvReportSessionIds.incrementAndGet())
                 } catch (e: Exception) {
-                    Log.e("SettingsViewModel", "CSV validation failed for URI: $uri", e)
+                    SecureLog.e("SettingsViewModel", "CSV validation failed.", e)
                 }
             }
         }
     }
 
-    private suspend fun generateValidationReport(
-        uri: Uri,
-        initialData: List<ReviewableRow>? = null,
-    ): CsvValidationReport {
+    private suspend fun generateValidationReport(uri: Uri): CsvValidationReport {
         val accountsMap = accountRepository.getAllAccountsSnapshot().associateBy { it.name }
         val categoriesMap = categoryRepository.getAllCategoriesSnapshot().associateBy { it.name }
-
-        if (initialData != null) {
-            val revalidatedRows =
-                initialData.map {
-                    createReviewableRow(it.lineNumber, it.rowData, accountsMap, categoriesMap)
-                }
-            return CsvValidationReport(
-                header = _csvValidationReport.value?.header ?: emptyList(),
-                reviewableRows = revalidatedRows,
-                totalRowCount = revalidatedRows.size,
-            )
-        }
 
         val reviewableRows = mutableListOf<ReviewableRow>()
         var header = emptyList<String>()
@@ -803,16 +736,43 @@ class SettingsViewModel(
             while (lineIterator.hasNext()) {
                 lineNumber++
                 val line = lineIterator.next()
-                val tokens = line.split(",(?=(?:[^\"]*\"[^\"]*\")*[^\"]*$)".toRegex()).map { it.trim().removeSurrounding("\"") }
-                reviewableRows.add(createReviewableRow(lineNumber + 1, tokens, accountsMap, categoriesMap))
+                val tokens =
+                    line.split(",(?=(?:[^\"]*\"[^\"]*\")*[^\"]*$)".toRegex()).map(DataExportService::decodeCsvField)
+                reviewableRows.add(createReviewableRow(lineNumber + 1, tokens, header, accountsMap, categoriesMap))
             }
         }
         return CsvValidationReport(header, reviewableRows, lineNumber)
     }
 
+    private fun isFinlightExportHeader(header: List<String>): Boolean =
+        header.contains("Id") && header.contains("ParentId")
+
+    private fun isSplitParentRow(
+        header: List<String>,
+        tokens: List<String>,
+    ): Boolean =
+        isFinlightExportHeader(header) &&
+            tokens.getOrNull(header.indexOf("ParentId"))?.isBlank() == true &&
+            tokens.getOrNull(header.indexOf("Category")) == DataExportService.SPLIT_PARENT_CATEGORY
+
+    private fun keepSplitMarker(
+        header: List<String>,
+        originalRow: List<String>,
+        editedFields: Map<String, String>,
+    ): Map<String, String> =
+        if (
+            isSplitParentRow(header, originalRow) &&
+            editedFields["Category"]?.equals(DataExportService.SPLIT_PARENT_CATEGORY, ignoreCase = true) == true
+        ) {
+            editedFields - "Category"
+        } else {
+            editedFields
+        }
+
     private fun createReviewableRow(
         lineNumber: Int,
         tokens: List<String>,
+        header: List<String>,
         accounts: Map<String, Account>,
         categories: Map<String, Category>,
     ): ReviewableRow {
@@ -840,7 +800,7 @@ class SettingsViewModel(
         val categoryName = tokens[6]
         val accountName = tokens[7]
 
-        val categoryExists = categories.containsKey(categoryName)
+        val categoryExists = isSplitParentRow(header, tokens) || categories.containsKey(categoryName)
         val accountExists = accounts.containsKey(accountName)
 
         val status =
@@ -862,32 +822,64 @@ class SettingsViewModel(
     }
 
     fun removeRowFromReport(rowToRemove: ReviewableRow) {
-        _csvValidationReport.value?.let { currentReport ->
-            val updatedRows = currentReport.reviewableRows.filter { it.lineNumber != rowToRemove.lineNumber }
-            _csvValidationReport.value = currentReport.copy(reviewableRows = updatedRows)
+        _csvValidationReport.update { report ->
+            report?.copy(reviewableRows = report.reviewableRows.filter { it.lineNumber != rowToRemove.lineNumber })
         }
     }
 
-    fun updateAndRevalidateRow(
+    /** Merges the editor's fields into the row at [lineNumber] and revalidates it. No-op without a report or such a row. */
+    fun applyCsvRowEdit(
         lineNumber: Int,
-        correctedData: List<String>,
+        editedFields: Map<String, String>,
     ) {
         viewModelScope.launch {
-            _csvValidationReport.value?.let { currentReport ->
-                val currentRows = currentReport.reviewableRows.toMutableList()
-                val indexToUpdate = currentRows.indexOfFirst { it.lineNumber == lineNumber }
+            val start = _csvValidationReport.value ?: return@launch
+            if (start.reviewableRows.none { it.lineNumber == lineNumber }) return@launch
+            val sessionId = start.sessionId
 
-                if (indexToUpdate != -1) {
-                    val revalidatedRow =
-                        withContext(dispatchers.io) {
-                            val accountsMap = accountRepository.getAllAccountsSnapshot().associateBy { it.name }
-                            val categoriesMap = categoryRepository.getAllCategoriesSnapshot().associateBy { it.name }
-                            createReviewableRow(lineNumber, correctedData, accountsMap, categoriesMap)
-                        }
-                    currentRows[indexToUpdate] = revalidatedRow
-                    _csvValidationReport.value = currentReport.copy(reviewableRows = currentRows)
+            val (accountsMap, categoriesMap) =
+                withContext(dispatchers.io) {
+                    accountRepository.getAllAccountsSnapshot().associateBy { it.name } to
+                        categoryRepository.getAllCategoriesSnapshot().associateBy { it.name }
+                }
+
+            _csvValidationReport.update { report ->
+                if (report == null || report.sessionId != sessionId || report.reviewableRows.none { it.lineNumber == lineNumber }) {
+                    report
+                } else {
+                    report.copy(
+                        reviewableRows =
+                            report.reviewableRows.map { row ->
+                                if (row.lineNumber == lineNumber) {
+                                    reviewEditedRow(row, report.header, editedFields, accountsMap, categoriesMap)
+                                } else {
+                                    row
+                                }
+                            },
+                    )
                 }
             }
+        }
+    }
+
+    private fun reviewEditedRow(
+        row: ReviewableRow,
+        header: List<String>,
+        editedFields: Map<String, String>,
+        accounts: Map<String, Account>,
+        categories: Map<String, Category>,
+    ): ReviewableRow {
+        val effectiveFields = keepSplitMarker(header, row.rowData, editedFields)
+        val merged = CsvRowEdit.mergeIntoRow(header, row.rowData, effectiveFields)
+        return if (CsvRowEdit.isMissingRequiredPick(header, merged)) {
+            ReviewableRow(
+                row.lineNumber,
+                merged,
+                CsvRowStatus.INVALID_COLUMN_COUNT,
+                CsvRowEdit.MISSING_PICK_MESSAGE,
+            )
+        } else {
+            createReviewableRow(row.lineNumber, merged, header, accounts, categories)
         }
     }
 
@@ -895,11 +887,11 @@ class SettingsViewModel(
         viewModelScope.launch(dispatchers.io) {
             val header =
                 _csvValidationReport.value?.header ?: run {
-                    Log.e("CsvImport", "Header not found in validation report. Aborting.")
+                    SecureLog.e("CsvImport", "Header not found in validation report. Aborting.")
                     return@launch
                 }
             val rows = rowsToImport.map { it.rowData }
-            val isFinlightExport = header.contains("Id") && header.contains("ParentId")
+            val isFinlightExport = isFinlightExportHeader(header)
 
             val learnedMappings = mutableMapOf<String, Int>()
             val allCategories = categoryRepository.getAllCategoriesSnapshot()
@@ -919,11 +911,11 @@ class SettingsViewModel(
                                 MerchantCategoryMapping(parsedName = merchant, categoryId = categoryId)
                             }
                         merchantCategoryMappingRepository.insertAll(newMappings)
-                        Log.d("CsvImport", "Learned and saved ${newMappings.size} new merchant-category mappings.")
+                        SecureLog.d("CsvImport", "Learned and saved ${newMappings.size} new merchant-category mappings.")
                     }
                 }
             } catch (e: Exception) {
-                Log.e("CsvImport", "Failed to import CSV", e)
+                SecureLog.e("CsvImport", "Failed to import CSV", e)
                 _uiEvent.send("CSV import failed: ${e.localizedMessage ?: "Unknown error"}")
             }
         }
@@ -935,25 +927,27 @@ class SettingsViewModel(
         learnedMappings: MutableMap<String, Int>,
         usedColorKeys: MutableList<String>,
     ) {
-        val idMap = mutableMapOf<String, Long>()
+        val splitParentIdMap = mutableMapOf<String, Long>()
         val parents = rows.filter { it[header.indexOf("ParentId")].isBlank() }
         val children = rows.filter { it[header.indexOf("ParentId")].isNotBlank() }
 
         for (row in parents) {
             val oldId = row[header.indexOf("Id")]
-            val isSplit = row[header.indexOf("Category")] == "Split Transaction"
+            val isSplit = isSplitParentRow(header, row)
             val transaction =
                 createTransactionFromRow(row, header, isSplit = isSplit, learnedMappings = learnedMappings, usedColorKeys = usedColorKeys)
             val newId = transactionRepository.insertTransactionWithTags(transaction, getTagsFromRow(row, header))
-            idMap[oldId] = newId
+            if (isSplit && newId > 0L) {
+                splitParentIdMap[oldId] = newId
+            }
         }
 
         val splits = mutableListOf<SplitTransaction>()
         for (row in children) {
             val parentIdCsv = row[header.indexOf("ParentId")]
-            val newParentId = idMap[parentIdCsv]?.toInt()
+            val newParentId = splitParentIdMap[parentIdCsv]?.toInt()
             if (newParentId == null) {
-                Log.w("CsvImport", "Could not find parent for split row: $row")
+                SecureLog.w("CsvImport", "Skipping split row: parent missing or not imported as a split.")
                 continue
             }
             val split = createSplitFromRow(row, header, newParentId, usedColorKeys)
@@ -1175,5 +1169,91 @@ class SettingsViewModel(
 
     fun clearRepairResultMessage() {
         _repairResultMessage.value = null
+    }
+
+    private suspend fun writeExportToUri(
+        targetUri: Uri,
+        errorMessage: String,
+        block: suspend (OutputStream) -> String,
+    ) {
+        try {
+            val outputStream = context.contentResolver.openOutputStream(targetUri)
+            if (outputStream == null) {
+                _uiEvent.send(errorMessage)
+                return
+            }
+            val message =
+                outputStream.use { stream ->
+                    block(stream)
+                }
+            _uiEvent.send(message)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            _uiEvent.send(errorMessage)
+        }
+    }
+
+    private fun launchFileExport(
+        targetUri: Uri,
+        errorMessage: String,
+        block: suspend (OutputStream) -> String,
+    ) {
+        viewModelScope.launch(dispatchers.io) {
+            writeExportToUri(targetUri, errorMessage, block)
+        }
+    }
+
+    fun exportDataToJson(targetUri: Uri) {
+        launchFileExport(targetUri, errorMessage = "Error saving file.") { stream ->
+            if (DataExportService.exportToJson(context, stream)) {
+                "Data exported successfully!"
+            } else {
+                "Error exporting data."
+            }
+        }
+    }
+
+    fun exportDataToCsv(targetUri: Uri) {
+        viewModelScope.launch(dispatchers.io) {
+            try {
+                val csvString = DataExportService.exportToCsvString(context)
+                if (csvString == null) {
+                    _uiEvent.send("Error exporting CSV data.")
+                } else {
+                    writeExportToUri(targetUri, errorMessage = "Error saving CSV file.") { stream ->
+                        stream.write(csvString.toByteArray(Charsets.UTF_8))
+                        "CSV exported successfully!"
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _uiEvent.send("Error exporting CSV data.")
+            }
+        }
+    }
+
+    fun saveCsvTemplate(targetUri: Uri) {
+        launchFileExport(targetUri, errorMessage = "Error saving template.") { stream ->
+            stream.write(DataExportService.getCsvTemplateString().toByteArray(Charsets.UTF_8))
+            "Template saved!"
+        }
+    }
+
+    fun importDataFromJson(sourceUri: Uri) {
+        viewModelScope.launch(dispatchers.io) {
+            try {
+                if (DataExportService.importDataFromJson(context, sourceUri)) {
+                    _uiEvent.send("Data imported successfully! Please restart the app.")
+                } else {
+                    _uiEvent.send("Failed to import data.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _uiEvent.send("Failed to import data.")
+            }
+        }
     }
 }

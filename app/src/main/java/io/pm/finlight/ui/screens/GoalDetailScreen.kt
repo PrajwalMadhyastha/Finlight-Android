@@ -27,6 +27,10 @@ import androidx.navigation.NavController
 import io.pm.finlight.Transaction
 import io.pm.finlight.data.db.entity.GoalContribution
 import io.pm.finlight.ui.components.GlassPanel
+import io.pm.finlight.ui.components.PrivacyAwareText
+import io.pm.finlight.ui.components.formatPrivacyAwareCurrency
+import io.pm.finlight.ui.components.privacyAmountSemantics
+import io.pm.finlight.ui.theme.LocalPrivacyMode
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.ui.viewmodel.GoalViewModel
@@ -150,6 +154,8 @@ fun GoalDetailScreen(
 
     val currencyFormat = remember { FormatUtils.currencyFormatter }
     val dateFormat = remember { FormatUtils.displayDateFormatter }
+    val isPrivacyMode = LocalPrivacyMode.current
+    val formatAmount: (Double) -> String = { formatPrivacyAwareCurrency(it, isPrivacyMode, currencyFormat) }
 
     val daysRemaining =
         currentGoal.targetDate?.let {
@@ -230,17 +236,21 @@ fun GoalDetailScreen(
 
                         Spacer(modifier = Modifier.height(24.dp))
 
+                        val savedText = "${formatAmount(totalSaved)} saved of ${formatAmount(currentGoal.targetAmount)}"
                         Text(
-                            text = "${currencyFormat.format(totalSaved)} saved of ${currencyFormat.format(currentGoal.targetAmount)}",
+                            text = savedText,
+                            modifier = Modifier.privacyAmountSemantics(isPrivacyMode, savedText),
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         if (goalProgress.totalOfflineSavings > 0.0) {
+                            val breakdownText =
+                                "(${formatAmount(goalProgress.linkedTotal)} linked + ${formatAmount(goalProgress.totalOfflineSavings)} offline)"
                             Text(
-                                text = "(${currencyFormat.format(goalProgress.linkedTotal)} linked + ${currencyFormat.format(goalProgress.totalOfflineSavings)} offline)",
+                                text = breakdownText,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 4.dp),
+                                modifier = Modifier.padding(top = 4.dp).privacyAmountSemantics(isPrivacyMode, breakdownText),
                             )
                         }
 
@@ -303,7 +313,13 @@ fun GoalDetailScreen(
                                 Text(text = contrib.description.ifBlank { "Manual Addition" }, style = MaterialTheme.typography.titleMedium)
                                 Text(text = dateFormat.format(Date(contrib.date)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Text(text = currencyFormat.format(contrib.amount), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(end = 8.dp))
+                            PrivacyAwareText(
+                                amount = contrib.amount,
+                                maximumFractionDigits = 2,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(end = 8.dp),
+                            )
                             Row {
                                 IconButton(onClick = {
                                     contributionToEdit = contrib
@@ -356,8 +372,9 @@ fun GoalDetailScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Text(
-                                text = currencyFormat.format(txn.amount),
+                            PrivacyAwareText(
+                                amount = txn.amount,
+                                maximumFractionDigits = 2,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(end = 16.dp)
