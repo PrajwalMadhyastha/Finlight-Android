@@ -4,16 +4,9 @@ import android.os.Build
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTextClearance
 import androidx.navigation.NavController
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.mockk.every
@@ -22,6 +15,11 @@ import io.mockk.verify
 import io.pm.finlight.TestApplication
 import io.pm.finlight.TransactionViewModel
 import io.pm.finlight.di.ServiceLocator
+import io.pm.finlight.ui.assertCalendarMatches
+import io.pm.finlight.ui.buildLocalTestCalendar
+import io.pm.finlight.ui.clearDatePickerTextInputAndConfirmOk
+import io.pm.finlight.ui.datePickerDayNode
+import io.pm.finlight.ui.formatDatePickerDayLabel
 import io.pm.finlight.ui.privacyTestDetails
 import io.pm.finlight.ui.privacyTestTransaction
 import io.pm.finlight.ui.screens.TransactionDetailScreen
@@ -33,7 +31,6 @@ import io.pm.finlight.utils.withDefaultTimeZone
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -69,36 +66,28 @@ class TransactionDateTimePickerFlowTest {
         ServiceLocator.reset()
     }
 
-    private fun buildLocalCalendar(
-        year: Int = 2026,
-        month: Int = Calendar.NOVEMBER,
-        day: Int = 12,
-        hour: Int,
-        minute: Int,
-        second: Int = 7,
-        millisecond: Int = 123,
-    ): Calendar =
-        Calendar.getInstance().apply {
-            set(Calendar.YEAR, year)
-            set(Calendar.MONTH, month)
-            set(Calendar.DAY_OF_MONTH, day)
-            set(Calendar.HOUR_OF_DAY, hour)
-            set(Calendar.MINUTE, minute)
-            set(Calendar.SECOND, second)
-            set(Calendar.MILLISECOND, millisecond)
+    private fun renderDatePickerFlow(
+        initialDateTime: Calendar,
+        showDatePicker: Boolean = true,
+        showTimePicker: Boolean = false,
+        onDateSelected: (Calendar) -> Unit = {},
+        onTimeSelected: (Calendar) -> Unit = {},
+        onDismissDatePicker: () -> Unit = {},
+    ) {
+        composeTestRule.setContent {
+            PersonalFinanceAppTheme {
+                TransactionDateTimePickerFlow(
+                    showDatePicker = showDatePicker,
+                    showTimePicker = showTimePicker,
+                    initialDateTime = initialDateTime,
+                    popupContainerColor = Color.White,
+                    onDateSelected = onDateSelected,
+                    onTimeSelected = onTimeSelected,
+                    onDismissDatePicker = onDismissDatePicker,
+                    onDismissTimePicker = {},
+                )
+            }
         }
-
-    private fun dayNode(dayLabel: String) =
-        composeTestRule.onNode(
-            hasText(dayLabel, substring = true) and hasClickAction(),
-        )
-
-    private fun clearDateTextInputAndConfirmOk() {
-        composeTestRule.onNodeWithContentDescription("Switch to text input mode").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextClearance()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("OK").performClick()
         composeTestRule.waitForIdle()
     }
 
@@ -110,44 +99,30 @@ class TransactionDateTimePickerFlowTest {
         expectedDay: Int,
     ) {
         withDefaultTimeZone(zoneId) {
-            val initial = buildLocalCalendar(hour = hour, minute = minute)
+            val initial = buildLocalTestCalendar(hour = hour, minute = minute)
             val originalMillis = initial.timeInMillis
             var emitted: Calendar? = null
 
-            composeTestRule.setContent {
-                PersonalFinanceAppTheme {
-                    TransactionDateTimePickerFlow(
-                        showDatePicker = true,
-                        showTimePicker = false,
-                        initialDateTime = initial,
-                        popupContainerColor = Color.White,
-                        onDateSelected = { emitted = it },
-                        onTimeSelected = {},
-                        onDismissDatePicker = {},
-                        onDismissTimePicker = {},
-                    )
-                }
-            }
-            composeTestRule.waitForIdle()
+            renderDatePickerFlow(
+                initialDateTime = initial,
+                onDateSelected = { emitted = it },
+            )
 
-            dayNode("November 12, 2026").assertIsSelected()
+            composeTestRule.datePickerDayNode("November 12, 2026").assertIsSelected()
             if (pickDay != null) {
-                dayNode("November $pickDay, 2026").performClick()
+                composeTestRule.datePickerDayNode("November $pickDay, 2026").performClick()
                 composeTestRule.waitForIdle()
             }
             composeTestRule.onNodeWithText("OK").performClick()
             composeTestRule.waitForIdle()
 
-            val result = emitted
-            assertNotNull("Expected onDateSelected to emit a Calendar", result)
-            assertEquals(2026, result!!.get(Calendar.YEAR))
-            assertEquals(Calendar.NOVEMBER, result.get(Calendar.MONTH))
-            assertEquals(expectedDay, result.get(Calendar.DAY_OF_MONTH))
-            assertEquals(hour, result.get(Calendar.HOUR_OF_DAY))
-            assertEquals(minute, result.get(Calendar.MINUTE))
-            assertEquals(7, result.get(Calendar.SECOND))
-            assertEquals(123, result.get(Calendar.MILLISECOND))
-            assertEquals(zoneId, result.timeZone.id)
+            assertCalendarMatches(
+                actual = emitted,
+                expectedZoneId = zoneId,
+                day = expectedDay,
+                hour = hour,
+                minute = minute,
+            )
             assertEquals("initialDateTime must not be mutated", originalMillis, initial.timeInMillis)
         }
     }
@@ -170,6 +145,7 @@ class TransactionDateTimePickerFlowTest {
 
     private fun assertScreenDateTimeConfirmResult(
         zoneId: String,
+        year: Int = 2026,
         month: Int = Calendar.NOVEMBER,
         day: Int = 12,
         hour: Int,
@@ -178,17 +154,18 @@ class TransactionDateTimePickerFlowTest {
         expectedDay: Int,
     ) {
         withDefaultTimeZone(zoneId, FormatUtils.fullDateTimeFormatter) {
-            val initial = buildLocalCalendar(month = month, day = day, hour = hour, minute = minute)
-            val expected = buildLocalCalendar(month = month, day = expectedDay, hour = hour, minute = minute)
+            val initial = buildLocalTestCalendar(year = year, month = month, day = day, hour = hour, minute = minute)
+            val expected = buildLocalTestCalendar(year = year, month = month, day = expectedDay, hour = hour, minute = minute)
             val headerText = FormatUtils.fullDateTimeFormatter.format(Date(initial.timeInMillis))
 
             renderDetailScreenWithDate(initial.timeInMillis)
 
             composeTestRule.onNodeWithText(headerText).performClick()
             composeTestRule.waitForIdle()
+            composeTestRule.datePickerDayNode(formatDatePickerDayLabel(year, month, day)).assertIsSelected()
 
             if (pickDay != null) {
-                dayNode("November $pickDay, 2026").performClick()
+                composeTestRule.datePickerDayNode(formatDatePickerDayLabel(year, month, pickDay)).performClick()
                 composeTestRule.waitForIdle()
             }
             composeTestRule.onNodeWithText("OK").performClick()
@@ -270,37 +247,28 @@ class TransactionDateTimePickerFlowTest {
     @Config(qualifiers = "en-rUS-w411dp-h915dp")
     fun flow_timeOnlyConfirm_keepsOriginalDayAndDoesNotMutateInput() {
         withDefaultTimeZone("Asia/Kolkata") {
-            val initial = buildLocalCalendar(hour = 0, minute = 30)
+            val initial = buildLocalTestCalendar(hour = 0, minute = 30)
             val originalMillis = initial.timeInMillis
             var emitted: Calendar? = null
 
-            composeTestRule.setContent {
-                PersonalFinanceAppTheme {
-                    TransactionDateTimePickerFlow(
-                        showDatePicker = false,
-                        showTimePicker = true,
-                        initialDateTime = initial,
-                        popupContainerColor = Color.White,
-                        onDateSelected = {},
-                        onTimeSelected = { emitted = it },
-                        onDismissDatePicker = {},
-                        onDismissTimePicker = {},
-                    )
-                }
-            }
-            composeTestRule.waitForIdle()
+            renderDatePickerFlow(
+                initialDateTime = initial,
+                showDatePicker = false,
+                showTimePicker = true,
+                onTimeSelected = { emitted = it },
+            )
             composeTestRule.onNodeWithText("OK").performClick()
             composeTestRule.waitForIdle()
 
-            val result = emitted
-            assertNotNull(result)
-            assertNotSame(initial, result)
-            assertEquals(2026, result!!.get(Calendar.YEAR))
-            assertEquals(Calendar.NOVEMBER, result.get(Calendar.MONTH))
-            assertEquals(12, result.get(Calendar.DAY_OF_MONTH))
-            assertEquals(0, result.get(Calendar.HOUR_OF_DAY))
-            assertEquals(30, result.get(Calendar.MINUTE))
-            assertEquals(originalMillis, result.timeInMillis)
+            assertCalendarMatches(
+                actual = emitted,
+                expectedZoneId = "Asia/Kolkata",
+                day = 12,
+                hour = 0,
+                minute = 30,
+            )
+            assertNotSame(initial, emitted)
+            assertEquals(originalMillis, emitted!!.timeInMillis)
             assertEquals(originalMillis, initial.timeInMillis)
         }
     }
@@ -309,25 +277,12 @@ class TransactionDateTimePickerFlowTest {
     @Config(qualifiers = "en-rUS-w411dp-h915dp")
     fun flow_dateTextInputCleared_doesNotCallOnDateSelected() {
         withDefaultTimeZone("Asia/Kolkata") {
-            val initial = buildLocalCalendar(hour = 10, minute = 0)
             var emitted: Calendar? = null
-
-            composeTestRule.setContent {
-                PersonalFinanceAppTheme {
-                    TransactionDateTimePickerFlow(
-                        showDatePicker = true,
-                        showTimePicker = false,
-                        initialDateTime = initial,
-                        popupContainerColor = Color.White,
-                        onDateSelected = { emitted = it },
-                        onTimeSelected = {},
-                        onDismissDatePicker = {},
-                        onDismissTimePicker = {},
-                    )
-                }
-            }
-            composeTestRule.waitForIdle()
-            clearDateTextInputAndConfirmOk()
+            renderDatePickerFlow(
+                initialDateTime = buildLocalTestCalendar(hour = 10, minute = 0),
+                onDateSelected = { emitted = it },
+            )
+            composeTestRule.clearDatePickerTextInputAndConfirmOk()
 
             assertNull(emitted)
         }
@@ -337,25 +292,13 @@ class TransactionDateTimePickerFlowTest {
     @Config(qualifiers = "en-rUS-w411dp-h915dp")
     fun flow_dateCancel_callsDismissAndDoesNotEmit() {
         withDefaultTimeZone("Asia/Kolkata") {
-            val initial = buildLocalCalendar(hour = 10, minute = 0)
             var dismissed = false
             var selected = false
-
-            composeTestRule.setContent {
-                PersonalFinanceAppTheme {
-                    TransactionDateTimePickerFlow(
-                        showDatePicker = true,
-                        showTimePicker = false,
-                        initialDateTime = initial,
-                        popupContainerColor = Color.White,
-                        onDateSelected = { selected = true },
-                        onTimeSelected = {},
-                        onDismissDatePicker = { dismissed = true },
-                        onDismissTimePicker = {},
-                    )
-                }
-            }
-            composeTestRule.waitForIdle()
+            renderDatePickerFlow(
+                initialDateTime = buildLocalTestCalendar(hour = 10, minute = 0),
+                onDateSelected = { selected = true },
+                onDismissDatePicker = { dismissed = true },
+            )
             composeTestRule.onNodeWithText("Cancel").performClick()
             composeTestRule.waitForIdle()
 
@@ -375,6 +318,11 @@ class TransactionDateTimePickerFlowTest {
     @Config(qualifiers = "en-rUS-w411dp-h915dp")
     fun transactionDetail_dateAndTimeOkWithoutChange_0100_inAsiaKolkata() =
         assertScreenDateTimeConfirmResult("Asia/Kolkata", hour = 1, minute = 0, pickDay = null, expectedDay = 12)
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h915dp")
+    fun transactionDetail_dateAndTimeOkWithoutChange_0200_inAsiaKolkata() =
+        assertScreenDateTimeConfirmResult("Asia/Kolkata", hour = 2, minute = 0, pickDay = null, expectedDay = 12)
 
     @Test
     @Config(qualifiers = "en-rUS-w411dp-h915dp")
@@ -423,14 +371,15 @@ class TransactionDateTimePickerFlowTest {
     @Config(qualifiers = "en-rUS-w411dp-h915dp")
     fun transactionDetail_dateOkThenTimeCancel_savesNothingAndHeaderKeepsStoredValue() {
         withDefaultTimeZone("Asia/Kolkata", FormatUtils.fullDateTimeFormatter) {
-            val initial = buildLocalCalendar(day = 12, hour = 1, minute = 0)
+            val initial = buildLocalTestCalendar(day = 12, hour = 1, minute = 0)
             val headerText = FormatUtils.fullDateTimeFormatter.format(Date(initial.timeInMillis))
 
             renderDetailScreenWithDate(initial.timeInMillis)
 
             composeTestRule.onNodeWithText(headerText).performClick()
             composeTestRule.waitForIdle()
-            dayNode("November 15, 2026").performClick()
+            composeTestRule.datePickerDayNode("November 12, 2026").assertIsSelected()
+            composeTestRule.datePickerDayNode("November 15, 2026").performClick()
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithText("OK").performClick()
             composeTestRule.waitForIdle()
@@ -445,7 +394,7 @@ class TransactionDateTimePickerFlowTest {
             // Reopen the flow and confirm pendingDateTime was cleared (12 Nov highlighted, not 15 Nov).
             composeTestRule.onNodeWithText(headerText).performClick()
             composeTestRule.waitForIdle()
-            dayNode("November 12, 2026").assertIsSelected()
+            composeTestRule.datePickerDayNode("November 12, 2026").assertIsSelected()
         }
     }
 }
