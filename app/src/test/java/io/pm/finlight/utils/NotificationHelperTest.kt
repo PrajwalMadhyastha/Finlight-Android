@@ -1298,6 +1298,23 @@ class NotificationHelperTest : BaseViewModelTest() {
     }
 
     @Test
+    fun `showSplitOrPendingMergeRefusedNotification_replacesMergePrompt`() {
+        assertMergeRefusedReplacesPrompt(
+            childId = 16,
+            postRefusal = { NotificationHelper.showSplitOrPendingMergeRefusedNotification(context, it) },
+            expectedText = "One of these transactions is split, pending or skipped, so they can't be merged.",
+        )
+    }
+
+    @Test
+    fun `showSplitOrPendingMergeRefusedNotification_skipsWhenNotificationsNotAllowed`() {
+        assertMergeRefusedSkippedWithoutPermission(
+            childId = 17,
+            postRefusal = { NotificationHelper.showSplitOrPendingMergeRefusedNotification(context, it) },
+        )
+    }
+
+    @Test
     fun `showTransactionNotification_buildsAndPostsCorrectlyForExpenseAndIncome`() {
         val expenseTxn = Transaction(id = 501, description = "Mystery Merchant", amount = 120.0, transactionType = TransactionType.EXPENSE, date = 0L, accountId = 1, categoryId = 1, notes = null)
         NotificationHelper.showTransactionNotification(context, expenseTxn)
@@ -1481,6 +1498,9 @@ class NotificationHelperTest : BaseViewModelTest() {
             "showLinkedReimbursementParentMergeRefusedNotification" to {
                 NotificationHelper.showLinkedReimbursementParentMergeRefusedNotification(context, secretTransaction.id)
             },
+            "showSplitOrPendingMergeRefusedNotification" to {
+                NotificationHelper.showSplitOrPendingMergeRefusedNotification(context, secretTransaction.id)
+            },
             "showDailyReportNotification" to {
                 NotificationHelper.showDailyReportNotification(context, "Daily Report", SECRET_AMOUNT, categories, 0L)
             },
@@ -1575,7 +1595,8 @@ class NotificationHelperTest : BaseViewModelTest() {
                 "showMergeTransactionNotification" -
                 "showReimbursedMergeRefusedNotification" -
                 "showLinkedReimbursementMergeRefusedNotification" -
-                "showLinkedReimbursementParentMergeRefusedNotification"
+                "showLinkedReimbursementParentMergeRefusedNotification" -
+                "showSplitOrPendingMergeRefusedNotification"
         assertEquals(expectedIds.keys, privatePosters.keys)
 
         privatePosters.forEach { (name, post) ->

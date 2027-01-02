@@ -33,6 +33,7 @@ import io.pm.finlight.TransactionImage
 import io.pm.finlight.ui.components.ConfirmationDialog
 import io.pm.finlight.ui.components.CreateAccountDialog
 import io.pm.finlight.ui.components.CreateCategoryDialog
+import io.pm.finlight.utils.DateUtils
 import java.util.Calendar
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -48,14 +49,17 @@ fun TransactionDateTimePickerFlow(
     onDismissTimePicker: () -> Unit,
 ) {
     if (showDatePicker) {
-        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialDateTime.timeInMillis)
+        val datePickerState =
+            rememberDatePickerState(
+                initialSelectedDateMillis =
+                    DateUtils.localMillisToPickerUtcMillis(initialDateTime.timeInMillis, initialDateTime.timeZone),
+            )
         DatePickerDialog(
             onDismissRequest = onDismissDatePicker,
             confirmButton = {
                 TextButton(onClick = {
                     datePickerState.selectedDateMillis?.let {
-                        val newCal = Calendar.getInstance().apply { timeInMillis = it }
-                        onDateSelected(newCal)
+                        onDateSelected(DateUtils.withPickerDate(initialDateTime, it))
                     }
                 }) { Text("OK") }
             },

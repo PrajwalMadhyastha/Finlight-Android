@@ -3,26 +3,40 @@ package io.pm.finlight.utils
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import io.pm.finlight.TransactionType
+import java.util.Calendar
 import java.util.Date
+import java.util.GregorianCalendar
+import java.util.TimeZone
 
 object CsvRowEdit {
     const val RESULT_FIELDS_KEY: String = "corrected_row"
     const val RESULT_LINE_KEY: String = "corrected_row_line"
     const val MISSING_PICK_MESSAGE: String = "Pick a category and an account to import this row."
 
+    /** Years the Material 3 date picker accepts (DatePickerDefaults.YearRange); a CSV date outside it is unreadable. */
+    internal val PICKER_YEAR_RANGE: IntRange = 1900..2100
+
     private val gson = Gson()
     private val mapType = object : TypeToken<Map<String?, String?>?>() {}.type
     private val requiredPickColumns = listOf("Category", "Account")
 
     /**
-     * The CSV date in millis, or null when [raw] is null or cannot be read with [FormatUtils.timestampFormatter].
+     * The CSV date in millis, or null when [raw] is null, cannot be read with [FormatUtils.timestampFormatter], or
+     * falls outside [PICKER_YEAR_RANGE] (or era AD) in the device default time zone.
      * Deliberately keeps that formatter's default leniency (same acceptance as `createReviewableRow`'s formatter) and
      * must never set `isLenient` on it: the formatter is a shared thread-local, so mutating it would change every
-     * caller on that thread and break editor/validator parity.
+     * caller on that thread. Rejecting out-of-range years makes the editor deliberately stricter than
+     * `createReviewableRow` so the Material 3 date picker never receives a year it cannot represent.
      */
     fun parseDate(raw: String?): Long? {
         if (raw.isNullOrBlank()) return null
-        return runCatching { FormatUtils.timestampFormatter.parse(raw)?.time }.getOrNull()
+        val millis = runCatching { FormatUtils.timestampFormatter.parse(raw)?.time }.getOrNull() ?: return null
+        return millis.takeIf { isPickerYear(it) }
+    }
+
+    private fun isPickerYear(millis: Long): Boolean {
+        val calendar = GregorianCalendar(TimeZone.getDefault()).apply { timeInMillis = millis }
+        return calendar.get(Calendar.ERA) == GregorianCalendar.AD && calendar.get(Calendar.YEAR) in PICKER_YEAR_RANGE
     }
 
     /**
