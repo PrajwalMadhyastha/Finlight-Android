@@ -528,8 +528,7 @@ fun TransactionDetailScreen(
                     onDismiss = { showUnmergeDialog = false },
                     onConfirm = {
                         showUnmergeDialog = false
-                        viewModel.unmergeTransaction(transactionId)
-                        navigateBack()
+                        viewModel.unmergeTransaction(transactionId, onUnmerged = navigateBack)
                     },
                 )
 

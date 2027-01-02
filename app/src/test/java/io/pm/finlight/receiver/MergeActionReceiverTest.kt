@@ -29,6 +29,7 @@ import io.pm.finlight.domain.usecase.LinkedReimbursementAnchorMergeException
 import io.pm.finlight.domain.usecase.LinkedReimbursementChildMergeException
 import io.pm.finlight.domain.usecase.MergeTransactionsUseCase
 import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
+import io.pm.finlight.domain.usecase.SplitOrPendingMergeException
 import io.pm.finlight.utils.NotificationHelper
 import io.pm.finlight.utils.SecureLog
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -431,6 +432,17 @@ class MergeActionReceiverTest : BaseViewModelTest() {
                 stubPoster = { every { NotificationHelper.showLinkedReimbursementParentMergeRefusedNotification(any(), any()) } returns Unit },
                 verifyPoster = { verify(exactly = 1) { NotificationHelper.showLinkedReimbursementParentMergeRefusedNotification(any(), 2468) } },
                 expectedLogFragment = "Merge refused: earlier transaction is linked as a reimbursement",
+            )
+        }
+
+    @Test
+    fun `ACTION_MERGE with split or pending transaction posts refusal notification and finishes pendingResult`() =
+        runTest {
+            assertMergeRefusedNotification(
+                error = SplitOrPendingMergeException(),
+                stubPoster = { every { NotificationHelper.showSplitOrPendingMergeRefusedNotification(any(), any()) } returns Unit },
+                verifyPoster = { verify(exactly = 1) { NotificationHelper.showSplitOrPendingMergeRefusedNotification(any(), 2468) } },
+                expectedLogFragment = "Merge refused: a transaction is split, pending or skipped",
             )
         }
 }

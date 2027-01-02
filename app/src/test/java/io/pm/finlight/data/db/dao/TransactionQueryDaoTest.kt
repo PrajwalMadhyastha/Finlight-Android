@@ -222,14 +222,7 @@ class TransactionQueryDaoTest {
                 ).toInt()
             insertLinkedRefund()
 
-            val recent =
-                queryDao.findRecentTransactionForMerge(
-                    merchant = "Refund",
-                    accountId = 1,
-                    transactionType = TransactionType.INCOME,
-                    timeWindowStart = 1500L,
-                    newTxnId = 999,
-                )
+            val recent = findMergeCandidate("Refund", TransactionType.INCOME)
             assertNotNull(recent)
             assertEquals(olderEligibleId, recent.id)
         }
@@ -239,15 +232,67 @@ class TransactionQueryDaoTest {
         runTest {
             insertLinkedRefund()
 
-            val recent =
-                queryDao.findRecentTransactionForMerge(
-                    merchant = "Refund",
-                    accountId = 1,
-                    transactionType = TransactionType.INCOME,
-                    timeWindowStart = 1500L,
-                    newTxnId = 999,
-                )
+            val recent = findMergeCandidate("Refund", TransactionType.INCOME)
             assertNull(recent)
+        }
+
+    /** Looks up the merge candidate for [merchant] on account 1 from `1500L`, as the SMS merge prompt does. */
+    private suspend fun findMergeCandidate(
+        merchant: String,
+        type: TransactionType,
+    ): Transaction? =
+        queryDao.findRecentTransactionForMerge(
+            merchant = merchant,
+            accountId = 1,
+            transactionType = type,
+            timeWindowStart = 1500L,
+            newTxnId = 999,
+        )
+
+    private suspend fun insertMergeCandidate(
+        date: Long,
+        isSplit: Boolean = false,
+        status: TransactionStatus = TransactionStatus.CONFIRMED,
+    ): Int =
+        writeDao.insert(
+            Transaction(
+                description = "Zomato",
+                amount = 400.0,
+                date = date,
+                transactionType = TransactionType.EXPENSE,
+                accountId = 1,
+                categoryId = 1,
+                notes = null,
+                source = "Manual",
+                isSplit = isSplit,
+                status = status,
+            ),
+        ).toInt()
+
+    /** Inserts newer split, PENDING and SKIPPED "Zomato" rows that the merge lookup must never return. */
+    private suspend fun insertBlockedMergeCandidates() {
+        insertMergeCandidate(date = 3000L, isSplit = true)
+        insertMergeCandidate(date = 4000L, status = TransactionStatus.PENDING)
+        insertMergeCandidate(date = 5000L, status = TransactionStatus.SKIPPED)
+    }
+
+    @Test
+    fun findRecentTransactionForMerge_skipsSplitPendingAndSkippedAndReturnsOlderEligibleMatch() =
+        runTest {
+            val olderEligibleId = insertMergeCandidate(date = 2000L)
+            insertBlockedMergeCandidates()
+
+            val recent = findMergeCandidate("Zomato", TransactionType.EXPENSE)
+            assertNotNull(recent)
+            assertEquals(olderEligibleId, recent.id)
+        }
+
+    @Test
+    fun findRecentTransactionForMerge_returnsNullWhenOnlyMatchesAreSplitPendingOrSkipped() =
+        runTest {
+            insertBlockedMergeCandidates()
+
+            assertNull(findMergeCandidate("Zomato", TransactionType.EXPENSE))
         }
 
     @Test

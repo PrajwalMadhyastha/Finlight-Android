@@ -426,12 +426,13 @@ class TransactionViewModelIntegrationTest : BaseViewModelTest() {
         sourceSmsHash: String? = null,
         isSplit: Boolean = false,
         status: TransactionStatus = TransactionStatus.CONFIRMED,
+        date: Long = System.currentTimeMillis(),
     ): Int =
         transactionRepository.insertTransactionWithTagsAndImages(
             Transaction(
                 description = description,
                 amount = amount,
-                date = System.currentTimeMillis(),
+                date = date,
                 accountId = 1,
                 categoryId = 1,
                 notes = null,
@@ -749,67 +750,180 @@ class TransactionViewModelIntegrationTest : BaseViewModelTest() {
         db.categoryDao().insert(Category(id = 1, name = "Food", iconKey = "food", colorKey = "red"))
     }
 
-    private suspend fun assertManualMergeRefusedAsSplitOrPending(
+    /** Inserts a split EXPENSE row with one [SPLIT_ROW_AMOUNT] split and returns its id. */
+    private suspend fun insertSplitTransaction(
+        description: String,
+        amount: Double,
+        sourceSmsHash: String? = null,
+        date: Long = System.currentTimeMillis(),
+    ): Int {
+        val id = insertTransaction(description, amount, TransactionType.EXPENSE, sourceSmsHash, isSplit = true, date = date)
+        db.splitTransactionDao().insertAll(
+            listOf(SplitTransaction(parentTransactionId = id, amount = SPLIT_ROW_AMOUNT, categoryId = 1, notes = null)),
+        )
+        return id
+    }
+
+    private suspend fun assertSplitRowsUntouched(splitParentId: Int) {
+        val splits = db.splitTransactionDao().getSplitsForParentSimple(splitParentId)
+        assertEquals("Split rows must remain untouched", 1, splits.size)
+        assertEquals(SPLIT_ROW_AMOUNT, splits.first().splitTransaction.amount, 0.001)
+    }
+
+    private suspend fun assertChildSurvivedAndNoHashRecorded(childId: Int) {
+        val child = transactionRepository.getTransactionSync(childId)
+        assertNotNull("Child must survive a refused merge", child)
+        assertFalse("Refused merge must not flag the child as merged", child!!.mergeDismissed)
+        assertTrue("No SMS hash may be deny-listed", db.deletedSmsHashDao().getAllHashes().isEmpty())
+    }
+
+    /** Runs [merge], expects [SplitOrPendingMergeException], and checks that nothing was written. */
+    private suspend fun assertMergeRefusedAsSplitOrPending(
         anchorId: Int,
         anchorAmount: Double,
         childId: Int,
         splitParentId: Int? = null,
+        merge: suspend () -> Unit,
     ) {
-        assertFailsWith<SplitOrPendingMergeException> {
-            mergeTransactionsUseCase.manualMerge(anchorId, listOf(childId))
-        }
+        assertFailsWith<SplitOrPendingMergeException> { merge() }
         assertAnchorUnchangedAndNoMergeRecord(anchorId, anchorAmount)
-        assertNotNull("Child must survive a refused merge", transactionRepository.getTransactionSync(childId))
-        splitParentId?.let { parentId ->
-            val splits = db.splitTransactionDao().getSplitsForParentSimple(parentId)
-            assertEquals("Split rows must remain untouched", 1, splits.size)
-            assertEquals(50.0, splits.first().splitTransaction.amount, 0.001)
+        assertChildSurvivedAndNoHashRecorded(childId)
+        splitParentId?.let { assertSplitRowsUntouched(it) }
+    }
+
+    private suspend fun assertSplitAnchorMergeRefused(merge: suspend (anchorId: Int, childId: Int) -> Unit) {
+        seedBasicAccountAndCategory()
+        val splitAnchorId = insertSplitTransaction("Cafe", 100.0)
+        val childId = insertTransaction("Cafe", 50.0, TransactionType.EXPENSE, sourceSmsHash = CHILD_SMS_HASH)
+        assertMergeRefusedAsSplitOrPending(splitAnchorId, 100.0, childId, splitParentId = splitAnchorId) {
+            merge(splitAnchorId, childId)
         }
     }
 
+    private suspend fun assertSplitChildMergeRefused(merge: suspend (anchorId: Int, childId: Int) -> Unit) {
+        seedBasicAccountAndCategory()
+        val anchorId = insertTransaction("Cafe", 100.0, TransactionType.EXPENSE)
+        val splitChildId = insertSplitTransaction("Cafe", 50.0, sourceSmsHash = CHILD_SMS_HASH)
+        assertMergeRefusedAsSplitOrPending(anchorId, 100.0, splitChildId, splitParentId = splitChildId) {
+            merge(anchorId, splitChildId)
+        }
+    }
+
+    /** Runs the (PENDING, SKIPPED) x (anchor blocked, child blocked) matrix through [merge]. */
+    private suspend fun assertStatusBlockedMergesRefused(merge: suspend (anchorId: Int, childId: Int) -> Unit) {
+        seedBasicAccountAndCategory()
+        listOf(TransactionStatus.PENDING, TransactionStatus.SKIPPED).forEach { blockedStatus ->
+            val blockedAnchorId = insertTransaction("Blocked $blockedStatus", 100.0, TransactionType.EXPENSE, status = blockedStatus)
+            val confirmedChildId =
+                insertTransaction("Confirmed Child $blockedStatus", 50.0, TransactionType.EXPENSE, sourceSmsHash = "hash_confirmed_$blockedStatus")
+            assertMergeRefusedAsSplitOrPending(blockedAnchorId, 100.0, confirmedChildId) { merge(blockedAnchorId, confirmedChildId) }
+
+            val confirmedAnchorId = insertTransaction("Confirmed Anchor $blockedStatus", 100.0, TransactionType.EXPENSE)
+            val blockedChildId =
+                insertTransaction(
+                    "Blocked Child $blockedStatus",
+                    50.0,
+                    TransactionType.EXPENSE,
+                    sourceSmsHash = "hash_blocked_$blockedStatus",
+                    status = blockedStatus,
+                )
+            assertMergeRefusedAsSplitOrPending(confirmedAnchorId, 100.0, blockedChildId) { merge(confirmedAnchorId, blockedChildId) }
+        }
+    }
+
+    private suspend fun manualMergeOne(
+        anchorId: Int,
+        childId: Int,
+    ) = mergeTransactionsUseCase.manualMerge(anchorId, listOf(childId))
+
+    private suspend fun autoMergeOne(
+        parentId: Int,
+        childId: Int,
+    ) = mergeTransactionsUseCase.autoMerge(parentTxnId = parentId, childTxnId = childId)
+
     @Test
     fun `integration manualMerge refuses a split anchor and leaves splits and db untouched`() =
-        runTest {
-            seedBasicAccountAndCategory()
-            val splitAnchorId = insertTransaction("Split Transaction", 100.0, TransactionType.EXPENSE, isSplit = true)
-            db.splitTransactionDao().insertAll(
-                listOf(SplitTransaction(parentTransactionId = splitAnchorId, amount = 50.0, categoryId = 1, notes = null)),
-            )
-            val childId = insertTransaction("Plain Child", 50.0, TransactionType.EXPENSE)
-
-            assertManualMergeRefusedAsSplitOrPending(splitAnchorId, 100.0, childId, splitParentId = splitAnchorId)
-        }
+        runTest { assertSplitAnchorMergeRefused(::manualMergeOne) }
 
     @Test
     fun `integration manualMerge refuses a split child and leaves splits and db untouched`() =
-        runTest {
-            seedBasicAccountAndCategory()
-            val anchorId = insertTransaction("Plain Anchor", 100.0, TransactionType.EXPENSE)
-            val splitChildId = insertTransaction("Split Transaction", 50.0, TransactionType.EXPENSE, isSplit = true)
-            db.splitTransactionDao().insertAll(
-                listOf(SplitTransaction(parentTransactionId = splitChildId, amount = 50.0, categoryId = 1, notes = null)),
-            )
-
-            assertManualMergeRefusedAsSplitOrPending(anchorId, 100.0, splitChildId, splitParentId = splitChildId)
-        }
+        runTest { assertSplitChildMergeRefused(::manualMergeOne) }
 
     @Test
     fun `integration manualMerge refuses PENDING and SKIPPED anchor or child and writes nothing`() =
+        runTest { assertStatusBlockedMergesRefused(::manualMergeOne) }
+
+    // ── Issue #582: notification merge (autoMerge) refuses split, pending and skipped rows ──
+
+    @Test
+    fun `integration autoMerge refuses a split child and leaves splits and db untouched`() =
+        runTest { assertSplitChildMergeRefused(::autoMergeOne) }
+
+    @Test
+    fun `integration autoMerge refuses a split parent and leaves splits and db untouched`() =
+        runTest { assertSplitAnchorMergeRefused(::autoMergeOne) }
+
+    @Test
+    fun `integration autoMerge refuses PENDING and SKIPPED parent or child and writes nothing`() =
+        runTest { assertStatusBlockedMergesRefused(::autoMergeOne) }
+
+    /** Seeds newer split, PENDING and SKIPPED "Cafe" rows an hour ago plus a "Cafe" child now; returns (blockedIds, childId). */
+    private suspend fun seedBlockedAutoHealMatches(now: Long): Pair<List<Int>, Int> {
+        val blockedDate = now - ONE_HOUR_MS
+        val blockedIds =
+            listOf(
+                insertSplitTransaction("Cafe", 100.0, date = blockedDate),
+                insertTransaction("Cafe", 100.0, TransactionType.EXPENSE, status = TransactionStatus.PENDING, date = blockedDate),
+                insertTransaction("Cafe", 100.0, TransactionType.EXPENSE, status = TransactionStatus.SKIPPED, date = blockedDate),
+            )
+        val childId = insertTransaction("Cafe", 50.0, TransactionType.EXPENSE, sourceSmsHash = CHILD_SMS_HASH, date = now)
+        return blockedIds to childId
+    }
+
+    private suspend fun assertBlockedRowsUnchanged(blockedIds: List<Int>) {
+        blockedIds.forEach { id ->
+            val row = transactionRepository.getTransactionSync(id)
+            assertNotNull("Blocked row must survive", row)
+            assertEquals(100.0, row!!.amount, 0.001)
+            assertNull("Blocked row notes must be unchanged", row.notes)
+        }
+        assertSplitRowsUntouched(blockedIds.first())
+    }
+
+    @Test
+    fun `integration autoMerge auto-heal skips split pending and skipped rows and merges into the older eligible match`() =
         runTest {
             seedBasicAccountAndCategory()
-            listOf(TransactionStatus.PENDING, TransactionStatus.SKIPPED).forEach { blockedStatus ->
-                val blockedAnchorId = insertTransaction("Blocked $blockedStatus", 100.0, TransactionType.EXPENSE, status = blockedStatus)
-                val confirmedChildId = insertTransaction("Confirmed Child $blockedStatus", 50.0, TransactionType.EXPENSE)
-                assertManualMergeRefusedAsSplitOrPending(blockedAnchorId, 100.0, confirmedChildId)
+            val now = System.currentTimeMillis()
+            val olderEligibleId = insertTransaction("Cafe", 100.0, TransactionType.EXPENSE, date = now - 2 * ONE_HOUR_MS)
+            val (blockedIds, childId) = seedBlockedAutoHealMatches(now)
 
-                val confirmedAnchorId = insertTransaction("Confirmed Anchor $blockedStatus", 100.0, TransactionType.EXPENSE)
-                val blockedChildId = insertTransaction("Blocked Child $blockedStatus", 50.0, TransactionType.EXPENSE, status = blockedStatus)
-                assertManualMergeRefusedAsSplitOrPending(confirmedAnchorId, 100.0, blockedChildId)
-            }
+            mergeTransactionsUseCase.autoMerge(parentTxnId = MISSING_PARENT_ID, childTxnId = childId)
+
+            assertEquals(150.0, transactionRepository.getTransactionSync(olderEligibleId)!!.amount, 0.001)
+            assertNull("Merged child must be deleted", transactionRepository.getTransactionSync(childId))
+            assertEquals(listOf(olderEligibleId), db.mergeRecordDao().getAll().map { it.parentTxnId })
+            assertBlockedRowsUnchanged(blockedIds)
+        }
+
+    @Test
+    fun `integration autoMerge auto-heal writes nothing when the only matches are split pending or skipped`() =
+        runTest {
+            seedBasicAccountAndCategory()
+            val (blockedIds, childId) = seedBlockedAutoHealMatches(System.currentTimeMillis())
+
+            mergeTransactionsUseCase.autoMerge(parentTxnId = MISSING_PARENT_ID, childTxnId = childId)
+
+            assertTrue("No merge record may be written", db.mergeRecordDao().getAll().isEmpty())
+            assertChildSurvivedAndNoHashRecorded(childId)
+            assertBlockedRowsUnchanged(blockedIds)
         }
 
     private companion object {
         const val REIMBURSEMENT_SMS_HASH = "hash_548_reimbursement"
         const val CHILD_SMS_HASH = "hash_572_child"
+        const val SPLIT_ROW_AMOUNT = 50.0
+        const val ONE_HOUR_MS = 60 * 60 * 1000L
+        const val MISSING_PARENT_ID = 999_999
     }
 }
