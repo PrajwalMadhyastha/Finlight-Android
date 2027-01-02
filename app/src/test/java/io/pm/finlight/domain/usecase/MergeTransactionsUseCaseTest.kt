@@ -32,6 +32,7 @@ import io.pm.finlight.data.db.dao.TransactionWriteDao
 import io.pm.finlight.data.db.entity.DeletedSmsHash
 import io.pm.finlight.data.db.entity.MergeRecord
 import io.pm.finlight.data.db.entity.MergeType
+import io.pm.finlight.utils.TestDispatcherProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -54,6 +55,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @ExperimentalCoroutinesApi
@@ -1258,6 +1260,228 @@ class MergeTransactionsUseCaseTest : BaseViewModelTest() {
             verify(transactionWriteDao).updateDate(1, 1000L)
             verify(transactionWriteDao).updateNotes(1, "Salary")
             verify(mergeRecordDao).deleteById(6)
+        }
+
+    // ── Issue #583: a merged parent that is linked as a reimbursement is never unmerged ──
+
+    /** Seeds E (expense id 1), I (income id 2), J (income id 3); merges J into I (manual or auto); links I to E. */
+    private suspend fun seedMergedThenLinked(
+        inMemoryDb: AppDatabase,
+        auto: Boolean,
+        e: Double,
+        i: Double,
+        j: Double,
+    ): Pair<MergeTransactionsUseCase, ManageReimbursementUseCase> {
+        val writeDao = inMemoryDb.transactionWriteDao()
+        writeDao.insert(typedTransaction(1, e, TransactionType.EXPENSE))
+        writeDao.insert(typedTransaction(2, i, TransactionType.INCOME))
+        writeDao.insert(typedTransaction(3, j, TransactionType.INCOME))
+        val merge = realUseCase(inMemoryDb)
+        if (auto) merge.autoMerge(parentTxnId = 2, childTxnId = 3) else merge.manualMerge(2, listOf(3))
+        val reimbursement = ManageReimbursementUseCase(inMemoryDb, TestDispatcherProvider())
+        reimbursement.linkReimbursement(incomeId = 2, expenseId = 1)
+        return merge to reimbursement
+    }
+
+    private suspend fun AppDatabase.requireTxn(id: Int): Transaction = assertNotNull(transactionQueryDao().getTransactionByIdSync(id))
+
+    private suspend fun AppDatabase.txnByDescription(description: String): Transaction =
+        assertNotNull(transactionQueryDao().getAllTransactionsSimple().first().find { it.description == description })
+
+    /** Every transaction row plus the merge records of parent 2, so "nothing changed" compares two snapshots. */
+    private suspend fun AppDatabase.unmergeSnapshot(): Pair<List<Transaction>, List<MergeRecord>> =
+        transactionQueryDao().getAllTransactionsSimple().first().sortedBy { it.id } to mergeRecordDao().getAllForParentAnyType(2)
+
+    private suspend fun assertUnmergeRefusedUnchanged(
+        inMemoryDb: AppDatabase,
+        merge: MergeTransactionsUseCase,
+    ) {
+        val before = inMemoryDb.unmergeSnapshot()
+        assertFailsWith<LinkedReimbursementUnmergeException> { merge.unmerge(2) }
+        assertEquals(before, inMemoryDb.unmergeSnapshot())
+        assertEquals(1, before.second.size)
+        assertNull(inMemoryDb.transactionQueryDao().getTransactionByIdSync(3))
+    }
+
+    /** Merge, link, refused unmerge; then the allowed path: unlink restores E, unmerge restores both incomes. */
+    private suspend fun assertRefusedThenUnlinkThenUnmerge(
+        auto: Boolean,
+        e: Double,
+        i: Double,
+        j: Double,
+    ) = withInMemoryDb { inMemoryDb ->
+        val (merge, reimbursement) = seedMergedThenLinked(inMemoryDb, auto, e, i, j)
+
+        assertUnmergeRefusedUnchanged(inMemoryDb, merge)
+        assertEquals(e - (i + j), inMemoryDb.requireTxn(1).amount)
+        val linked = inMemoryDb.requireTxn(2)
+        assertEquals(i + j, linked.amount)
+        assertTrue(linked.isExcluded)
+        assertEquals(1, linked.parentReimbursementId)
+
+        reimbursement.unlinkReimbursement(2)
+        assertEquals(e, inMemoryDb.requireTxn(1).amount)
+        assertEquals(i + j, inMemoryDb.requireTxn(2).amount)
+
+        merge.unmerge(2)
+        assertEquals(i, inMemoryDb.requireTxn(2).amount)
+        val restored = inMemoryDb.txnByDescription("Txn 3")
+        assertEquals(j, restored.amount)
+        assertEquals(TransactionType.INCOME, restored.transactionType)
+        assertEquals(e, inMemoryDb.requireTxn(1).amount)
+        assertTrue(inMemoryDb.mergeRecordDao().getAllForParentAnyType(2).isEmpty())
+    }
+
+    @Test
+    fun `unmerge refuses a manual-merged linked reimbursement - finding 1 amounts`() =
+        runTest { assertRefusedThenUnlinkThenUnmerge(auto = false, e = 1000.0, i = 300.0, j = 100.0) }
+
+    @Test
+    fun `unmerge refuses a manual-merged linked reimbursement - finding 2 amounts`() =
+        runTest { assertRefusedThenUnlinkThenUnmerge(auto = false, e = 1000.0, i = 500.0, j = 300.0) }
+
+    @Test
+    fun `unmerge refuses a manual-merged linked reimbursement - finding 3 amounts`() =
+        runTest { assertRefusedThenUnlinkThenUnmerge(auto = false, e = 1000.0, i = 300.0, j = 200.0) }
+
+    @Test
+    fun `unmerge refuses an auto-merged linked reimbursement - finding 1 amounts`() =
+        runTest { assertRefusedThenUnlinkThenUnmerge(auto = true, e = 1000.0, i = 300.0, j = 100.0) }
+
+    @Test
+    fun `unmerge refuses an auto-merged linked reimbursement - finding 2 amounts`() =
+        runTest { assertRefusedThenUnlinkThenUnmerge(auto = true, e = 1000.0, i = 500.0, j = 300.0) }
+
+    /** E=100, merged I=300+200, linked (I=100 plus a 400 surplus); optionally E deleted; unmerge is refused. */
+    private suspend fun assertSurplusUnmergeRefused(
+        auto: Boolean,
+        deleteExpense: Boolean,
+    ) = withInMemoryDb { inMemoryDb ->
+        val (merge, _) = seedMergedThenLinked(inMemoryDb, auto, e = 100.0, i = 300.0, j = 200.0)
+        if (deleteExpense) inMemoryDb.transactionWriteDao().delete(inMemoryDb.requireTxn(1))
+
+        assertUnmergeRefusedUnchanged(inMemoryDb, merge)
+        val linked = inMemoryDb.requireTxn(2)
+        assertEquals(100.0, linked.amount)
+        assertEquals(TransactionType.INCOME, linked.transactionType)
+        assertTrue(linked.isExcluded)
+        assertEquals(400.0, inMemoryDb.requireTxn(assertNotNull(linked.linkedSurplusTxnId)).amount)
+    }
+
+    @Test
+    fun `unmerge refuses a manual-merged linked reimbursement that produced a surplus`() =
+        runTest { assertSurplusUnmergeRefused(auto = false, deleteExpense = false) }
+
+    @Test
+    fun `unmerge refuses an auto-merged linked reimbursement that produced a surplus`() =
+        runTest { assertSurplusUnmergeRefused(auto = true, deleteExpense = false) }
+
+    @Test
+    fun `unmerge refuses an orphaned surplus-linked reimbursement - MANUAL`() =
+        runTest { assertSurplusUnmergeRefused(auto = false, deleteExpense = true) }
+
+    @Test
+    fun `unmerge refuses an orphaned surplus-linked reimbursement - AUTO`() =
+        runTest { assertSurplusUnmergeRefused(auto = true, deleteExpense = true) }
+
+    @Test
+    fun `unmerge refuses a legacy income that was linked before it was merged`() =
+        runTest {
+            withInMemoryDb { inMemoryDb ->
+                // Pre-#572 row: R=500 linked to E=1000 (E=500), then X=300 merged into R (R=800).
+                val writeDao = inMemoryDb.transactionWriteDao()
+                writeDao.insert(typedTransaction(1, 500.0, TransactionType.EXPENSE))
+                writeDao.insert(
+                    typedTransaction(2, 800.0, TransactionType.INCOME).copy(parentReimbursementId = 1, isExcluded = true),
+                )
+                inMemoryDb.mergeRecordDao().insert(
+                    manualRecord(300.0, TransactionType.INCOME, originalParentAmount = 500.0, id = 0, childDescription = "Txn 3")
+                        .copy(parentTxnId = 2, mergeGroupId = "g-legacy"),
+                )
+                val merge = realUseCase(inMemoryDb)
+
+                assertUnmergeRefusedUnchanged(inMemoryDb, merge)
+                assertEquals(500.0, inMemoryDb.requireTxn(1).amount)
+                assertEquals(800.0, inMemoryDb.requireTxn(2).amount)
+
+                // Accepted legacy outcome (Open Product Decision 6): unlink adds back the current 800, so after the
+                // unmerge E stays overstated by the merged-in 300, which the user can correct by editing the expense.
+                ManageReimbursementUseCase(inMemoryDb, TestDispatcherProvider()).unlinkReimbursement(2)
+                assertEquals(1300.0, inMemoryDb.requireTxn(1).amount)
+                assertNull(inMemoryDb.requireTxn(2).parentReimbursementId)
+
+                merge.unmerge(2)
+                assertEquals(500.0, inMemoryDb.requireTxn(2).amount)
+                assertEquals(300.0, inMemoryDb.txnByDescription("Txn 3").amount)
+                assertEquals(1300.0, inMemoryDb.requireTxn(1).amount)
+            }
+        }
+
+    @Test
+    fun `unmerge of an orphaned linked reimbursement proceeds`() =
+        runTest {
+            withInMemoryDb { inMemoryDb ->
+                val (merge, _) = seedMergedThenLinked(inMemoryDb, auto = false, e = 1000.0, i = 300.0, j = 100.0)
+                inMemoryDb.transactionWriteDao().delete(inMemoryDb.requireTxn(1))
+
+                merge.unmerge(2)
+
+                val income = inMemoryDb.requireTxn(2)
+                assertEquals(300.0, income.amount)
+                assertEquals(1, income.parentReimbursementId)
+                assertEquals(100.0, inMemoryDb.txnByDescription("Txn 3").amount)
+                assertTrue(inMemoryDb.mergeRecordDao().getAllForParentAnyType(2).isEmpty())
+            }
+        }
+
+    /** Stubs a merged parent 1 (INCOME 400, linked to expense 99, no surplus) with one MANUAL or AUTO record. */
+    private suspend fun stubLinkedParentUnmerge(
+        auto: Boolean,
+        expenseExists: Boolean,
+    ) {
+        val manual = manualRecord(100.0, TransactionType.INCOME, originalParentAmount = 300.0)
+        val record = if (auto) manual.copy(mergeType = MergeType.AUTO, mergeGroupId = "") else manual
+        `when`(mergeRecordDao.getForParentSync(1)).thenReturn(record)
+        `when`(mergeRecordDao.getAllForGroup(record.mergeGroupId)).thenReturn(listOf(record))
+        `when`(mergeRecordDao.getAllForParentSync(1)).thenReturn(listOf(record))
+        val parent = linkedReimbursementChild(1, 400.0).copy(isExcluded = true)
+        if (expenseExists) stubTransactions(parent, typedTransaction(99, 600.0, TransactionType.EXPENSE)) else stubTransactions(parent)
+    }
+
+    /** Asserts a refused unmerge made no write at all. */
+    private suspend fun verifyNothingUnmerged() {
+        verify(transactionWriteDao, never()).updateAmount(any(), any())
+        verify(transactionWriteDao, never()).updateTransactionType(any(), any())
+        verify(transactionWriteDao, never()).updateDate(any(), any())
+        verify(transactionWriteDao, never()).updateNotes(any(), any())
+        verify(transactionWriteDao, never()).insert(any())
+        verify(mergeRecordDao, never()).deleteByGroupId(any())
+        verify(mergeRecordDao, never()).deleteById(any())
+        verify(deletedSmsHashDao, never()).deleteByHash(any())
+    }
+
+    private suspend fun assertMockUnmergeRefused(auto: Boolean) {
+        stubLinkedParentUnmerge(auto, expenseExists = true)
+
+        assertFailsWith<LinkedReimbursementUnmergeException> { useCase.unmerge(1) }
+
+        verifyNothingUnmerged()
+    }
+
+    @Test
+    fun `unmerge MANUAL refuses a linked-reimbursement parent before any write`() = runTest { assertMockUnmergeRefused(auto = false) }
+
+    @Test
+    fun `unmerge AUTO refuses a linked-reimbursement parent before any write`() = runTest { assertMockUnmergeRefused(auto = true) }
+
+    @Test
+    fun `unmerge AUTO proceeds when the linked expense no longer exists`() =
+        runTest {
+            stubLinkedParentUnmerge(auto = true, expenseExists = false)
+
+            useCase.unmerge(1)
+
+            verify(transactionWriteDao).updateAmount(1, 300.0)
         }
 
     @Test

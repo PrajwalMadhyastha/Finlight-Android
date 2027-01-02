@@ -61,6 +61,15 @@ class LinkedReimbursementAnchorMergeException :
 class SplitOrPendingMergeException :
     IllegalStateException("A merged transaction is split, pending or skipped")
 
+/**
+ * Thrown by [MergeTransactionsUseCase.unmerge] when the merged parent is itself linked as a reimbursement
+ * (non-null parentReimbursementId) and its expense still exists, or the link split off a surplus. Its current
+ * amount is what was deducted from the linked expense, so unmerging would leave that expense (or the income
+ * and its surplus) wrong; it is rejected before any write.
+ */
+class LinkedReimbursementUnmergeException :
+    IllegalStateException("The merged transaction is linked as a reimbursement")
+
 class MergeTransactionsUseCase(
     private val transactionQueryDao: TransactionQueryDao,
     private val transactionWriteDao: TransactionWriteDao,
@@ -165,6 +174,14 @@ class MergeTransactionsUseCase(
             }
 
             transactionWriteDao.delete(childTxn)
+        }
+    }
+
+    /** Refuses to unmerge [parent] while unmerging would change an amount that was deducted from a linked expense. */
+    private suspend fun requireParentNotLinkedReimbursement(parent: Transaction) {
+        val expenseId = parent.parentReimbursementId ?: return
+        if (parent.linkedSurplusTxnId != null || transactionQueryDao.getTransactionByIdSync(expenseId) != null) {
+            throw LinkedReimbursementUnmergeException()
         }
     }
 
@@ -405,6 +422,11 @@ class MergeTransactionsUseCase(
      * using the shared [MergeRecord.mergeGroupId]. When a reimbursed parent still carries the exact
      * unsigned net-income amount written before #519, restores [MergeRecord.originalParentAmount]
      * instead of applying the delta formula.
+     *
+     * Throws [LinkedReimbursementUnmergeException] before any write when the parent is itself linked as a
+     * reimbursement and its expense still exists, or the link split off a surplus: its amount is what was
+     * deducted from the expense, so the user must unlink the reimbursement first. An orphaned link without a
+     * surplus (expense deleted) never changed the parent's amount, so it unmerges as usual.
      */
     suspend fun unmerge(parentTxnId: Int) {
         val record = mergeRecordDao.getForParentSync(parentTxnId) ?: return
@@ -420,6 +442,7 @@ class MergeTransactionsUseCase(
 
             db.withTransaction {
                 val currentParent = transactionQueryDao.getTransactionByIdSync(parentTxnId) ?: return@withTransaction
+                requireParentNotLinkedReimbursement(currentParent)
 
                 fun signedAmount(
                     type: TransactionType,
@@ -484,6 +507,7 @@ class MergeTransactionsUseCase(
 
             db.withTransaction {
                 val currentParent = transactionQueryDao.getTransactionByIdSync(parentTxnId) ?: return@withTransaction
+                requireParentNotLinkedReimbursement(currentParent)
 
                 val totalMergedAmount = allAutoRecords.sumOf { it.childAmount }
                 val newAmount = currentParent.amount - totalMergedAmount
