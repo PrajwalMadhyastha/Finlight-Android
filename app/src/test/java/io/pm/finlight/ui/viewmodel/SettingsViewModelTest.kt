@@ -24,6 +24,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
+import io.mockk.unmockkObject
 import io.pm.finlight.*
 import io.pm.finlight.data.DataExportService
 import io.pm.finlight.data.TransactionRunner
@@ -32,6 +33,7 @@ import io.pm.finlight.data.db.dao.TransactionQueryDao
 import io.pm.finlight.data.health.DatabaseHealthChecker
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.domain.usecase.AutoSaveSmsTransactionUseCase
+import io.pm.finlight.domain.usecase.SmsAutoSaveOutcome
 import io.pm.finlight.ml.SmsClassifier
 import io.pm.finlight.ml.SmsEntityExtractor
 import io.pm.finlight.ui.theme.AppTheme
@@ -61,7 +63,6 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mock
-import org.mockito.Mockito.anyLong
 import org.mockito.Mockito.anyString
 import org.mockito.Mockito.never
 import org.mockito.Mockito.verify
@@ -280,10 +281,12 @@ class SettingsViewModelTest : BaseViewModelTest() {
 
             // Grant SMS permission (required by ViewModel)
             org.robolectric.shadows.ShadowApplication.getInstance().grantPermissions(Manifest.permission.READ_SMS)
+            stubRoutedSave(SmsAutoSaveOutcome.Saved)
 
             initializeViewModel()
 
-            val eventJob = launch { viewModel.uiEvent.collect() }
+            val events = mutableListOf<String>()
+            val eventJob = launch { viewModel.uiEvent.collect { events.add(it) } }
 
             try {
                 // Act
@@ -292,6 +295,8 @@ class SettingsViewModelTest : BaseViewModelTest() {
 
                 // Assert - Classifier should NOT be called because custom rule matched
                 verify(smsClassifier, org.mockito.Mockito.never()).classify(anyString())
+                verify(autoSaveSmsTransactionUseCase).saveWithCurrencyRouting(any(), eq("Imported"), eq(false))
+                assertFalse(events.contains("An error occurred during scan."))
             } finally {
                 eventJob.cancel()
             }
@@ -1444,239 +1449,190 @@ class SettingsViewModelTest : BaseViewModelTest() {
 
     // --- NEW: Tests for the objective ---
 
-    @Test
-    fun `rescanSmsWithNewRule finds and saves new transactions`() =
-        runTest {
-            // Arrange
-            val sms = SmsMessage(1, "SENDER", "spent Rs 100", 1L)
-            val parsedTxn = PotentialTransaction(1L, "SENDER", 100.0, "expense", "Store", "spent Rs 100", null, "hash123")
+    // --- Helpers for SMS scan tests ---
 
-            whenever(smsRepository.fetchAllSms(anyLong())).thenReturn(listOf(sms))
-            `when`(merchantMappingRepository.allMappings).thenReturn(flowOf(emptyList()))
-            `when`(transactionRepository.getAllSmsHashes()).thenReturn(flowOf(emptyList())) // No existing hashes
+    private suspend fun stubCustomRuleScan(
+        messages: List<SmsMessage>,
+        existingHashes: List<String> = emptyList(),
+        deletedHashes: List<String> = emptyList(),
+    ) {
+        whenever(smsRepository.fetchAllSms(anyOrNull())).thenReturn(messages)
+        `when`(merchantMappingRepository.allMappings).thenReturn(flowOf(emptyList()))
+        `when`(transactionRepository.getAllSmsHashes()).thenReturn(flowOf(existingHashes))
+        `when`(transactionRepository.getAllDeletedSmsHashes()).thenReturn(deletedHashes)
+        `when`(merchantRenameRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
+        `when`(ignoreRuleRepository.getEnabledRules()).thenReturn(emptyList())
+        `when`(merchantCategoryMappingRepository.getCategoryIdForMerchant(anyString())).thenReturn(null)
+        `when`(smsParseTemplateProvider.getAllTemplates()).thenReturn(emptyList())
+        `when`(smsParseTemplateProvider.getTemplatesBySignature(anyString())).thenReturn(emptyList())
+        val rule = CustomSmsRule(1, "spent Rs", "at (.*)", "spent Rs ([\\d.]+)", null, null, null, null, 10, "")
+        `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(listOf(rule)))
+        org.robolectric.shadows.ShadowApplication.getInstance().grantPermissions(Manifest.permission.READ_SMS)
+    }
 
-            // Mock all parser dependencies to return empty/null
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(merchantRenameRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(ignoreRuleRepository.getEnabledRules()).thenReturn(emptyList())
-            `when`(merchantCategoryMappingRepository.getCategoryIdForMerchant(anyString())).thenReturn(null)
-            `when`(smsParseTemplateProvider.getAllTemplates()).thenReturn(emptyList())
-            `when`(smsParseTemplateProvider.getTemplatesBySignature(anyString())).thenReturn(emptyList())
+    private suspend fun stubRoutedSave(vararg outcomes: SmsAutoSaveOutcome) {
+        val rest = outcomes.drop(1).toTypedArray()
+        whenever(autoSaveSmsTransactionUseCase.saveWithCurrencyRouting(any(), eq("Imported"), eq(false)))
+            .thenReturn(outcomes.first(), *rest)
+    }
 
-            // Mock the parser to successfully parse the transaction
-            // We can do this by mocking the one rule it needs
-            val rule = CustomSmsRule(1, "spent Rs", "at (.*)", "spent Rs ([\\d.]+)", null, null, null, null, 10, "")
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(listOf(rule)))
-
-            // Mock the final auto-save step
-            // --- FIX: Use anyObject() for non-nullable Kotlin class ---
-            `when`(autoSaveSmsTransactionUseCase(anyObject(), eq("Imported"), anyOrNull())).thenReturn(true)
-
-            initializeViewModel()
-
-            var newTransactionCount = -1
-
-            // Act
-            viewModel.rescanSmsWithNewRule { count ->
-                newTransactionCount = count
+    private suspend fun TestScope.runScanCollecting(
+        startDate: Long? = null,
+    ): Pair<Int, List<String>> {
+        val events = mutableListOf<String>()
+        val eventJob = launch { viewModel.uiEvent.collect { events.add(it) } }
+        var importedCount = -1
+        try {
+            viewModel.startSmsScanAndIdentifyMappings(startDate) { count ->
+                importedCount = count
             }
             advanceUntilIdle()
-
-            // Assert
-            println("SettingsViewModelTest: newTransactionCount = $newTransactionCount")
-            assertEquals("Should have found and saved 1 new transaction", 1, newTransactionCount)
-            // --- FIX: Use anyObject() for verification too ---
-            verify(autoSaveSmsTransactionUseCase).invoke(anyObject(), eq("Imported"), anyOrNull())
+        } finally {
+            eventJob.cancel()
         }
+        return importedCount to events
+    }
 
     @Test
-    fun `rescanSmsWithNewRule skips and upgrades transactions existing under legacy hash`() =
+    fun `startSmsScanAndIdentifyMappings routes every candidate through saveWithCurrencyRouting`() =
         runTest {
-            val sender = "VK-HDFCBK"
-            val body = "spent Rs 100 at Swiggy"
-            val currentHash = SmsParser.computeSmsHash(sender, body)
-            val legacyHash = SmsParser.computeLegacySmsHash(sender, body)
-            val sms = SmsMessage(1, sender, body, 1L)
-
-            whenever(smsRepository.fetchAllSms(anyLong())).thenReturn(listOf(sms))
-            `when`(merchantMappingRepository.allMappings).thenReturn(flowOf(emptyList()))
-            `when`(transactionRepository.getAllSmsHashes()).thenReturn(flowOf(listOf(legacyHash)))
-            `when`(transactionRepository.getAllDeletedSmsHashes()).thenReturn(emptyList())
-
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(merchantRenameRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(ignoreRuleRepository.getEnabledRules()).thenReturn(emptyList())
-            `when`(merchantCategoryMappingRepository.getCategoryIdForMerchant(anyString())).thenReturn(null)
-            `when`(smsParseTemplateProvider.getAllTemplates()).thenReturn(emptyList())
-            `when`(smsParseTemplateProvider.getTemplatesBySignature(anyString())).thenReturn(emptyList())
-
-            val rule = CustomSmsRule(1, "spent Rs", "at (.*)", "spent Rs ([\\d.]+)", null, null, null, null, 10, "")
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(listOf(rule)))
-
+            val sms = SmsMessage(1, "VK-HDFCBK", "spent Rs 100 at Swiggy", 1L)
+            stubCustomRuleScan(listOf(sms))
+            stubRoutedSave(SmsAutoSaveOutcome.Saved)
             initializeViewModel()
 
-            var newTransactionCount = -1
-            viewModel.rescanSmsWithNewRule { count ->
-                newTransactionCount = count
-            }
-            advanceUntilIdle()
+            val (importedCount, events) = runScanCollecting()
 
-            assertEquals("Should have found 0 new transactions", 0, newTransactionCount)
-            verify(transactionRepository).updateSmsHashByLegacy(oldHash = legacyHash, newHash = currentHash)
+            assertEquals(1, importedCount)
+            assertEquals(listOf("Successfully imported 1 new transactions."), events)
+            verify(autoSaveSmsTransactionUseCase).saveWithCurrencyRouting(any(), eq("Imported"), eq(false))
             verify(autoSaveSmsTransactionUseCase, never()).invoke(anyObject(), anyString(), anyOrNull())
         }
 
     @Test
-    fun `rescanSmsWithNewRule skips and upgrades transactions existing in deleted_sms_hashes`() =
+    fun `startSmsScanAndIdentifyMappings reports skipped count alongside imported count`() =
         runTest {
-            val sender = "VK-HDFCBK"
-            val body = "spent Rs 100 at Swiggy"
-            val currentHash = SmsParser.computeSmsHash(sender, body)
-            val legacyHash = SmsParser.computeLegacySmsHash(sender, body)
-            val sms = SmsMessage(1, sender, body, 1L)
-
-            whenever(smsRepository.fetchAllSms(anyLong())).thenReturn(listOf(sms))
-            `when`(merchantMappingRepository.allMappings).thenReturn(flowOf(emptyList()))
-            `when`(transactionRepository.getAllSmsHashes()).thenReturn(flowOf(emptyList()))
-            `when`(transactionRepository.getAllDeletedSmsHashes()).thenReturn(listOf(legacyHash))
-
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(merchantRenameRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(ignoreRuleRepository.getEnabledRules()).thenReturn(emptyList())
-            `when`(merchantCategoryMappingRepository.getCategoryIdForMerchant(anyString())).thenReturn(null)
-            `when`(smsParseTemplateProvider.getAllTemplates()).thenReturn(emptyList())
-            `when`(smsParseTemplateProvider.getTemplatesBySignature(anyString())).thenReturn(emptyList())
-
-            val rule = CustomSmsRule(1, "spent Rs", "at (.*)", "spent Rs ([\\d.]+)", null, null, null, null, 10, "")
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(listOf(rule)))
-
+            val messages =
+                listOf(
+                    SmsMessage(1, "VK-HDFCBK", "spent Rs 100 at CafeA", 1L),
+                    SmsMessage(2, "VK-HDFCBK", "spent Rs 200 at CafeB", 2L),
+                    SmsMessage(3, "VK-HDFCBK", "spent Rs 300 at CafeC", 3L),
+                )
+            stubCustomRuleScan(messages)
+            stubRoutedSave(SmsAutoSaveOutcome.Saved, SmsAutoSaveOutcome.SkippedUnresolved, SmsAutoSaveOutcome.NotSaved)
             initializeViewModel()
 
-            var newTransactionCount = -1
-            viewModel.rescanSmsWithNewRule { count ->
-                newTransactionCount = count
-            }
-            advanceUntilIdle()
+            val (importedCount, events) = runScanCollecting()
 
-            assertEquals("Should have found 0 new transactions", 0, newTransactionCount)
-            verify(transactionRepository).insertDeletedSmsHash(currentHash)
-            verify(autoSaveSmsTransactionUseCase, never()).invoke(anyObject(), anyString(), anyOrNull())
+            assertEquals(1, importedCount)
+            assertEquals(
+                listOf("Successfully imported 1 new transactions. Skipped 1 with an unclear currency during a trip."),
+                events,
+            )
         }
 
     @Test
-    fun `rescanSmsWithNewRule skips already existing transaction under current hash`() =
+    fun `startSmsScanAndIdentifyMappings reports skipped count when nothing imported`() =
         runTest {
-            val sender = "VK-HDFCBK"
-            val body = "spent Rs 100 at Swiggy"
-            val currentHash = SmsParser.computeSmsHash(sender, body)
-            val sms = SmsMessage(1, sender, body, 1L)
-
-            whenever(smsRepository.fetchAllSms(anyLong())).thenReturn(listOf(sms))
-            `when`(merchantMappingRepository.allMappings).thenReturn(flowOf(emptyList()))
-            `when`(transactionRepository.getAllSmsHashes()).thenReturn(flowOf(listOf(currentHash)))
-            `when`(transactionRepository.getAllDeletedSmsHashes()).thenReturn(emptyList())
-
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(merchantRenameRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(ignoreRuleRepository.getEnabledRules()).thenReturn(emptyList())
-            `when`(merchantCategoryMappingRepository.getCategoryIdForMerchant(anyString())).thenReturn(null)
-            `when`(smsParseTemplateProvider.getAllTemplates()).thenReturn(emptyList())
-            `when`(smsParseTemplateProvider.getTemplatesBySignature(anyString())).thenReturn(emptyList())
-
-            val rule = CustomSmsRule(1, "spent Rs", "at (.*)", "spent Rs ([\\d.]+)", null, null, null, null, 10, "")
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(listOf(rule)))
-
+            val messages = listOf(SmsMessage(1, "VK-HDFCBK", "spent Rs 100 at CafeA", 1L))
+            stubCustomRuleScan(messages)
+            stubRoutedSave(SmsAutoSaveOutcome.SkippedUnresolved)
             initializeViewModel()
 
-            var newTransactionCount = -1
-            viewModel.rescanSmsWithNewRule { count ->
-                newTransactionCount = count
-            }
-            advanceUntilIdle()
+            val (importedCount, events) = runScanCollecting()
 
-            assertEquals(0, newTransactionCount)
-            verify(autoSaveSmsTransactionUseCase, never()).invoke(anyObject(), anyString(), anyOrNull())
+            assertEquals(0, importedCount)
+            assertEquals(
+                listOf("No new transactions imported. Skipped 1 with an unclear currency during a trip."),
+                events,
+            )
         }
 
     @Test
-    fun `rescanSmsWithNewRule skips transaction in deleted_sms_hashes under current hash`() =
+    fun `startSmsScanAndIdentifyMappings deduplicates skipped unresolved count by hash and counts null hashes separately`() =
         runTest {
-            val sender = "VK-HDFCBK"
-            val body = "spent Rs 100 at Swiggy"
-            val currentHash = SmsParser.computeSmsHash(sender, body)
-            val sms = SmsMessage(1, sender, body, 1L)
-
-            whenever(smsRepository.fetchAllSms(anyLong())).thenReturn(listOf(sms))
-            `when`(merchantMappingRepository.allMappings).thenReturn(flowOf(emptyList()))
-            `when`(transactionRepository.getAllSmsHashes()).thenReturn(flowOf(emptyList()))
-            `when`(transactionRepository.getAllDeletedSmsHashes()).thenReturn(listOf(currentHash))
-
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(merchantRenameRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(ignoreRuleRepository.getEnabledRules()).thenReturn(emptyList())
-            `when`(merchantCategoryMappingRepository.getCategoryIdForMerchant(anyString())).thenReturn(null)
-            `when`(smsParseTemplateProvider.getAllTemplates()).thenReturn(emptyList())
-            `when`(smsParseTemplateProvider.getTemplatesBySignature(anyString())).thenReturn(emptyList())
-
-            val rule = CustomSmsRule(1, "spent Rs", "at (.*)", "spent Rs ([\\d.]+)", null, null, null, null, 10, "")
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(listOf(rule)))
-
+            val dupSms = SmsMessage(1, "VK-HDFCBK", "spent Rs 100 at CafeA", 1L)
+            stubCustomRuleScan(listOf(dupSms, dupSms.copy(id = 2L)))
+            stubRoutedSave(SmsAutoSaveOutcome.SkippedUnresolved, SmsAutoSaveOutcome.SkippedUnresolved)
             initializeViewModel()
 
-            var newTransactionCount = -1
-            viewModel.rescanSmsWithNewRule { count ->
-                newTransactionCount = count
-            }
-            advanceUntilIdle()
+            val (_, dupEvents) = runScanCollecting()
+            assertEquals(
+                listOf("No new transactions imported. Skipped 1 with an unclear currency during a trip."),
+                dupEvents,
+            )
 
-            assertEquals(0, newTransactionCount)
-            verify(autoSaveSmsTransactionUseCase, never()).invoke(anyObject(), anyString(), anyOrNull())
+            // Two unresolved candidates with sourceSmsHash == null → counted individually (skipped count 2)
+            mockkObject(SmsParser)
+            try {
+                val sms1 = SmsMessage(10, "VK-HDFCBK", "spent Rs 10 at NullA", 10L)
+                val sms2 = SmsMessage(11, "VK-HDFCBK", "spent Rs 20 at NullB", 11L)
+                stubCustomRuleScan(listOf(sms1, sms2))
+                coEvery { SmsParser.parseWithOnlyCustomRules(any(), any(), any(), any(), any()) } answers {
+                    val sms = firstArg<SmsMessage>()
+                    ParseResult.Success(
+                        PotentialTransaction(sms.id, sms.sender, 10.0, "expense", "NullShop", sms.body, null, null),
+                    )
+                }
+                stubRoutedSave(SmsAutoSaveOutcome.SkippedUnresolved, SmsAutoSaveOutcome.SkippedUnresolved)
+
+                val (_, nullHashEvents) = runScanCollecting()
+                assertEquals(
+                    listOf("No new transactions imported. Skipped 2 with an unclear currency during a trip."),
+                    nullHashEvents,
+                )
+            } finally {
+                unmockkObject(SmsParser)
+            }
+        }
+
+    @Test
+    fun `startSmsScanAndIdentifyMappings reports no new transactions when all outcomes are NotSaved`() =
+        runTest {
+            stubCustomRuleScan(listOf(SmsMessage(1, "VK-HDFCBK", "spent Rs 100 at CafeA", 1L)))
+            stubRoutedSave(SmsAutoSaveOutcome.NotSaved)
+            initializeViewModel()
+
+            val (importedCount, events) = runScanCollecting()
+
+            assertEquals(0, importedCount)
+            assertEquals(listOf("No new transactions found."), events)
+        }
+
+    @Test
+    fun `startSmsScanAndIdentifyMappings propagates cancellation without error event or onComplete`() =
+        runTest {
+            stubCustomRuleScan(listOf(SmsMessage(1, "VK-HDFCBK", "spent Rs 100 at CafeA", 1L)))
+            whenever(autoSaveSmsTransactionUseCase.saveWithCurrencyRouting(any(), eq("Imported"), eq(false)))
+                .doSuspendableAnswer { throw CancellationException("scan cancelled") }
+            initializeViewModel()
+
+            val events = mutableListOf<String>()
+            val eventJob = launch { viewModel.uiEvent.collect { events.add(it) } }
+            var completed = false
+            try {
+                viewModel.startSmsScanAndIdentifyMappings(null) { completed = true }
+                advanceUntilIdle()
+            } finally {
+                eventJob.cancel()
+            }
+
+            assertFalse(completed)
+            assertFalse(events.contains("An error occurred during scan."))
+            assertFalse(viewModel.isScanning.value)
         }
 
     @Test
     fun `startSmsScanAndIdentifyMappings parses filters and auto-saves new transactions`() =
         runTest {
-            val sender = "VK-HDFCBK"
-            val body = "spent Rs 100 at Swiggy"
-            val sms = SmsMessage(1, sender, body, 1L)
-
-            whenever(smsRepository.fetchAllSms(anyOrNull())).thenReturn(listOf(sms))
-            `when`(merchantMappingRepository.allMappings).thenReturn(flowOf(emptyList()))
-            `when`(transactionRepository.getAllSmsHashes()).thenReturn(flowOf(emptyList()))
-            `when`(transactionRepository.getAllDeletedSmsHashes()).thenReturn(emptyList())
-
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(merchantRenameRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(ignoreRuleRepository.getEnabledRules()).thenReturn(emptyList())
-            `when`(merchantCategoryMappingRepository.getCategoryIdForMerchant(anyString())).thenReturn(null)
-            `when`(smsParseTemplateProvider.getAllTemplates()).thenReturn(emptyList())
-            `when`(smsParseTemplateProvider.getTemplatesBySignature(anyString())).thenReturn(emptyList())
-
-            val rule = CustomSmsRule(1, "spent Rs", "at (.*)", "spent Rs ([\\d.]+)", null, null, null, null, 10, "")
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(listOf(rule)))
-
-            var autoSaveCalled = false
-            `when`(autoSaveSmsTransactionUseCase(anyObject(), anyString(), anyOrNull())).thenAnswer {
-                autoSaveCalled = true
-                true
-            }
-
-            org.robolectric.shadows.ShadowApplication.getInstance().grantPermissions(Manifest.permission.READ_SMS)
+            stubCustomRuleScan(listOf(SmsMessage(1, "VK-HDFCBK", "spent Rs 100 at Swiggy", 1L)))
+            stubRoutedSave(SmsAutoSaveOutcome.Saved)
             initializeViewModel()
 
-            val eventJob = launch { viewModel.uiEvent.collect() }
-            try {
-                var importedCount = -1
-                viewModel.startSmsScanAndIdentifyMappings(null) { count ->
-                    importedCount = count
-                }
-                advanceUntilIdle()
+            val (importedCount, _) = runScanCollecting()
 
-                assertEquals(1, importedCount)
-                assertTrue(autoSaveCalled)
-            } finally {
-                eventJob.cancel()
-            }
+            assertEquals(1, importedCount)
+            verify(autoSaveSmsTransactionUseCase).saveWithCurrencyRouting(any(), eq("Imported"), eq(false))
         }
 
     @Test
@@ -1686,46 +1642,14 @@ class SettingsViewModelTest : BaseViewModelTest() {
             val body = "spent Rs 100 at Swiggy"
             val currentHash = SmsParser.computeSmsHash(sender, body)
             val legacyHash = SmsParser.computeLegacySmsHash(sender, body)
-            val sms = SmsMessage(1, sender, body, 1L)
-
-            whenever(smsRepository.fetchAllSms(anyOrNull())).thenReturn(listOf(sms))
-            `when`(merchantMappingRepository.allMappings).thenReturn(flowOf(emptyList()))
-            `when`(transactionRepository.getAllSmsHashes()).thenReturn(flowOf(listOf(legacyHash)))
-            `when`(transactionRepository.getAllDeletedSmsHashes()).thenReturn(emptyList())
-
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(merchantRenameRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(ignoreRuleRepository.getEnabledRules()).thenReturn(emptyList())
-            `when`(merchantCategoryMappingRepository.getCategoryIdForMerchant(anyString())).thenReturn(null)
-            `when`(smsParseTemplateProvider.getAllTemplates()).thenReturn(emptyList())
-            `when`(smsParseTemplateProvider.getTemplatesBySignature(anyString())).thenReturn(emptyList())
-
-            val rule = CustomSmsRule(1, "spent Rs", "at (.*)", "spent Rs ([\\d.]+)", null, null, null, null, 10, "")
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(listOf(rule)))
-
-            var autoSaveCalled = false
-            `when`(autoSaveSmsTransactionUseCase(anyObject(), anyString(), anyOrNull())).thenAnswer {
-                autoSaveCalled = true
-                true
-            }
-
-            org.robolectric.shadows.ShadowApplication.getInstance().grantPermissions(Manifest.permission.READ_SMS)
+            stubCustomRuleScan(listOf(SmsMessage(1, sender, body, 1L)), existingHashes = listOf(legacyHash))
             initializeViewModel()
 
-            val eventJob = launch { viewModel.uiEvent.collect() }
-            try {
-                var importedCount = -1
-                viewModel.startSmsScanAndIdentifyMappings(null) { count ->
-                    importedCount = count
-                }
-                advanceUntilIdle()
+            val (importedCount, _) = runScanCollecting()
 
-                assertEquals(0, importedCount)
-                verify(transactionRepository).updateSmsHashByLegacy(oldHash = legacyHash, newHash = currentHash)
-                assertFalse(autoSaveCalled)
-            } finally {
-                eventJob.cancel()
-            }
+            assertEquals(0, importedCount)
+            verify(transactionRepository).updateSmsHashByLegacy(oldHash = legacyHash, newHash = currentHash)
+            verify(autoSaveSmsTransactionUseCase, never()).saveWithCurrencyRouting(any(), anyString(), any())
         }
 
     @Test
@@ -1734,45 +1658,13 @@ class SettingsViewModelTest : BaseViewModelTest() {
             val sender = "VK-HDFCBK"
             val body = "spent Rs 100 at Swiggy"
             val currentHash = SmsParser.computeSmsHash(sender, body)
-            val sms = SmsMessage(1, sender, body, 1L)
-
-            whenever(smsRepository.fetchAllSms(anyOrNull())).thenReturn(listOf(sms))
-            `when`(merchantMappingRepository.allMappings).thenReturn(flowOf(emptyList()))
-            `when`(transactionRepository.getAllSmsHashes()).thenReturn(flowOf(listOf(currentHash)))
-            `when`(transactionRepository.getAllDeletedSmsHashes()).thenReturn(emptyList())
-
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(merchantRenameRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(ignoreRuleRepository.getEnabledRules()).thenReturn(emptyList())
-            `when`(merchantCategoryMappingRepository.getCategoryIdForMerchant(anyString())).thenReturn(null)
-            `when`(smsParseTemplateProvider.getAllTemplates()).thenReturn(emptyList())
-            `when`(smsParseTemplateProvider.getTemplatesBySignature(anyString())).thenReturn(emptyList())
-
-            val rule = CustomSmsRule(1, "spent Rs", "at (.*)", "spent Rs ([\\d.]+)", null, null, null, null, 10, "")
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(listOf(rule)))
-
-            var autoSaveCalled = false
-            `when`(autoSaveSmsTransactionUseCase(anyObject(), anyString(), anyOrNull())).thenAnswer {
-                autoSaveCalled = true
-                true
-            }
-
-            org.robolectric.shadows.ShadowApplication.getInstance().grantPermissions(Manifest.permission.READ_SMS)
+            stubCustomRuleScan(listOf(SmsMessage(1, sender, body, 1L)), existingHashes = listOf(currentHash))
             initializeViewModel()
 
-            val eventJob = launch { viewModel.uiEvent.collect() }
-            try {
-                var importedCount = -1
-                viewModel.startSmsScanAndIdentifyMappings(null) { count ->
-                    importedCount = count
-                }
-                advanceUntilIdle()
+            val (importedCount, _) = runScanCollecting()
 
-                assertEquals(0, importedCount)
-                assertFalse(autoSaveCalled)
-            } finally {
-                eventJob.cancel()
-            }
+            assertEquals(0, importedCount)
+            verify(autoSaveSmsTransactionUseCase, never()).saveWithCurrencyRouting(any(), anyString(), any())
         }
 
     @Test
@@ -1782,46 +1674,14 @@ class SettingsViewModelTest : BaseViewModelTest() {
             val body = "spent Rs 100 at Swiggy"
             val currentHash = SmsParser.computeSmsHash(sender, body)
             val legacyHash = SmsParser.computeLegacySmsHash(sender, body)
-            val sms = SmsMessage(1, sender, body, 1L)
-
-            whenever(smsRepository.fetchAllSms(anyOrNull())).thenReturn(listOf(sms))
-            `when`(merchantMappingRepository.allMappings).thenReturn(flowOf(emptyList()))
-            `when`(transactionRepository.getAllSmsHashes()).thenReturn(flowOf(emptyList()))
-            `when`(transactionRepository.getAllDeletedSmsHashes()).thenReturn(listOf(legacyHash))
-
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(merchantRenameRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(ignoreRuleRepository.getEnabledRules()).thenReturn(emptyList())
-            `when`(merchantCategoryMappingRepository.getCategoryIdForMerchant(anyString())).thenReturn(null)
-            `when`(smsParseTemplateProvider.getAllTemplates()).thenReturn(emptyList())
-            `when`(smsParseTemplateProvider.getTemplatesBySignature(anyString())).thenReturn(emptyList())
-
-            val rule = CustomSmsRule(1, "spent Rs", "at (.*)", "spent Rs ([\\d.]+)", null, null, null, null, 10, "")
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(listOf(rule)))
-
-            var autoSaveCalled = false
-            `when`(autoSaveSmsTransactionUseCase(anyObject(), anyString(), anyOrNull())).thenAnswer {
-                autoSaveCalled = true
-                true
-            }
-
-            org.robolectric.shadows.ShadowApplication.getInstance().grantPermissions(Manifest.permission.READ_SMS)
+            stubCustomRuleScan(listOf(SmsMessage(1, sender, body, 1L)), deletedHashes = listOf(legacyHash))
             initializeViewModel()
 
-            val eventJob = launch { viewModel.uiEvent.collect() }
-            try {
-                var importedCount = -1
-                viewModel.startSmsScanAndIdentifyMappings(null) { count ->
-                    importedCount = count
-                }
-                advanceUntilIdle()
+            val (importedCount, _) = runScanCollecting()
 
-                assertEquals(0, importedCount)
-                verify(transactionRepository).insertDeletedSmsHash(currentHash)
-                assertFalse(autoSaveCalled)
-            } finally {
-                eventJob.cancel()
-            }
+            assertEquals(0, importedCount)
+            verify(transactionRepository).insertDeletedSmsHash(currentHash)
+            verify(autoSaveSmsTransactionUseCase, never()).saveWithCurrencyRouting(any(), anyString(), any())
         }
 
     @Test
@@ -1830,45 +1690,13 @@ class SettingsViewModelTest : BaseViewModelTest() {
             val sender = "VK-HDFCBK"
             val body = "spent Rs 100 at Swiggy"
             val currentHash = SmsParser.computeSmsHash(sender, body)
-            val sms = SmsMessage(1, sender, body, 1L)
-
-            whenever(smsRepository.fetchAllSms(anyOrNull())).thenReturn(listOf(sms))
-            `when`(merchantMappingRepository.allMappings).thenReturn(flowOf(emptyList()))
-            `when`(transactionRepository.getAllSmsHashes()).thenReturn(flowOf(emptyList()))
-            `when`(transactionRepository.getAllDeletedSmsHashes()).thenReturn(listOf(currentHash))
-
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(merchantRenameRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(ignoreRuleRepository.getEnabledRules()).thenReturn(emptyList())
-            `when`(merchantCategoryMappingRepository.getCategoryIdForMerchant(anyString())).thenReturn(null)
-            `when`(smsParseTemplateProvider.getAllTemplates()).thenReturn(emptyList())
-            `when`(smsParseTemplateProvider.getTemplatesBySignature(anyString())).thenReturn(emptyList())
-
-            val rule = CustomSmsRule(1, "spent Rs", "at (.*)", "spent Rs ([\\d.]+)", null, null, null, null, 10, "")
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(listOf(rule)))
-
-            var autoSaveCalled = false
-            `when`(autoSaveSmsTransactionUseCase(anyObject(), anyString(), anyOrNull())).thenAnswer {
-                autoSaveCalled = true
-                true
-            }
-
-            org.robolectric.shadows.ShadowApplication.getInstance().grantPermissions(Manifest.permission.READ_SMS)
+            stubCustomRuleScan(listOf(SmsMessage(1, sender, body, 1L)), deletedHashes = listOf(currentHash))
             initializeViewModel()
 
-            val eventJob = launch { viewModel.uiEvent.collect() }
-            try {
-                var importedCount = -1
-                viewModel.startSmsScanAndIdentifyMappings(null) { count ->
-                    importedCount = count
-                }
-                advanceUntilIdle()
+            val (importedCount, _) = runScanCollecting()
 
-                assertEquals(0, importedCount)
-                assertFalse(autoSaveCalled)
-            } finally {
-                eventJob.cancel()
-            }
+            assertEquals(0, importedCount)
+            verify(autoSaveSmsTransactionUseCase, never()).saveWithCurrencyRouting(any(), anyString(), any())
         }
 
     @Test
@@ -2668,8 +2496,10 @@ class SettingsViewModelTest : BaseViewModelTest() {
             `when`(smsParseTemplateProvider.getTemplatesBySignature(anyString())).thenReturn(emptyList())
 
             org.robolectric.shadows.ShadowApplication.getInstance().grantPermissions(Manifest.permission.READ_SMS)
+            stubRoutedSave(SmsAutoSaveOutcome.Saved)
 
-            val eventJob = launch { viewModel.uiEvent.collect() }
+            val events = mutableListOf<String>()
+            val eventJob = launch { viewModel.uiEvent.collect { events.add(it) } }
 
             try {
                 viewModel.startSmsScanAndIdentifyMappings(null) { }
@@ -2677,6 +2507,7 @@ class SettingsViewModelTest : BaseViewModelTest() {
 
                 verify(smsClassifier).classify("Your account credited with Rs 500")
                 verify(smsClassifier).classify("Check out our latest deals!")
+                assertFalse(events.contains("An error occurred during scan."))
             } finally {
                 eventJob.cancel()
             }
@@ -2789,23 +2620,10 @@ class SettingsViewModelTest : BaseViewModelTest() {
         }
 
     @Test
-    fun `rescanSmsWithNewRule invokes nerExtractorProvider and closes extractor on completion`() =
+    fun `startSmsScanAndIdentifyMappings does not invoke nerExtractor extract when custom rules match`() =
         runTest {
-            val sms = SmsMessage(1, "SENDER", "spent Rs 100", 1L)
-
-            whenever(smsRepository.fetchAllSms(anyLong())).thenReturn(listOf(sms))
-            `when`(merchantMappingRepository.allMappings).thenReturn(flowOf(emptyList()))
-            `when`(transactionRepository.getAllSmsHashes()).thenReturn(flowOf(emptyList()))
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(merchantRenameRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(ignoreRuleRepository.getEnabledRules()).thenReturn(emptyList())
-            `when`(merchantCategoryMappingRepository.getCategoryIdForMerchant(anyString())).thenReturn(null)
-            `when`(smsParseTemplateProvider.getAllTemplates()).thenReturn(emptyList())
-            `when`(smsParseTemplateProvider.getTemplatesBySignature(anyString())).thenReturn(emptyList())
-
-            val rule = CustomSmsRule(1, "spent Rs", "at (.*)", "spent Rs ([\\d.]+)", null, null, null, null, 10, "")
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(listOf(rule)))
-            `when`(autoSaveSmsTransactionUseCase(anyObject(), eq("Imported"), anyOrNull())).thenReturn(true)
+            stubCustomRuleScan(listOf(SmsMessage(1, "SENDER", "spent Rs 100 at Food", 1L)))
+            stubRoutedSave(SmsAutoSaveOutcome.Saved)
 
             var providerInvocationCount = 0
             val countingProvider: () -> SmsEntityExtractor = {
@@ -2814,97 +2632,11 @@ class SettingsViewModelTest : BaseViewModelTest() {
             }
 
             initializeViewModel(customNerExtractorProvider = countingProvider)
-
-            viewModel.rescanSmsWithNewRule { }
-            advanceUntilIdle()
-
-            assertEquals(1, providerInvocationCount)
-            verify(nerExtractor).close()
-        }
-
-    @Test
-    fun `rescanSmsWithNewRule does not invoke nerExtractor extract when custom rules match`() =
-        runTest {
-            val sms = SmsMessage(1, "SENDER", "spent Rs 100 on Food", 1L)
-
-            whenever(smsRepository.fetchAllSms(anyLong())).thenReturn(listOf(sms))
-            `when`(merchantMappingRepository.allMappings).thenReturn(flowOf(emptyList()))
-            `when`(transactionRepository.getAllSmsHashes()).thenReturn(flowOf(emptyList()))
-            `when`(merchantRenameRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(ignoreRuleRepository.getEnabledRules()).thenReturn(emptyList())
-            `when`(merchantCategoryMappingRepository.getCategoryIdForMerchant(anyString())).thenReturn(null)
-            `when`(smsParseTemplateProvider.getAllTemplates()).thenReturn(emptyList())
-            `when`(smsParseTemplateProvider.getTemplatesBySignature(anyString())).thenReturn(emptyList())
-
-            val rule = CustomSmsRule(1, "spent Rs", "on (.*)", "spent Rs ([\\d.]+)", null, null, null, null, 10, "")
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(listOf(rule)))
-            `when`(autoSaveSmsTransactionUseCase(anyObject(), eq("Imported"), anyOrNull())).thenReturn(true)
-
-            var providerInvocationCount = 0
-            val countingProvider: () -> SmsEntityExtractor = {
-                providerInvocationCount++
-                nerExtractor
-            }
-
-            initializeViewModel(customNerExtractorProvider = countingProvider)
-
-            viewModel.rescanSmsWithNewRule { }
-            advanceUntilIdle()
+            runScanCollecting()
 
             assertEquals(1, providerInvocationCount)
             verify(nerExtractor).close()
             verify(nerExtractor, never()).extract(anyString())
-        }
-
-    @Test
-    fun `rescanSmsWithNewRule does not invoke nerExtractorProvider when no SMS found`() =
-        runTest {
-            whenever(smsRepository.fetchAllSms(anyLong())).thenReturn(emptyList())
-            org.robolectric.shadows.ShadowApplication.getInstance().grantPermissions(Manifest.permission.READ_SMS)
-
-            var providerInvocationCount = 0
-            val countingProvider: () -> SmsEntityExtractor = {
-                providerInvocationCount++
-                nerExtractor
-            }
-
-            initializeViewModel(customNerExtractorProvider = countingProvider)
-
-            viewModel.rescanSmsWithNewRule { }
-            advanceUntilIdle()
-
-            assertEquals(0, providerInvocationCount)
-            verify(nerExtractor, never()).close()
-        }
-
-    @Test
-    fun `rescanSmsWithNewRule closes nerExtractor even when parsing encounters error`() =
-        runTest {
-            val sms = SmsMessage(1, "SENDER", "spent Rs 100", 1L)
-            whenever(smsRepository.fetchAllSms(anyLong())).thenReturn(listOf(sms))
-            `when`(merchantMappingRepository.allMappings).thenReturn(flowOf(emptyList()))
-            `when`(transactionRepository.getAllSmsHashes()).thenReturn(flowOf(emptyList()))
-            `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(merchantRenameRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(ignoreRuleRepository.getEnabledRules()).thenReturn(emptyList())
-            `when`(merchantCategoryMappingRepository.getCategoryIdForMerchant(anyString())).thenReturn(null)
-            `when`(smsParseTemplateProvider.getAllTemplates()).thenReturn(emptyList())
-            `when`(smsParseTemplateProvider.getTemplatesBySignature(anyString())).thenReturn(emptyList())
-            `when`(nerExtractor.extract(anyString())).thenThrow(RuntimeException("NER inference error"))
-
-            var providerInvocationCount = 0
-            val countingProvider: () -> SmsEntityExtractor = {
-                providerInvocationCount++
-                nerExtractor
-            }
-
-            initializeViewModel(customNerExtractorProvider = countingProvider)
-
-            viewModel.rescanSmsWithNewRule { }
-            advanceUntilIdle()
-
-            assertEquals(1, providerInvocationCount)
-            verify(nerExtractor).close()
         }
 
     @Test

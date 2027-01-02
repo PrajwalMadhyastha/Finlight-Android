@@ -23,6 +23,7 @@ import io.pm.finlight.data.db.AppDatabase
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.domain.usecase.DetectSelfTransferUseCase
 import io.pm.finlight.domain.usecase.ResolveTravelModeTagUseCase
+import io.pm.finlight.domain.usecase.SmsCurrencyRouter
 
 /**
  * A shared utility class that handles the full account-resolution and transaction
@@ -153,13 +154,7 @@ class SmsTransactionSaver(
             return null
         }
 
-        val rawRate = travelSettings?.conversionRate?.toDouble()
-        val conversionRate =
-            if (rawRate != null && rawRate > 0.0 && !rawRate.isNaN() && !rawRate.isInfinite()) {
-                rawRate
-            } else {
-                1.0
-            }
+        val conversionRate = travelSettings?.let(SmsCurrencyRouter::effectiveConversionRate) ?: 1.0
         val transactionToSave =
             if (isForeign && travelSettings != null) {
                 Transaction(

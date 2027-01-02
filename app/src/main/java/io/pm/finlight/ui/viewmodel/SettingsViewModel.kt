@@ -26,6 +26,7 @@ import io.pm.finlight.data.health.DatabaseHealthChecker
 import io.pm.finlight.data.health.IDatabaseHealthChecker
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.domain.usecase.AutoSaveSmsTransactionUseCase
+import io.pm.finlight.domain.usecase.SmsAutoSaveOutcome
 import io.pm.finlight.ml.MlModelFactory
 import io.pm.finlight.ml.SmsClassifier
 import io.pm.finlight.ml.SmsEntityExtractor
@@ -398,101 +399,6 @@ class SettingsViewModel(
                 merchantCategoryMappingRepository.getCategoryIdForMerchant(merchantName)
         }
 
-    fun rescanSmsWithNewRule(onComplete: (Int) -> Unit) {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) {
-            onComplete(0)
-            return
-        }
-
-        viewModelScope.launch {
-            _isScanning.value = true
-            var newTransactionsFound = 0
-            try {
-                val startDate = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -30) }.timeInMillis
-                val rawMessages = smsRepository.fetchAllSms(startDate)
-
-                val existingMappings =
-                    withContext(dispatchers.io) {
-                        merchantMappingRepository.allMappings.first().associateBy({ it.smsSender }, { it.merchantName })
-                    }
-                val existingSmsHashes =
-                    withContext(dispatchers.io) {
-                        transactionRepository.getAllSmsHashes().first().toMutableSet()
-                    }
-                val deletedSmsHashes =
-                    withContext(dispatchers.io) {
-                        transactionRepository.getAllDeletedSmsHashes().toMutableSet()
-                    }
-
-                val categoryFinderProvider = createCategoryFinderProvider()
-                val customSmsRuleProvider = createCustomSmsRuleProvider()
-                val merchantRenameRuleProvider = createMerchantRenameRuleProvider()
-                val ignoreRuleProvider = createIgnoreRuleProvider()
-                val merchantCategoryMappingProvider = createMerchantCategoryMappingProvider()
-
-                val parsedList =
-                    if (rawMessages.isEmpty()) {
-                        emptyList()
-                    } else {
-                        nerExtractorProvider().use { nerExtractor ->
-                            withContext(dispatchers.default) {
-                                rawMessages.map { sms ->
-                                    async {
-                                        val customRuleResult =
-                                            SmsParser.parseWithOnlyCustomRules(
-                                                sms = sms,
-                                                customSmsRuleProvider = customSmsRuleProvider,
-                                                merchantRenameRuleProvider = merchantRenameRuleProvider,
-                                                merchantCategoryMappingProvider = merchantCategoryMappingProvider,
-                                                categoryFinderProvider = categoryFinderProvider,
-                                            )
-                                        val potential =
-                                            if (customRuleResult is ParseResult.Success) {
-                                                customRuleResult.transaction
-                                            } else {
-                                                SmsParser.parse(
-                                                    sms,
-                                                    existingMappings,
-                                                    customSmsRuleProvider,
-                                                    merchantRenameRuleProvider,
-                                                    ignoreRuleProvider,
-                                                    merchantCategoryMappingProvider,
-                                                    categoryFinderProvider,
-                                                    smsParseTemplateProvider,
-                                                    nerEntities = nerExtractor.extract(sms.body),
-                                                )
-                                            }
-                                        if (potential != null) {
-                                            val legacyHash = SmsParser.computeLegacySmsHash(sms.sender, sms.body)
-                                            Pair(potential, legacyHash)
-                                        } else {
-                                            null
-                                        }
-                                    }
-                                }.awaitAll().filterNotNull()
-                            }
-                        }
-                    }
-
-                val newPotentialTransactions =
-                    filterAndUpgradePotentialTransactions(parsedList, existingSmsHashes, deletedSmsHashes)
-
-                for (potentialTxn in newPotentialTransactions) {
-                    val success = autoSaveSmsTransactionUseCase(potentialTxn, source = "Imported")
-                    if (success) {
-                        newTransactionsFound++
-                        potentialTxn.sourceSmsHash?.let { existingSmsHashes.add(it) }
-                    }
-                }
-            } catch (e: Exception) {
-                SecureLog.e("SettingsViewModel", "Error during retro SMS scan", e)
-            } finally {
-                _isScanning.value = false
-                onComplete(newTransactionsFound)
-            }
-        }
-    }
-
     // --- REFACTORED: This function now implements chunked processing with progress reporting ---
     fun startSmsScanAndIdentifyMappings(
         startDate: Long?,
@@ -510,6 +416,8 @@ class SettingsViewModel(
             _processedSmsCount.value = 0
             _totalSmsToScan.value = 0
             var autoImportedCount = 0
+            var skippedUnresolvedCount = 0
+            val skippedUnresolvedHashes = mutableSetOf<String>()
 
             try {
                 // 2. Fetch all messages
@@ -591,9 +499,18 @@ class SettingsViewModel(
                             filterAndUpgradePotentialTransactions(parsedList, existingSmsHashes, deletedSmsHashes)
 
                         for (potentialTxn in newPotentialTransactions) {
-                            if (autoSaveSmsTransactionUseCase(potentialTxn, source = "Imported")) {
-                                autoImportedCount++
-                                potentialTxn.sourceSmsHash?.let { existingSmsHashes.add(it) }
+                            when (autoSaveSmsTransactionUseCase.saveWithCurrencyRouting(potentialTxn, source = "Imported")) {
+                                SmsAutoSaveOutcome.Saved -> {
+                                    autoImportedCount++
+                                    potentialTxn.sourceSmsHash?.let { existingSmsHashes.add(it) }
+                                }
+                                SmsAutoSaveOutcome.SkippedUnresolved -> {
+                                    val hash = potentialTxn.sourceSmsHash
+                                    if (hash == null || skippedUnresolvedHashes.add(hash)) {
+                                        skippedUnresolvedCount++
+                                    }
+                                }
+                                SmsAutoSaveOutcome.NotSaved -> Unit
                             }
                         }
 
@@ -603,9 +520,21 @@ class SettingsViewModel(
                 }
 
                 // Report final count
-                val message = if (autoImportedCount > 0) "Successfully imported $autoImportedCount new transactions." else "No new transactions found."
+                val message =
+                    when {
+                        skippedUnresolvedCount > 0 && autoImportedCount > 0 ->
+                            "Successfully imported $autoImportedCount new transactions. " +
+                                "Skipped $skippedUnresolvedCount with an unclear currency during a trip."
+                        skippedUnresolvedCount > 0 ->
+                            "No new transactions imported. " +
+                                "Skipped $skippedUnresolvedCount with an unclear currency during a trip."
+                        autoImportedCount > 0 -> "Successfully imported $autoImportedCount new transactions."
+                        else -> "No new transactions found."
+                    }
                 _uiEvent.send(message)
                 onComplete(autoImportedCount)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 SecureLog.e("SettingsViewModel", "Error during SMS scan", e)
                 _uiEvent.send("An error occurred during scan.")
