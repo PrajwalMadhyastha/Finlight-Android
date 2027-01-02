@@ -36,6 +36,7 @@ import io.pm.finlight.ui.viewmodel.ProfileViewModel
 import io.pm.finlight.ui.viewmodel.SearchUiState
 import io.pm.finlight.ui.viewmodel.SearchViewModel
 import io.pm.finlight.utils.DefaultDispatcherProvider
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
@@ -47,11 +48,15 @@ internal fun stubApproveTransactionFlows(
     categories: List<Category>,
     travelModeSettings: TravelModeSettings? = null,
     selectedTags: MutableStateFlow<Set<Tag>> = MutableStateFlow(emptySet()),
+    resolvedTravel: TravelModeSettings? = travelModeSettings,
+    uiEvent: Flow<String> = emptyFlow(),
 ) {
     every { vm.allCategories } returns MutableStateFlow(categories)
     every { vm.allTags } returns MutableStateFlow(emptyList<Tag>())
     every { vm.selectedTags } returns selectedTags
     every { vm.travelModeSettings } returns MutableStateFlow(travelModeSettings)
+    coEvery { vm.resolveForeignTravelSettings(any()) } returns resolvedTravel
+    every { vm.uiEvent } returns uiEvent
 }
 
 /** A relaxed [CurrencyViewModel] mock with every flow CurrencyTravelScreen collects. */
@@ -223,6 +228,7 @@ internal fun createTestTransactionViewModel(
         customSmsRuleRepository = mockk(relaxed = true),
         ignoreRuleRepository = mockk(relaxed = true),
         smsParseTemplateRepository = mockk(relaxed = true),
+        resolveCatchupTravelSettingsUseCase = mockk(relaxed = true),
         savedStateHandle = SavedStateHandle(),
     )
 }

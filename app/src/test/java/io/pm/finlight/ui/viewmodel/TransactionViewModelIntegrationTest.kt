@@ -12,10 +12,12 @@ import io.pm.finlight.*
 import io.pm.finlight.core.*
 import io.pm.finlight.data.db.AppDatabase
 import io.pm.finlight.data.db.entity.MergeType
+import io.pm.finlight.data.repository.TripRepository
 import io.pm.finlight.domain.usecase.LinkedReimbursementAnchorMergeException
 import io.pm.finlight.domain.usecase.LinkedReimbursementChildMergeException
 import io.pm.finlight.domain.usecase.ManageReimbursementUseCase
 import io.pm.finlight.domain.usecase.ReimbursedChildMergeException
+import io.pm.finlight.domain.usecase.ResolveCatchupTravelSettingsUseCase
 import io.pm.finlight.domain.usecase.ReimbursedNetIncomeMergeException
 import io.pm.finlight.domain.usecase.SplitOrPendingMergeException
 import io.pm.finlight.utils.TestDispatcherProvider
@@ -126,6 +128,7 @@ class TransactionViewModelIntegrationTest : BaseViewModelTest() {
                 splitTransactionRepository = splitTransactionRepository,
                 resolveTravelModeTagUseCase = resolveTravelModeTagUseCase,
                 mergeTransactionsUseCase = mergeTransactionsUseCase,
+                resolveCatchupTravelSettingsUseCase = ResolveCatchupTravelSettingsUseCase(TripRepository(db.tripDao())),
             )
     }
 
