@@ -17,11 +17,8 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
-import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -29,7 +26,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.text.TextRange
@@ -66,7 +62,11 @@ import io.pm.finlight.data.model.MerchantPrediction
 import io.pm.finlight.ui.components.MerchantPredictionSheet
 import io.pm.finlight.ui.MASKED_CURRENCY
 import io.pm.finlight.ui.MerchantComposerSheetHost
+import io.pm.finlight.ui.assertCalendarMatches
+import io.pm.finlight.ui.buildLocalTestCalendar
+import io.pm.finlight.ui.clearDatePickerTextInputAndConfirmOk
 import io.pm.finlight.ui.createTestTransactionViewModel
+import io.pm.finlight.ui.datePickerDayNode
 import io.pm.finlight.ui.goalViewModelStub
 import io.pm.finlight.ui.assertTextsAbsent
 import io.pm.finlight.ui.setThemedContent
@@ -1067,19 +1067,10 @@ class AddTransactionScreenTest {
         return CsvEditHarness(vm, navController, savedStateHandle)
     }
 
-    private fun switchDatePickerToTextInputClearAndConfirm() {
-        composeTestRule.onNodeWithContentDescription("Switch to text input mode").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextClearance()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("OK").performClick()
-        composeTestRule.waitForIdle()
-    }
-
     private fun clearDatePickerInputAndConfirmOk() {
         composeTestRule.onNodeWithTag("date_select_chip").performScrollTo().performClick()
         composeTestRule.waitForIdle()
-        switchDatePickerToTextInputClearAndConfirm()
+        composeTestRule.clearDatePickerTextInputAndConfirmOk()
     }
 
     private fun tapUpdateRowAndDecode(harness: CsvEditHarness): Map<String, String> {
@@ -1399,7 +1390,7 @@ class AddTransactionScreenTest {
             onOpenTimePicker = { timePickerOpened++ },
             onDateConfirmed = { confirmedCount++ },
         )
-        switchDatePickerToTextInputClearAndConfirm()
+        composeTestRule.clearDatePickerTextInputAndConfirmOk()
         assertEquals(0, confirmedCount)
         assertEquals(1, timePickerOpened)
     }
@@ -1412,12 +1403,7 @@ class AddTransactionScreenTest {
         expectedDay: Int,
     ) {
         withDefaultTimeZone(zoneId) {
-            val initial =
-                Calendar.getInstance().apply {
-                    clear()
-                    set(2026, Calendar.NOVEMBER, 12, hour, minute, 7)
-                    set(Calendar.MILLISECOND, 123)
-                }
+            val initial = buildLocalTestCalendar(hour = hour, minute = minute)
             var emitted: Calendar? = null
 
             renderAddTransactionDialogs(
@@ -1426,28 +1412,21 @@ class AddTransactionScreenTest {
                 onDateTimeChanged = { emitted = it },
             )
 
-            composeTestRule
-                .onNode(hasText("November 12, 2026", substring = true) and hasClickAction())
-                .assertIsSelected()
+            composeTestRule.datePickerDayNode("November 12, 2026").assertIsSelected()
             if (pickDay != null) {
-                composeTestRule
-                    .onNode(hasText("November $pickDay, 2026", substring = true) and hasClickAction())
-                    .performClick()
+                composeTestRule.datePickerDayNode("November $pickDay, 2026").performClick()
                 composeTestRule.waitForIdle()
             }
             composeTestRule.onNodeWithText("OK").performClick()
             composeTestRule.waitForIdle()
 
-            val result = emitted
-            assertNotNull(result)
-            assertEquals(2026, result!!.get(Calendar.YEAR))
-            assertEquals(Calendar.NOVEMBER, result.get(Calendar.MONTH))
-            assertEquals(expectedDay, result.get(Calendar.DAY_OF_MONTH))
-            assertEquals(hour, result.get(Calendar.HOUR_OF_DAY))
-            assertEquals(minute, result.get(Calendar.MINUTE))
-            assertEquals(7, result.get(Calendar.SECOND))
-            assertEquals(123, result.get(Calendar.MILLISECOND))
-            assertEquals(zoneId, result.timeZone.id)
+            assertCalendarMatches(
+                actual = emitted,
+                expectedZoneId = zoneId,
+                day = expectedDay,
+                hour = hour,
+                minute = minute,
+            )
         }
     }
 
