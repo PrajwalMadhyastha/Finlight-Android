@@ -719,6 +719,21 @@ object NotificationHelper {
         )
     }
 
+    /**
+     * Replaces the merge prompt for [childTxnId] with a notice that the merge was refused because one of the
+     * transactions is split, pending or skipped. Carries no amount or merchant text.
+     */
+    fun showSplitOrPendingMergeRefusedNotification(
+        context: Context,
+        childTxnId: Int,
+    ) {
+        postMergeRefusedNotification(
+            context = context,
+            childTxnId = childTxnId,
+            contentText = "One of these transactions is split, pending or skipped, so they can't be merged.",
+        )
+    }
+
     private fun postMergeRefusedNotification(
         context: Context,
         childTxnId: Int,

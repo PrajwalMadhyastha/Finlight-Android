@@ -55,8 +55,8 @@ class LinkedReimbursementAnchorMergeException :
     IllegalStateException("The surviving transaction is linked as a reimbursement")
 
 /**
- * Thrown by [MergeTransactionsUseCase.manualMerge] when the anchor or any child is split, PENDING or
- * SKIPPED. Rejected before any write.
+ * Thrown by [MergeTransactionsUseCase.manualMerge] and [MergeTransactionsUseCase.autoMerge] when the
+ * anchor/parent or any child is split, PENDING or SKIPPED. Rejected before any write.
  */
 class SplitOrPendingMergeException :
     IllegalStateException("A merged transaction is split, pending or skipped")
@@ -84,7 +84,8 @@ class MergeTransactionsUseCase(
      * Throws [ReimbursedChildMergeException] before any write if the child has linked reimbursements,
      * [LinkedReimbursementChildMergeException] if the child is itself linked as a reimbursement, or
      * [LinkedReimbursementAnchorMergeException] if the resolved parent (passed in or found by auto-heal)
-     * is itself linked as a reimbursement.
+     * is itself linked as a reimbursement, or [SplitOrPendingMergeException] if the child or the resolved
+     * parent is split, PENDING or SKIPPED.
      */
     suspend fun autoMerge(
         parentTxnId: Int,
@@ -118,6 +119,7 @@ class MergeTransactionsUseCase(
 
             val finalParentTxn = parentTxn ?: return@withTransaction
             requireAnchorNotLinkedReimbursement(finalParentTxn)
+            requireMergeableStatus(listOf(finalParentTxn, childTxn))
 
             // Snapshot BEFORE any mutation so the merge is fully reversible
             mergeRecordDao.insert(

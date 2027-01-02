@@ -50,6 +50,7 @@ import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.never
 import org.robolectric.annotation.Config
+import kotlin.reflect.KClass
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -595,17 +596,27 @@ class MergeTransactionsUseCaseTest : BaseViewModelTest() {
             verifyNothingWritten()
         }
 
+    /** Stubs [parent] and [child], runs autoMerge, and asserts it throws [expected] before any write. */
+    private suspend fun <T : Throwable> assertAutoMergeRefused(
+        expected: KClass<T>,
+        parent: Transaction,
+        child: Transaction,
+    ) {
+        stubTransactions(parent, child)
+
+        assertFailsWith(expected) { useCase(parentTxnId = parent.id, childTxnId = child.id) }
+
+        verifyNothingWritten()
+    }
+
     @Test
     fun `autoMerge rejects a child that is a linked reimbursement before any write`() =
         runTest {
-            stubTransactions(
-                typedTransaction(1, 50.0, TransactionType.INCOME),
-                linkedReimbursementChild(2),
+            assertAutoMergeRefused(
+                LinkedReimbursementChildMergeException::class,
+                parent = typedTransaction(1, 50.0, TransactionType.INCOME),
+                child = linkedReimbursementChild(2),
             )
-
-            assertFailsWith<LinkedReimbursementChildMergeException> { useCase(parentTxnId = 1, childTxnId = 2) }
-
-            verifyNothingWritten()
         }
 
     @Test
@@ -623,22 +634,28 @@ class MergeTransactionsUseCaseTest : BaseViewModelTest() {
 
     // ── Issue #572: linked reimbursement anchor/parent and split/pending precedence ──
 
+    /** Stubs a missing parent id 1 and [child], with the auto-heal lookup for [child] returning [parent]. */
+    private suspend fun stubAutoHealedParent(
+        child: Transaction,
+        parent: Transaction?,
+    ) {
+        `when`(transactionQueryDao.getTransactionByIdSync(1)).thenReturn(null)
+        `when`(transactionQueryDao.getTransactionByIdSync(child.id)).thenReturn(child)
+        `when`(
+            transactionQueryDao.findRecentTransactionForMerge(
+                merchant = child.description,
+                accountId = child.accountId,
+                transactionType = child.transactionType,
+                timeWindowStart = child.date - (3 * 60 * 60 * 1000L),
+                newTxnId = child.id,
+            ),
+        ).thenReturn(parent)
+    }
+
     @Test
     fun `autoMerge refuses an auto-healed parent that is a linked reimbursement`() =
         runTest {
-            val child = typedTransaction(2, 50.0, TransactionType.INCOME)
-            val linkedParent = linkedReimbursementChild(3, amount = 100.0)
-            `when`(transactionQueryDao.getTransactionByIdSync(1)).thenReturn(null)
-            `when`(transactionQueryDao.getTransactionByIdSync(2)).thenReturn(child)
-            `when`(
-                transactionQueryDao.findRecentTransactionForMerge(
-                    merchant = child.description,
-                    accountId = child.accountId,
-                    transactionType = child.transactionType,
-                    timeWindowStart = child.date - (3 * 60 * 60 * 1000L),
-                    newTxnId = 2,
-                ),
-            ).thenReturn(linkedParent)
+            stubAutoHealedParent(typedTransaction(2, 50.0, TransactionType.INCOME), linkedReimbursementChild(3, amount = 100.0))
 
             assertFailsWith<LinkedReimbursementAnchorMergeException> { useCase(parentTxnId = 1, childTxnId = 2) }
 
@@ -682,6 +699,51 @@ class MergeTransactionsUseCaseTest : BaseViewModelTest() {
             assertFailsWith<SplitOrPendingMergeException> { useCase.manualMerge(1, listOf(2)) }
 
             verifyNothingWritten()
+        }
+
+    // ── Issue #582: notification merge (autoMerge) refuses split, pending and skipped rows ──
+
+    /** The real DAO no longer returns such rows, so the auto-heal branch of the guard is proven with a stubbed lookup. */
+    private suspend fun assertAutoHealedParentRefusedAsSplitOrPending(blockedParent: Transaction) {
+        stubAutoHealedParent(typedTransaction(2, 50.0, TransactionType.EXPENSE), blockedParent)
+
+        assertFailsWith<SplitOrPendingMergeException> { useCase(parentTxnId = 1, childTxnId = 2) }
+
+        verifyNothingWritten()
+    }
+
+    private fun autoHealedParent() = typedTransaction(3, 100.0, TransactionType.EXPENSE)
+
+    @Test
+    fun `autoMerge refuses an auto-healed parent that is split`() =
+        runTest { assertAutoHealedParentRefusedAsSplitOrPending(autoHealedParent().copy(isSplit = true)) }
+
+    @Test
+    fun `autoMerge refuses an auto-healed parent that is PENDING`() =
+        runTest { assertAutoHealedParentRefusedAsSplitOrPending(autoHealedParent().copy(status = TransactionStatus.PENDING)) }
+
+    @Test
+    fun `autoMerge refuses an auto-healed parent that is SKIPPED`() =
+        runTest { assertAutoHealedParentRefusedAsSplitOrPending(autoHealedParent().copy(status = TransactionStatus.SKIPPED)) }
+
+    @Test
+    fun `autoMerge reports the linked-parent refusal before the split refusal`() =
+        runTest {
+            assertAutoMergeRefused(
+                LinkedReimbursementAnchorMergeException::class,
+                parent = linkedReimbursementChild(1, amount = 100.0).copy(isSplit = true),
+                child = typedTransaction(2, 50.0, TransactionType.INCOME),
+            )
+        }
+
+    @Test
+    fun `autoMerge reports the linked-child refusal before the split refusal`() =
+        runTest {
+            assertAutoMergeRefused(
+                LinkedReimbursementChildMergeException::class,
+                parent = typedTransaction(1, 100.0, TransactionType.EXPENSE).copy(isSplit = true),
+                child = linkedReimbursementChild(2),
+            )
         }
 
     @Test
