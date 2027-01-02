@@ -31,13 +31,13 @@ import io.pm.finlight.ui.currencyViewModelStub
 import io.pm.finlight.ui.privacyTestDetails
 import io.pm.finlight.ui.privacyTestTransaction
 import io.pm.finlight.ui.sampleTripWithStats
+import io.pm.finlight.ui.searchViewModelStub
 import io.pm.finlight.ui.setThemedContent
 import io.pm.finlight.ui.viewmodel.AnalysisUiState
 import io.pm.finlight.ui.viewmodel.AnalysisViewModel
 import io.pm.finlight.ui.viewmodel.HistoricTripsViewModel
 import io.pm.finlight.ui.viewmodel.MonthlyBreakdown
 import io.pm.finlight.ui.viewmodel.SearchUiState
-import io.pm.finlight.ui.viewmodel.SearchViewModel
 import io.pm.finlight.ui.viewmodel.TimePeriodReportViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -148,11 +148,11 @@ class PrivacyModeReportsAndTravelTest {
                 isDrilldown = isDrilldown,
             )
         val searchVm =
-            mockk<SearchViewModel>(relaxed = true) {
-                every { uiState } returns MutableStateFlow(state)
-                every { daySummary } returns MutableStateFlow(FinancialSummary(totalIncome = 12000.0, totalExpenses = 4500.0))
-                every { searchResults } returns MutableStateFlow(if (isDrilldown) listOf(tx) else emptyList())
-            }
+            searchViewModelStub(
+                uiState = MutableStateFlow(state),
+                daySummary = FinancialSummary(totalIncome = 12000.0, totalExpenses = 4500.0),
+                results = if (isDrilldown) listOf(tx) else emptyList(),
+            )
         renderTall(isPrivacyModeEnabled) {
             SearchScreen(
                 navController = navController,
