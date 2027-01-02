@@ -14,6 +14,7 @@ import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.domain.usecase.AutoSaveSmsTransactionUseCase
 import io.pm.finlight.domain.usecase.ManageReimbursementUseCase
 import io.pm.finlight.domain.usecase.MergeTransactionsUseCase
+import io.pm.finlight.domain.usecase.ResolveCatchupTravelSettingsUseCase
 import io.pm.finlight.domain.usecase.ResolveTravelModeTagUseCase
 import io.pm.finlight.ui.components.ShareableField
 import io.pm.finlight.ui.viewmodel.AnalysisTransactionType
@@ -30,6 +31,7 @@ import io.pm.finlight.utils.HeuristicCategorizer
 import io.pm.finlight.utils.ImageAttachmentHelper
 import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.utils.SmsProviderHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.Channel
@@ -58,6 +60,9 @@ import java.util.Calendar
 
 private const val TAG = "TransactionViewModel"
 
+private const val NO_TRIP_FOR_FOREIGN_APPROVAL_MESSAGE =
+    "Not saved: no international trip covers this transaction's date."
+
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class TransactionViewModel(
     application: Application,
@@ -79,6 +84,8 @@ class TransactionViewModel(
     private val customSmsRuleRepository: ICustomSmsRuleRepository = ServiceLocator.provideCustomSmsRuleRepository(application),
     private val ignoreRuleRepository: IIgnoreRuleRepository = ServiceLocator.provideIgnoreRuleRepository(application),
     private val smsParseTemplateRepository: ISmsParseTemplateRepository = ServiceLocator.provideSmsParseTemplateRepository(application),
+    private val resolveCatchupTravelSettingsUseCase: ResolveCatchupTravelSettingsUseCase =
+        ResolveCatchupTravelSettingsUseCase(ServiceLocator.provideTripRepository(application)),
     initialReimbursementDelegate: TransactionReimbursementDelegate? = null,
     initialMergeDelegate: TransactionMergeDelegate? = null,
     initialBatchOperationDelegate: TransactionBatchOperationDelegate? = null,
@@ -1055,6 +1062,23 @@ class TransactionViewModel(
         currentTxnIdForTags = null
     }
 
+    /** Travel settings a foreign approval of an SMS dated [atMillis] converts with, or null when no international trip covers it. */
+    suspend fun resolveForeignTravelSettings(atMillis: Long): TravelModeSettings? =
+        withContext(dispatcherProvider.io) {
+            try {
+                findForeignTravelSettings(atMillis)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                SecureLog.e(TAG, "Failed to resolve the trip for a foreign SMS approval", e)
+                null
+            }
+        }
+
+    /** Reads the active settings one-shot (not the stateIn value, which may still be its initial null). */
+    private suspend fun findForeignTravelSettings(atMillis: Long): TravelModeSettings? =
+        resolveCatchupTravelSettingsUseCase.findInternationalCovering(settingsRepository.getTravelModeSettings().first(), atMillis)
+
     suspend fun approveSmsTransaction(
         potentialTxn: PotentialTransaction,
         description: String,
@@ -1072,18 +1096,21 @@ class TransactionViewModel(
 
                 if (autoSaveSmsTransactionUseCase.isDuplicateOrDeleted(potentialTxn)) return@withContext false
 
+                val foreignTravel = if (isForeign) findForeignTravelSettings(potentialTxn.date) else null
+                if (isForeign && foreignTravel == null) {
+                    SecureLog.w(TAG, "No international trip covers the SMS date. Foreign approve refused.")
+                    _uiEvent.send(NO_TRIP_FOR_FOREIGN_APPROVAL_MESSAGE)
+                    return@withContext false
+                }
+
                 val accountName = SmsParser.sanitizeAccountName(potentialTxn.potentialAccount?.formattedName)
                 val accountType = potentialTxn.potentialAccount?.accountType ?: "General"
                 val account = accountRepository.findOrCreateByName(accountName, accountType)
 
-                val currentTravel = travelModeSettings.value
-                if (isForeign && currentTravel == null) {
-                    SecureLog.e(TAG, "Attempted to save foreign SMS transaction, but Travel Mode is not configured.")
-                    return@withContext false
-                }
-                val rawRate = currentTravel?.conversionRate?.toDouble()
+                val travelForSave = if (isForeign) foreignTravel else travelModeSettings.value
+                val rawRate = travelForSave?.conversionRate?.toDouble()
                 val rate = if (isForeign && rawRate != null && rawRate > 0.0 && !rawRate.isNaN() && !rawRate.isInfinite()) rawRate else 1.0
-                val currencyCode = if (isForeign) currentTravel?.currencyCode else null
+                val currencyCode = if (isForeign) travelForSave?.currencyCode else null
                 val originalAmt = if (isForeign) potentialTxn.amount else null
 
                 val transactionToSave =
@@ -1104,7 +1131,7 @@ class TransactionViewModel(
                         conversionRate = if (isForeign) rate else null,
                     )
 
-                val finalTags = resolveTravelModeTagUseCase.getFinalTags(transactionToSave.date, tags, currentTravel)
+                val finalTags = resolveTravelModeTagUseCase.getFinalTags(transactionToSave.date, tags, travelForSave)
                 val newId = transactionRepository.insertTransactionWithTags(transactionToSave, finalTags)
                 if (newId <= 0L) return@withContext false
 
@@ -1113,6 +1140,8 @@ class TransactionViewModel(
                     merchantCategoryMappingRepository.insert(MerchantCategoryMapping(parsedName = merchantName, categoryId = categoryId))
                 }
                 true
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 SecureLog.e(TAG, "Failed to approve SMS transaction", e)
                 false

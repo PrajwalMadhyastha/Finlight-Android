@@ -82,6 +82,7 @@ import io.pm.finlight.domain.usecase.ManageReimbursementUseCase
 import io.pm.finlight.domain.usecase.MergeAccountsUseCase
 import io.pm.finlight.domain.usecase.MergeTransactionsUseCase
 import io.pm.finlight.domain.usecase.ProcessDueRecurringTransactionsUseCase
+import io.pm.finlight.domain.usecase.ResolveCatchupTravelSettingsUseCase
 import io.pm.finlight.domain.usecase.ResolveTravelModeTagUseCase
 import io.pm.finlight.domain.usecase.ScheduleRecurringTransactionWorkerUseCase
 import io.pm.finlight.PotentialTransaction
@@ -1182,6 +1183,7 @@ object ServiceLocator {
                 customSmsRuleRepository = customSmsRuleRepository,
                 ignoreRuleRepository = ignoreRuleRepository,
                 smsParseTemplateRepository = smsParseTemplateRepository,
+                resolveCatchupTravelSettingsUseCase = ResolveCatchupTravelSettingsUseCase(provideTripRepository(app, db)),
                 savedStateHandle = savedStateHandle ?: SavedStateHandle(),
             )
         }

@@ -13,6 +13,9 @@ import io.pm.finlight.Transaction
 import io.pm.finlight.TravelModeSettings
 import io.pm.finlight.TripType
 import io.pm.finlight.SmsParser
+import io.pm.finlight.Tag
+import io.pm.finlight.data.db.entity.Trip
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -20,7 +23,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
+import org.mockito.ArgumentMatchers.anyLong
+import org.mockito.ArgumentMatchers.anyString
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.eq
@@ -716,5 +722,146 @@ class TransactionViewModelSmsTest : TransactionViewModelBaseSetup() {
             verify(transactionRepository).insertTransactionWithTags(transactionCaptor.capture(), eq(emptySet()))
             assertEquals(100.0, transactionCaptor.firstValue.amount, 0.01)
             assertEquals("EUR", transactionCaptor.firstValue.currencyCode)
+        }
+
+    private val storedUsdTrip =
+        Trip(
+            id = 7, name = "Abroad", startDate = 500L, endDate = 5_000L, tagId = 3,
+            tripType = TripType.INTERNATIONAL, currencyCode = "USD", conversionRate = 80f,
+        )
+
+    private val foreignSmsTxn =
+        PotentialTransaction(
+            sourceSmsId = 1L, smsSender = "AM-HDFCBK", amount = 50.0, transactionType = "expense",
+            merchantName = "Shop", originalMessage = "Msg", potentialAccount = PotentialAccount("HDFC", "Bank"),
+            sourceSmsHash = "hash588", date = 1_500L,
+        )
+
+    private fun activeTrip(
+        tripType: TripType,
+        startDate: Long,
+        endDate: Long,
+    ) = TravelModeSettings(
+        isEnabled = true, tripName = "Active", tripType = tripType,
+        startDate = startDate, endDate = endDate, currencyCode = "EUR", conversionRate = 90f,
+    )
+
+    private fun useActiveSettings(active: TravelModeSettings?) {
+        whenever(settingsRepository.getTravelModeSettings()).thenReturn(flowOf(active))
+        initializeViewModel()
+    }
+
+    private suspend fun approveForeignSms(): Boolean =
+        viewModel.approveSmsTransaction(foreignSmsTxn, "Shop", null, null, emptySet(), true)
+
+    private suspend fun stubTripLookupThrows(error: Throwable) {
+        whenever(tripRepository.findInternationalTripCovering(anyLong())).thenAnswer { throw error }
+    }
+
+    /** Approves the USD 50 SMS dated 1_500 with [active] settings and asserts it saved with the stored USD trip. */
+    private suspend fun assertSavedWithStoredTrip(active: TravelModeSettings?) {
+        useActiveSettings(active)
+        stubStoredTrip(storedUsdTrip)
+        whenever(transactionRepository.insertTransactionWithTags(any(), any())).thenReturn(1L)
+        val transactionCaptor = argumentCaptor<Transaction>()
+        val tagsCaptor = argumentCaptor<Set<Tag>>()
+
+        assertTrue(approveForeignSms())
+
+        verify(tripRepository).findInternationalTripCovering(1_500L)
+        verify(transactionRepository).insertTransactionWithTags(transactionCaptor.capture(), tagsCaptor.capture())
+        val saved = transactionCaptor.firstValue
+        assertEquals(4000.0, saved.amount, 0.001)
+        assertEquals(50.0, saved.originalAmount!!, 0.001)
+        assertEquals("USD", saved.currencyCode)
+        assertEquals(80.0, saved.conversionRate!!, 0.001)
+        assertTrue(tagsCaptor.firstValue.contains(Tag(id = 3, name = "Abroad")))
+    }
+
+    @Test
+    fun `approveSmsTransaction converts with stored international trip covering the SMS date when travel settings are cleared`() =
+        runTest { assertSavedWithStoredTrip(active = null) }
+
+    @Test
+    fun `approveSmsTransaction uses stored trip when a different international trip is active`() =
+        runTest { assertSavedWithStoredTrip(activeTrip(TripType.INTERNATIONAL, 10_000L, 20_000L)) }
+
+    @Test
+    fun `approveSmsTransaction uses stored trip when a domestic trip not covering the date is active`() =
+        runTest { assertSavedWithStoredTrip(activeTrip(TripType.DOMESTIC, 10_000L, 20_000L)) }
+
+    @Test
+    fun `approveSmsTransaction uses stored international trip when a domestic trip covering the date is active`() =
+        runTest { assertSavedWithStoredTrip(activeTrip(TripType.DOMESTIC, 1_000L, 2_000L)) }
+
+    @Test
+    fun `approveSmsTransaction refuses foreign SMS with a message when no international trip covers its date`() =
+        runTest {
+            viewModel.uiEvent.test {
+                assertFalse(approveForeignSms())
+
+                assertEquals("Not saved: no international trip covers this transaction's date.", awaitItem())
+            }
+            verify(tripRepository).findInternationalTripCovering(1_500L)
+            verify(transactionRepository, never()).insertTransactionWithTags(any(), any())
+            verify(accountRepository, never()).findOrCreateByName(anyString(), anyString())
+        }
+
+    @Test
+    fun `approveSmsTransaction returns false without the refusal message when the trip lookup fails`() =
+        runTest {
+            stubTripLookupThrows(RuntimeException("db"))
+
+            viewModel.uiEvent.test {
+                assertFalse(approveForeignSms())
+
+                expectNoEvents()
+            }
+            verify(transactionRepository, never()).insertTransactionWithTags(any(), any())
+        }
+
+    @Test
+    fun `approveSmsTransaction propagates cancellation from the trip lookup`() =
+        runTest {
+            stubTripLookupThrows(CancellationException("cancelled"))
+
+            try {
+                approveForeignSms()
+                fail("CancellationException was swallowed")
+            } catch (_: CancellationException) {
+            }
+        }
+
+    @Test
+    fun `resolveForeignTravelSettings returns the stored trip covering the date`() =
+        runTest {
+            stubStoredTrip(storedUsdTrip)
+
+            val resolved = viewModel.resolveForeignTravelSettings(1_500L)
+
+            assertEquals("USD", resolved?.currencyCode)
+            assertEquals(80f, resolved?.conversionRate)
+            assertEquals("Abroad", resolved?.tripName)
+            verify(tripRepository).findInternationalTripCovering(1_500L)
+        }
+
+    @Test
+    fun `resolveForeignTravelSettings returns null when the trip lookup fails`() =
+        runTest {
+            stubTripLookupThrows(RuntimeException("db"))
+
+            assertNull(viewModel.resolveForeignTravelSettings(1_500L))
+        }
+
+    @Test
+    fun `resolveForeignTravelSettings propagates cancellation`() =
+        runTest {
+            stubTripLookupThrows(CancellationException("cancelled"))
+
+            try {
+                viewModel.resolveForeignTravelSettings(1_500L)
+                fail("CancellationException was swallowed")
+            } catch (_: CancellationException) {
+            }
         }
 }

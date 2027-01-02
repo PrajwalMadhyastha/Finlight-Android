@@ -26,6 +26,9 @@ import io.pm.finlight.TestApplication
 import io.pm.finlight.Transaction
 import io.pm.finlight.TransactionRepository
 import io.pm.finlight.TransactionViewModel
+import io.pm.finlight.data.db.entity.Trip
+import io.pm.finlight.data.repository.ITripRepository
+import io.pm.finlight.domain.usecase.ResolveCatchupTravelSettingsUseCase
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
@@ -76,6 +79,9 @@ abstract class TransactionViewModelBaseSetup : BaseViewModelTest() {
     @Mock protected lateinit var mergeTransactionsUseCase: io.pm.finlight.domain.usecase.MergeTransactionsUseCase
 
     @Mock protected lateinit var manageReimbursementUseCase: io.pm.finlight.domain.usecase.ManageReimbursementUseCase
+
+    /** Stored trips; Mockito's default null means no stored trip covers the date. */
+    @Mock protected lateinit var tripRepository: ITripRepository
 
     protected lateinit var savedStateHandle: SavedStateHandle
     protected lateinit var viewModel: TransactionViewModel
@@ -182,6 +188,12 @@ abstract class TransactionViewModelBaseSetup : BaseViewModelTest() {
         smsId?.let { whenever(smsRepository.getSmsDetailsById(it)).thenReturn(SmsMessage(it, "Sender", smsBody, 0L)) }
     }
 
+    /** Makes [trip] the stored international trip covering any date, with its tag found by name. */
+    protected suspend fun stubStoredTrip(trip: Trip) {
+        whenever(tripRepository.findInternationalTripCovering(anyLong())).thenReturn(trip)
+        whenever(tagRepository.findOrCreateTag(trip.name)).thenReturn(Tag(id = trip.tagId, name = trip.name))
+    }
+
     protected fun initializeViewModel() {
         val resolveTravelModeTagUseCase = io.pm.finlight.domain.usecase.ResolveTravelModeTagUseCase(tagRepository)
         val testDispatcherProvider = io.pm.finlight.utils.TestDispatcherProvider(testDispatcher)
@@ -225,6 +237,7 @@ abstract class TransactionViewModelBaseSetup : BaseViewModelTest() {
                 customSmsRuleRepository = customSmsRuleRepository,
                 ignoreRuleRepository = ignoreRuleRepository,
                 smsParseTemplateRepository = smsParseTemplateRepository,
+                resolveCatchupTravelSettingsUseCase = ResolveCatchupTravelSettingsUseCase(tripRepository),
                 savedStateHandle = savedStateHandle,
             )
     }

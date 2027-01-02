@@ -45,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -67,6 +68,7 @@ import io.pm.finlight.MerchantCategoryMapping
 import io.pm.finlight.PotentialTransaction
 import io.pm.finlight.TransactionType
 import io.pm.finlight.TransactionViewModel
+import io.pm.finlight.TravelModeSettings
 import io.pm.finlight.ui.auth.RouteExitEffect
 import io.pm.finlight.ui.common.CategorySaver
 import io.pm.finlight.ui.components.CategoryIconDisplay
@@ -121,9 +123,12 @@ fun ApproveTransactionScreen(
     var activeSheetContent by remember { mutableStateOf<ApproveSheetContent?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    val travelModeSettings by transactionViewModel.travelModeSettings.collectAsState()
     val isForeign = potentialTxn.isForeignCurrency == true
-    val currencySymbol = if (isForeign) CurrencyHelper.getCurrencySymbol(travelModeSettings?.currencyCode) else "₹"
+    // The trip covering the SMS date, the same one a foreign approval converts with.
+    val approvalTravelSettings by produceState<TravelModeSettings?>(initialValue = null, potentialTxn.date, isForeign) {
+        value = if (isForeign) transactionViewModel.resolveForeignTravelSettings(potentialTxn.date) else null
+    }
+    val currencySymbol = if (isForeign) CurrencyHelper.getCurrencySymbol(approvalTravelSettings?.currencyCode) else "₹"
     val homeCurrencySymbol = "₹"
 
     val isSaveEnabled = description.text.isNotBlank() && selectedCategory != null
@@ -133,6 +138,12 @@ fun ApproveTransactionScreen(
     }
 
     RouteExitEffect { transactionViewModel.clearSelectedTags() }
+
+    LaunchedEffect(transactionViewModel.uiEvent) {
+        transactionViewModel.uiEvent.collect { message ->
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        }
+    }
 
     // Applied once per route: allCategories re-emits on every remount and must not overwrite the user's choice.
     LaunchedEffect(potentialTxn.categoryId, categories) {
@@ -190,7 +201,7 @@ fun ApproveTransactionScreen(
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
-                        val currentTravelSettings = travelModeSettings
+                        val currentTravelSettings = approvalTravelSettings
                         if (isForeign && currentTravelSettings != null) {
                             val convertedAmount = potentialTxn.amount * (currentTravelSettings.conversionRate?.toDouble() ?: 1.0)
                             PrivacyAwareText(
