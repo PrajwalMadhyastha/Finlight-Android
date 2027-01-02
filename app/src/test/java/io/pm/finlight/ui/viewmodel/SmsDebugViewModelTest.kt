@@ -21,6 +21,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.cash.turbine.test
 import io.pm.finlight.*
 import io.pm.finlight.domain.usecase.AutoSaveSmsTransactionUseCase
+import io.pm.finlight.domain.usecase.SmsAutoSaveOutcome
 import io.pm.finlight.ml.SmsClassifier
 import io.pm.finlight.ml.SmsEntityExtractor
 import io.pm.finlight.utils.DispatcherProvider
@@ -37,7 +38,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mock
 import org.mockito.Mockito.*
+import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.whenever
 import org.robolectric.annotation.Config
 
@@ -252,10 +255,10 @@ class SmsDebugViewModelTest : BaseViewModelTest() {
             `when`(smsClassifier.classify(sms1.body)).thenReturn(0.9f)
             `when`(transactionRepository.getAllSmsHashes()).thenReturn(flowOf(emptyList()))
             `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(emptyList()))
-            `when`(autoSaveSmsTransactionUseCase(anyObject(), anyString(), anyOrNull())).thenAnswer { invocation ->
+            `when`(autoSaveSmsTransactionUseCase.saveWithCurrencyRouting(any(), eq("Imported"), eq(false))).thenAnswer { invocation ->
                 capturedTxn = invocation.getArgument(0)
                 capturedSource = invocation.getArgument(1)
-                true
+                SmsAutoSaveOutcome.Saved
             }
 
             initializeViewModel()
@@ -283,6 +286,8 @@ class SmsDebugViewModelTest : BaseViewModelTest() {
             assertEquals(sms1Hash, capturedTxn!!.sourceSmsHash)
             assertEquals("123", capturedTxn!!.merchantName)
             assertEquals(20.0, capturedTxn!!.amount, 0.0) // --- ADDED: Assert correct amount
+            verify(autoSaveSmsTransactionUseCase).saveWithCurrencyRouting(any(), eq("Imported"), eq(false))
+            verify(autoSaveSmsTransactionUseCase, never()).invoke(anyObject(), anyString(), anyOrNull())
 
             // Assert final state
             val finalState = viewModel.uiState.value
@@ -319,9 +324,9 @@ class SmsDebugViewModelTest : BaseViewModelTest() {
             `when`(customSmsRuleRepository.getAllRules()).thenReturn(flowOf(emptyList())).thenReturn(flowOf(listOf(successTxnRule)))
             // Mocks for failure
             var autoSaveCalled = false
-            `when`(autoSaveSmsTransactionUseCase(anyObject(), anyString(), anyOrNull())).thenAnswer {
+            `when`(autoSaveSmsTransactionUseCase.saveWithCurrencyRouting(any(), eq("Imported"), eq(false))).thenAnswer {
                 autoSaveCalled = true
-                false
+                SmsAutoSaveOutcome.NotSaved
             }
 
             initializeViewModel()
@@ -333,6 +338,8 @@ class SmsDebugViewModelTest : BaseViewModelTest() {
 
             // Assert
             assertTrue("autoSaveSmsTransaction should have been called", autoSaveCalled)
+            verify(autoSaveSmsTransactionUseCase).saveWithCurrencyRouting(any(), eq("Imported"), eq(false))
+            verify(autoSaveSmsTransactionUseCase, never()).invoke(anyObject(), anyString(), anyOrNull())
         }
 
     @Test
@@ -347,7 +354,7 @@ class SmsDebugViewModelTest : BaseViewModelTest() {
             viewModel.runAutoImportAndRefresh()
             advanceUntilIdle()
 
-            verify(autoSaveSmsTransactionUseCase, never()).invoke(anyObject(), anyString(), anyOrNull())
+            verify(autoSaveSmsTransactionUseCase, never()).saveWithCurrencyRouting(any(), anyString(), any())
             val finalState = viewModel.uiState.value
             assertFalse("Should not be loading after empty runAutoImportAndRefresh", finalState.isLoading)
             assertTrue("Debug results should be empty", finalState.debugResults.isEmpty())
@@ -477,7 +484,7 @@ class SmsDebugViewModelTest : BaseViewModelTest() {
             viewModel.runAutoImportAndRefresh()
             advanceUntilIdle()
 
-            verify(autoSaveSmsTransactionUseCase, never()).invoke(anyObject(), anyString(), anyOrNull())
+            verify(autoSaveSmsTransactionUseCase, never()).saveWithCurrencyRouting(any(), anyString(), any())
         }
 
     @Test
@@ -513,7 +520,7 @@ class SmsDebugViewModelTest : BaseViewModelTest() {
             viewModel.runAutoImportAndRefresh()
             advanceUntilIdle()
 
-            verify(autoSaveSmsTransactionUseCase, never()).invoke(anyObject(), anyString(), anyOrNull())
+            verify(autoSaveSmsTransactionUseCase, never()).saveWithCurrencyRouting(any(), anyString(), any())
         }
 
     @Test
@@ -549,7 +556,7 @@ class SmsDebugViewModelTest : BaseViewModelTest() {
             viewModel.runAutoImportAndRefresh()
             advanceUntilIdle()
 
-            verify(autoSaveSmsTransactionUseCase, never()).invoke(anyObject(), anyString(), anyOrNull())
+            verify(autoSaveSmsTransactionUseCase, never()).saveWithCurrencyRouting(any(), anyString(), any())
         }
 
     @Test
@@ -585,7 +592,7 @@ class SmsDebugViewModelTest : BaseViewModelTest() {
             viewModel.runAutoImportAndRefresh()
             advanceUntilIdle()
 
-            verify(autoSaveSmsTransactionUseCase, never()).invoke(anyObject(), anyString(), anyOrNull())
+            verify(autoSaveSmsTransactionUseCase, never()).saveWithCurrencyRouting(any(), anyString(), any())
         }
 
     @Test
@@ -675,7 +682,13 @@ class SmsDebugViewModelTest : BaseViewModelTest() {
                     originalMessage = "Test message",
                     sourceSmsHash = "hash123",
                 )
-            whenever(autoSaveSmsTransactionUseCase(txn, source = "Manual Import")).thenReturn(true)
+            whenever(
+                autoSaveSmsTransactionUseCase.saveWithCurrencyRouting(
+                    txn,
+                    source = "Manual Import",
+                    saveUnresolvedAsHome = true,
+                ),
+            ).thenReturn(SmsAutoSaveOutcome.Saved)
 
             var callbackResult: Boolean? = null
             viewModel.forceSaveTransaction(txn) { success ->
@@ -684,7 +697,12 @@ class SmsDebugViewModelTest : BaseViewModelTest() {
             advanceUntilIdle()
 
             assertTrue(callbackResult == true)
-            verify(autoSaveSmsTransactionUseCase).invoke(txn, source = "Manual Import")
+            verify(autoSaveSmsTransactionUseCase).saveWithCurrencyRouting(
+                txn,
+                source = "Manual Import",
+                saveUnresolvedAsHome = true,
+            )
+            verify(autoSaveSmsTransactionUseCase, never()).invoke(anyObject(), anyString(), anyOrNull())
         }
 
     @Test
@@ -704,7 +722,13 @@ class SmsDebugViewModelTest : BaseViewModelTest() {
                     originalMessage = "Failed message",
                     sourceSmsHash = "hash456",
                 )
-            whenever(autoSaveSmsTransactionUseCase(txn, source = "Manual Import")).thenReturn(false)
+            whenever(
+                autoSaveSmsTransactionUseCase.saveWithCurrencyRouting(
+                    txn,
+                    source = "Manual Import",
+                    saveUnresolvedAsHome = true,
+                ),
+            ).thenReturn(SmsAutoSaveOutcome.NotSaved)
 
             var callbackResult: Boolean? = null
             viewModel.forceSaveTransaction(txn) { success ->
@@ -713,7 +737,12 @@ class SmsDebugViewModelTest : BaseViewModelTest() {
             advanceUntilIdle()
 
             assertTrue(callbackResult == false)
-            verify(autoSaveSmsTransactionUseCase).invoke(txn, source = "Manual Import")
+            verify(autoSaveSmsTransactionUseCase).saveWithCurrencyRouting(
+                txn,
+                source = "Manual Import",
+                saveUnresolvedAsHome = true,
+            )
+            verify(autoSaveSmsTransactionUseCase, never()).invoke(anyObject(), anyString(), anyOrNull())
         }
 
     @Test

@@ -14,6 +14,7 @@ import io.pm.finlight.Account
 import io.pm.finlight.BaseViewModelTest
 import io.pm.finlight.BuildConfig
 import io.pm.finlight.IAccountRepository
+import io.pm.finlight.IAppConfigRepository
 import io.pm.finlight.IMerchantMappingRepository
 import io.pm.finlight.ISmsRepository
 import io.pm.finlight.ITagRepository
@@ -30,9 +31,12 @@ import io.pm.finlight.TransactionType
 import io.pm.finlight.TravelModeSettings
 import io.pm.finlight.TripType
 import io.pm.finlight.data.db.AppDatabase
+import io.pm.finlight.data.db.entity.Trip
+import io.pm.finlight.data.repository.ITripRepository
 import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.utils.SecureLog
 import io.pm.finlight.utils.TestDispatcherProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -58,6 +62,8 @@ class AutoSaveSmsTransactionUseCaseTest : BaseViewModelTest() {
     private val merchantMappingRepository: IMerchantMappingRepository = mockk(relaxed = true)
     private val travelSettingsRepository: ITravelSettingsRepository = mockk(relaxed = true)
     private val resolveTravelModeTagUseCase: ResolveTravelModeTagUseCase = mockk(relaxed = true)
+    private val tripRepository: ITripRepository = mockk(relaxed = true)
+    private val appConfigRepository: IAppConfigRepository = mockk(relaxed = true)
     private lateinit var testDispatcherProvider: TestDispatcherProvider
     private lateinit var useCase: AutoSaveSmsTransactionUseCase
 
@@ -72,6 +78,8 @@ class AutoSaveSmsTransactionUseCaseTest : BaseViewModelTest() {
         coEvery { transactionRepository.insertTransactionWithTags(any(), any()) } returns 1L
         coEvery { resolveTravelModeTagUseCase.getFinalTags(any(), any(), any()) } returns emptySet()
         coEvery { travelSettingsRepository.getCurrentTravelModeSettings() } returns null
+        coEvery { tripRepository.findInternationalTripCovering(any()) } returns null
+        every { appConfigRepository.getHomeCurrency() } returns flowOf("INR")
 
         useCase =
             AutoSaveSmsTransactionUseCase(
@@ -81,6 +89,8 @@ class AutoSaveSmsTransactionUseCaseTest : BaseViewModelTest() {
                 travelSettingsRepository = travelSettingsRepository,
                 resolveTravelModeTagUseCase = resolveTravelModeTagUseCase,
                 dispatcherProvider = testDispatcherProvider,
+                tripRepository = tripRepository,
+                appConfigRepository = appConfigRepository,
             )
     }
 
@@ -523,6 +533,8 @@ class AutoSaveSmsTransactionUseCaseTest : BaseViewModelTest() {
         ServiceLocator.setMerchantMappingRepository(merchantMappingRepository)
         ServiceLocator.setTravelSettingsRepository(mockTravelSettingsRepo)
         ServiceLocator.setTagRepository(mockTagRepository)
+        ServiceLocator.setTripRepository(mockk(relaxed = true))
+        ServiceLocator.setAppConfigRepository(mockk(relaxed = true))
         ServiceLocator.setDispatcherProvider(testDispatcherProvider)
 
         val constructedUseCaseWithDb =
@@ -586,5 +598,319 @@ class AutoSaveSmsTransactionUseCaseTest : BaseViewModelTest() {
                 SecureLog.isDebugProvider = { BuildConfig.DEBUG }
                 ShadowLog.clear()
             }
+        }
+
+    private fun usdTrip(
+        start: Long = 1_000L,
+        end: Long = 5_000L,
+        rate: Float = 80f,
+    ): TravelModeSettings =
+        TravelModeSettings(
+            isEnabled = true,
+            tripName = "US Trip",
+            tripType = TripType.INTERNATIONAL,
+            startDate = start,
+            endDate = end,
+            currencyCode = "USD",
+            conversionRate = rate,
+        )
+
+    private fun captureInsertedTransaction(returnId: Long = 42L) =
+        slot<Transaction>().also { txnSlot ->
+            coEvery { transactionRepository.insertTransactionWithTags(capture(txnSlot), any()) } returns returnId
+        }
+
+    private fun storedUsdTrip(
+        start: Long = 1_000L,
+        end: Long = 5_000L,
+        rate: Float = 80f,
+    ): Trip =
+        Trip(
+            id = 7,
+            name = "Stored US Trip",
+            startDate = start,
+            endDate = end,
+            tagId = 9,
+            tripType = TripType.INTERNATIONAL,
+            currencyCode = "USD",
+            conversionRate = rate,
+        )
+
+    private fun Trip.toExpectedSettings(): TravelModeSettings =
+        TravelModeSettings(
+            isEnabled = true,
+            tripName = name,
+            tripType = tripType,
+            startDate = startDate,
+            endDate = endDate,
+            currencyCode = currencyCode,
+            conversionRate = conversionRate,
+        )
+
+    private suspend fun assertCancellationPropagates(block: suspend () -> Unit) {
+        var caught: CancellationException? = null
+        try {
+            block()
+        } catch (e: CancellationException) {
+            caught = e
+        }
+        assertNotNull("Expected CancellationException to propagate", caught)
+    }
+
+    private fun buildUseCaseWith(
+        travelSettingsRepo: ITravelSettingsRepository? = travelSettingsRepository,
+        tripRepo: ITripRepository? = tripRepository,
+        appConfigRepo: IAppConfigRepository? = appConfigRepository,
+    ) = AutoSaveSmsTransactionUseCase(
+        transactionRepository = transactionRepository,
+        accountRepository = accountRepository,
+        merchantMappingRepository = merchantMappingRepository,
+        travelSettingsRepository = travelSettingsRepo,
+        resolveTravelModeTagUseCase = resolveTravelModeTagUseCase,
+        dispatcherProvider = testDispatcherProvider,
+        tripRepository = tripRepo,
+        appConfigRepository = appConfigRepo,
+    )
+
+    private fun assertSavedUnconverted(
+        outcome: SmsAutoSaveOutcome,
+        txn: Transaction,
+        expectedAmount: Double = 50.0,
+    ) {
+        assertEquals(SmsAutoSaveOutcome.Saved, outcome)
+        assertEquals(expectedAmount, txn.amount, 0.001)
+        assertEquals(null, txn.originalAmount)
+        assertEquals(null, txn.currencyCode)
+        assertEquals(null, txn.conversionRate)
+    }
+
+    @Test
+    fun `saveWithCurrencyRouting saves USD SMS converted during active international USD trip`() =
+        runTest(testDispatcher) {
+            val trip = usdTrip(start = 1_000L, end = 5_000L, rate = 80f)
+            coEvery { travelSettingsRepository.getCurrentTravelModeSettings() } returns trip
+            val txnSlot = captureInsertedTransaction()
+            val potentialTxn = createBaseTransaction(amount = 50.0).copy(detectedCurrencyCode = "USD", date = 3_000L)
+
+            val outcome = useCase.saveWithCurrencyRouting(potentialTxn, source = "Imported")
+
+            assertEquals(SmsAutoSaveOutcome.Saved, outcome)
+            assertEquals(4000.0, txnSlot.captured.amount, 0.001)
+            assertEquals(50.0, txnSlot.captured.originalAmount ?: -1.0, 0.001)
+            assertEquals("USD", txnSlot.captured.currencyCode)
+            assertEquals(80.0, txnSlot.captured.conversionRate ?: -1.0, 0.001)
+            assertEquals("Imported", txnSlot.captured.source)
+        }
+
+    @Test
+    fun `saveWithCurrencyRouting converts and tags SMS using stored trip when active settings are cleared`() =
+        runTest(testDispatcher) {
+            val stored = storedUsdTrip(start = 1_000L, end = 5_000L, rate = 82f)
+            val expectedSettings = stored.toExpectedSettings()
+            coEvery { travelSettingsRepository.getCurrentTravelModeSettings() } returns null
+            coEvery { tripRepository.findInternationalTripCovering(3_000L) } returns stored
+            val txnSlot = captureInsertedTransaction()
+
+            val outcome =
+                useCase.saveWithCurrencyRouting(
+                    createBaseTransaction(amount = 50.0).copy(detectedCurrencyCode = "USD", date = 3_000L),
+                    source = "Imported",
+                )
+
+            assertEquals(SmsAutoSaveOutcome.Saved, outcome)
+            assertEquals(4100.0, txnSlot.captured.amount, 0.001)
+            assertEquals("USD", txnSlot.captured.currencyCode)
+            assertEquals(82.0, txnSlot.captured.conversionRate ?: -1.0, 0.001)
+            coVerify { resolveTravelModeTagUseCase.getFinalTags(any(), any(), eq(expectedSettings)) }
+        }
+
+    @Test
+    fun `saveWithCurrencyRouting skips unresolved null and third currencies during international trip`() =
+        runTest(testDispatcher) {
+            coEvery { travelSettingsRepository.getCurrentTravelModeSettings() } returns usdTrip()
+
+            val nullOutcome =
+                useCase.saveWithCurrencyRouting(
+                    createBaseTransaction(amount = 50.0).copy(detectedCurrencyCode = null, date = 3_000L),
+                    source = "Imported",
+                )
+            val eurOutcome =
+                useCase.saveWithCurrencyRouting(
+                    createBaseTransaction(amount = 50.0).copy(detectedCurrencyCode = "EUR", date = 3_000L),
+                    source = "Imported",
+                )
+
+            assertEquals(SmsAutoSaveOutcome.SkippedUnresolved, nullOutcome)
+            assertEquals(SmsAutoSaveOutcome.SkippedUnresolved, eurOutcome)
+            coVerify(exactly = 0) { accountRepository.findOrCreateByName(any(), any<String>()) }
+            coVerify(exactly = 0) { transactionRepository.insertTransactionWithTags(any(), any()) }
+        }
+
+    @Test
+    fun `saveWithCurrencyRouting saves home currency domestic trip and no trip unconverted`() =
+        runTest(testDispatcher) {
+            val txnSlot = captureInsertedTransaction()
+
+            coEvery { travelSettingsRepository.getCurrentTravelModeSettings() } returns usdTrip()
+            val homeOutcome =
+                useCase.saveWithCurrencyRouting(
+                    createBaseTransaction(amount = 50.0).copy(detectedCurrencyCode = "INR", date = 3_000L),
+                    source = "Imported",
+                )
+            assertSavedUnconverted(homeOutcome, txnSlot.captured)
+
+            coEvery { travelSettingsRepository.getCurrentTravelModeSettings() } returns
+                usdTrip().copy(tripType = TripType.DOMESTIC)
+            val domesticOutcome =
+                useCase.saveWithCurrencyRouting(
+                    createBaseTransaction(amount = 50.0).copy(detectedCurrencyCode = "USD", date = 3_000L),
+                    source = "Imported",
+                )
+            assertSavedUnconverted(domesticOutcome, txnSlot.captured)
+
+            coEvery { travelSettingsRepository.getCurrentTravelModeSettings() } returns null
+            val noTripOutcome =
+                useCase.saveWithCurrencyRouting(
+                    createBaseTransaction(amount = 50.0).copy(detectedCurrencyCode = "USD", date = 3_000L),
+                    source = "Imported",
+                )
+            assertSavedUnconverted(noTripOutcome, txnSlot.captured)
+        }
+
+    @Test
+    fun `saveWithCurrencyRouting handles missing optional dependencies and active window fallback`() =
+        runTest(testDispatcher) {
+            val txnSlot = captureInsertedTransaction()
+            val usdTxn = createBaseTransaction(amount = 50.0).copy(detectedCurrencyCode = "USD", date = 3_000L)
+
+            // appConfigRepository == null → routes Home even during active USD trip
+            coEvery { travelSettingsRepository.getCurrentTravelModeSettings() } returns usdTrip()
+            assertSavedUnconverted(
+                buildUseCaseWith(appConfigRepo = null).saveWithCurrencyRouting(usdTxn, source = "Imported"),
+                txnSlot.captured,
+            )
+
+            // tripRepository == null with active USD trip → uses active settings (converted)
+            val activeOnlyOutcome =
+                buildUseCaseWith(tripRepo = null).saveWithCurrencyRouting(usdTxn, source = "Imported")
+            assertEquals(SmsAutoSaveOutcome.Saved, activeOnlyOutcome)
+            assertEquals(4000.0, txnSlot.captured.amount, 0.001)
+
+            // tripRepository == null with active == null → unconverted
+            coEvery { travelSettingsRepository.getCurrentTravelModeSettings() } returns null
+            assertSavedUnconverted(
+                buildUseCaseWith(tripRepo = null).saveWithCurrencyRouting(usdTxn, source = "Imported"),
+                txnSlot.captured,
+            )
+
+            // travelSettingsRepository == null with findInternationalTripCovering returning null → unconverted
+            assertSavedUnconverted(
+                buildUseCaseWith(travelSettingsRepo = null).saveWithCurrencyRouting(usdTxn, source = "Imported"),
+                txnSlot.captured,
+            )
+
+            // Active settings exist but SMS date is outside their window; no stored trip → unconverted
+            coEvery { travelSettingsRepository.getCurrentTravelModeSettings() } returns usdTrip(start = 10_000L, end = 20_000L)
+            assertSavedUnconverted(
+                useCase.saveWithCurrencyRouting(usdTxn, source = "Imported"),
+                txnSlot.captured,
+            )
+
+            // Same expired active settings, but stored trip covers SMS date → converted with stored rate
+            coEvery { tripRepository.findInternationalTripCovering(3_000L) } returns storedUsdTrip(rate = 90f)
+            val fallbackOutcome = useCase.saveWithCurrencyRouting(usdTxn, source = "Imported")
+            assertEquals(SmsAutoSaveOutcome.Saved, fallbackOutcome)
+            assertEquals(4500.0, txnSlot.captured.amount, 0.001)
+            assertEquals(90.0, txnSlot.captured.conversionRate ?: -1.0, 0.001)
+        }
+
+    @Test
+    fun `saveWithCurrencyRouting sanitizes zero rate and reports NotSaved for invalid duplicate conflict and errors`() =
+        runTest(testDispatcher) {
+            val txnSlot = captureInsertedTransaction()
+            coEvery { travelSettingsRepository.getCurrentTravelModeSettings() } returns usdTrip(rate = 0f)
+            val zeroRateOutcome =
+                useCase.saveWithCurrencyRouting(
+                    createBaseTransaction(amount = 50.0).copy(detectedCurrencyCode = "USD", date = 3_000L),
+                    source = "Imported",
+                )
+            assertEquals(SmsAutoSaveOutcome.Saved, zeroRateOutcome)
+            assertEquals(50.0, txnSlot.captured.amount, 0.001)
+            assertEquals(1.0, txnSlot.captured.conversionRate ?: -1.0, 0.001)
+
+            assertEquals(
+                SmsAutoSaveOutcome.NotSaved,
+                useCase.saveWithCurrencyRouting(createBaseTransaction(amount = 0.0), source = "Imported"),
+            )
+
+            coEvery { transactionRepository.existsBySmsHash("dup_hash") } returns true
+            assertEquals(
+                SmsAutoSaveOutcome.NotSaved,
+                useCase.saveWithCurrencyRouting(
+                    createBaseTransaction(sourceSmsHash = "dup_hash").copy(detectedCurrencyCode = null, date = 3_000L),
+                    source = "Imported",
+                ),
+            )
+            // Only the initial zero-rate call routed; invalid amount and duplicate hash returned early
+            coVerify(exactly = 1) { appConfigRepository.getHomeCurrency() }
+
+            coEvery { transactionRepository.insertTransactionWithTags(any(), any()) } returns -1L
+            assertEquals(
+                SmsAutoSaveOutcome.NotSaved,
+                useCase.saveWithCurrencyRouting(createBaseTransaction(amount = 50.0), source = "Imported"),
+            )
+
+            coEvery { transactionRepository.insertTransactionWithTags(any(), any()) } throws RuntimeException("Disk full")
+            assertEquals(
+                SmsAutoSaveOutcome.NotSaved,
+                useCase.saveWithCurrencyRouting(createBaseTransaction(amount = 50.0), source = "Imported"),
+            )
+        }
+
+    @Test
+    fun `saveWithCurrencyRouting with saveUnresolvedAsHome persists unresolved unconverted with trip tag and converts foreign`() =
+        runTest(testDispatcher) {
+            val stored = storedUsdTrip(rate = 80f)
+            val expectedSettings = stored.toExpectedSettings()
+            coEvery { travelSettingsRepository.getCurrentTravelModeSettings() } returns null
+            coEvery { tripRepository.findInternationalTripCovering(3_000L) } returns stored
+            val txnSlot = captureInsertedTransaction()
+
+            val unresolvedOutcome =
+                useCase.saveWithCurrencyRouting(
+                    createBaseTransaction(amount = 50.0).copy(detectedCurrencyCode = null, date = 3_000L),
+                    source = "Manual Import",
+                    saveUnresolvedAsHome = true,
+                )
+            assertSavedUnconverted(unresolvedOutcome, txnSlot.captured)
+            coVerify { resolveTravelModeTagUseCase.getFinalTags(any(), any(), eq(expectedSettings)) }
+
+            val foreignOutcome =
+                useCase.saveWithCurrencyRouting(
+                    createBaseTransaction(amount = 50.0).copy(detectedCurrencyCode = "USD", date = 3_000L),
+                    source = "Manual Import",
+                    saveUnresolvedAsHome = true,
+                )
+            assertEquals(SmsAutoSaveOutcome.Saved, foreignOutcome)
+            assertEquals(4000.0, txnSlot.captured.amount, 0.001)
+            assertEquals("USD", txnSlot.captured.currencyCode)
+        }
+
+    @Test
+    fun `saveWithCurrencyRouting and invoke propagate CancellationException from every catch block`() =
+        runTest(testDispatcher) {
+            val txn = createBaseTransaction(amount = 50.0, merchantName = null, originalMerchantName = null)
+
+            coEvery { transactionRepository.insertTransactionWithTags(any(), any()) } throws CancellationException("cancel insert")
+            assertCancellationPropagates { useCase.saveWithCurrencyRouting(txn, source = "Imported") }
+            assertCancellationPropagates { useCase(txn) }
+
+            coEvery { transactionRepository.insertTransactionWithTags(any(), any()) } returns 1L
+            coEvery { accountRepository.findOrCreateByName(any(), any<String>()) } throws CancellationException("cancel account")
+            assertCancellationPropagates { useCase.saveWithCurrencyRouting(txn, source = "Imported") }
+
+            coEvery { accountRepository.findOrCreateByName(any(), any<String>()) } returns Account(1, "Test", "General")
+            every { merchantMappingRepository.allMappings } returns flow { throw CancellationException("cancel mapping") }
+            assertCancellationPropagates { useCase.saveWithCurrencyRouting(txn, source = "Imported") }
         }
 }

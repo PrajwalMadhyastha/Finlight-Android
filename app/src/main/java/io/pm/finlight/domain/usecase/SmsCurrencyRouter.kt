@@ -16,10 +16,33 @@ sealed interface SmsCurrencyRoute {
     data object Unresolved : SmsCurrencyRoute
 }
 
+/** Outcome of an automatic SMS import save after travel currency routing. */
+sealed interface SmsAutoSaveOutcome {
+    data object Saved : SmsAutoSaveOutcome
+
+    /** International trip covers the SMS date but its currency is not the trip's or home currency. Nothing saved. */
+    data object SkippedUnresolved : SmsAutoSaveOutcome
+
+    /** Invalid amount, duplicate/deleted hash, insert conflict or error. Nothing saved. */
+    data object NotSaved : SmsAutoSaveOutcome
+}
+
 /**
- * Shared travel-mode currency routing rules for SMS workers.
+ * Shared travel-mode currency routing rules for SMS workers and inbox scans/imports.
  */
 object SmsCurrencyRouter {
+    /**
+     * Returns [travelSettings]'s conversion rate when positive and finite, otherwise `1.0`.
+     */
+    fun effectiveConversionRate(travelSettings: TravelModeSettings): Double {
+        val rawRate = travelSettings.conversionRate?.toDouble()
+        return if (rawRate != null && rawRate > 0.0 && !rawRate.isNaN() && !rawRate.isInfinite()) {
+            rawRate
+        } else {
+            1.0
+        }
+    }
+
     /**
      * @param atMillis the instant the trip window is checked against
      *   (SmsCatchupWorker: potentialTxn.date; SmsProcessorWorker: the run time, unchanged).
