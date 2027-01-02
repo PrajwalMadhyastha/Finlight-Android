@@ -298,7 +298,6 @@ class RelockStateRetentionTest {
     private fun setTransactionDetailContent(stubs: TransactionViewModel.() -> Unit = {}): TransactionViewModel {
         val vm = mockk<TransactionViewModel>(relaxed = true).apply(stubs)
         stubTransactionScreenFlows(vm, details = privacyTestDetails(privacyTestTransaction(description = "Dinner")))
-        ServiceLocator.setSettingsViewModel(harness.settingsViewModel)
         setRouteContent {
             TransactionDetailScreen(
                 navController = navController,

@@ -56,7 +56,6 @@ class TransactionDetailNavigationStateTest {
             val keys = ownerKeys.getOrPut(id) { mutableListOf() }
             every { vm.loadTransactionForDetailScreen(id, capture(keys)) } just runs
         }
-        ServiceLocator.setSettingsViewModel(mockk(relaxed = true))
         composeTestRule.setContent {
             PersonalFinanceAppTheme {
                 val controller = rememberNavController()

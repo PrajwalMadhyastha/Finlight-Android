@@ -54,7 +54,6 @@ import androidx.navigation.NavController
 import io.pm.finlight.TransactionImage
 import io.pm.finlight.TransactionType
 import io.pm.finlight.TransactionViewModel
-import io.pm.finlight.di.FinlightViewModelFactory
 import io.pm.finlight.ui.auth.RouteExitEffect
 import io.pm.finlight.ui.common.TransactionDetailSheetSaver
 import io.pm.finlight.ui.components.GlassPanel
@@ -88,7 +87,6 @@ import io.pm.finlight.ui.screens.transactiondetail.navigateToRuleCreation
 import io.pm.finlight.ui.theme.PopupSurfaceDark
 import io.pm.finlight.ui.theme.PopupSurfaceLight
 import io.pm.finlight.ui.viewmodel.AccountViewModel
-import io.pm.finlight.ui.viewmodel.SettingsViewModel
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
@@ -106,17 +104,12 @@ fun TransactionDetailScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val settingsViewModel: SettingsViewModel =
-        viewModel(
-            factory = FinlightViewModelFactory.create(context.applicationContext as android.app.Application),
-        )
 
     val detailsState by viewModel.findTransactionDetailsById(transactionId).collectAsState(initial = null)
     val details = detailsState
 
     val splits by viewModel.getSplitDetailsForTransaction(transactionId).collectAsState(initial = emptyList())
     val reparseResult = navController.currentBackStackEntry?.savedStateHandle?.getLiveData<Boolean>("reparse_needed")?.observeAsState()
-    val retroScanResult = navController.currentBackStackEntry?.savedStateHandle?.getLiveData<Boolean>("start_retro_scan")?.observeAsState()
     val navigateBack: () -> Unit = { navController.popBackStack() }
 
     BackHandler { viewModel.onAttemptToLeaveScreen(onNavigationAllowed = navigateBack) }
@@ -125,16 +118,6 @@ fun TransactionDetailScreen(
         if (reparseResult?.value == true) {
             viewModel.reparseTransactionFromSms(transactionId)
             navController.currentBackStackEntry?.savedStateHandle?.set("reparse_needed", false)
-        }
-    }
-
-    LaunchedEffect(retroScanResult?.value) {
-        if (retroScanResult?.value == true) {
-            Toast.makeText(context, "Applying new rule to recent messages...", Toast.LENGTH_SHORT).show()
-            settingsViewModel.rescanSmsWithNewRule { count ->
-                Toast.makeText(context, "Found and saved $count new transaction(s)!", Toast.LENGTH_LONG).show()
-            }
-            navController.currentBackStackEntry?.savedStateHandle?.set("start_retro_scan", false)
         }
     }
 

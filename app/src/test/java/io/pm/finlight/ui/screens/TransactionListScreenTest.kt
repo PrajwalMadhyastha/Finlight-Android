@@ -19,7 +19,6 @@ import io.pm.finlight.di.ServiceLocator
 import io.pm.finlight.ui.privacyTestDetails
 import io.pm.finlight.ui.privacyTestTransaction
 import io.pm.finlight.ui.stubTransactionScreenFlows
-import io.pm.finlight.ui.viewmodel.SettingsViewModel
 import io.pm.finlight.ui.viewmodel.delegate.LINKED_REIMBURSEMENT_ANCHOR_MERGE_MESSAGE
 import io.pm.finlight.ui.viewmodel.delegate.LINKED_REIMBURSEMENT_CHILD_MERGE_MESSAGE
 import io.pm.finlight.ui.viewmodel.delegate.REIMBURSED_CHILD_MERGE_MESSAGE
@@ -63,7 +62,6 @@ class TransactionListScreenTest {
         )
         every { vm.showReviewMergeSheet } returns MutableStateFlow(true)
         every { vm.uiEvent } returns events.receiveAsFlow()
-        ServiceLocator.setSettingsViewModel(mockk<SettingsViewModel>(relaxed = true))
         onList = true
     }
 

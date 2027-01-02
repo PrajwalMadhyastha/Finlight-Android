@@ -719,6 +719,8 @@ object ServiceLocator {
                     travelSettingsRepository = provideTravelSettingsRepository(context),
                     resolveTravelModeTagUseCase = ResolveTravelModeTagUseCase(tagRepository),
                     dispatcherProvider = provideDispatcherProvider(context),
+                    tripRepository = provideTripRepository(context, resolvedDb),
+                    appConfigRepository = provideAppConfigRepository(context),
                 ).also {
                     autoSaveSmsTransactionUseCase = it
                 }

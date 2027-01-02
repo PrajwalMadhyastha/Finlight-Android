@@ -131,4 +131,16 @@ class SmsCurrencyRouterTest {
             SmsCurrencyRouter.route(txnWithCurrency(null), internationalTrip(currencyCode = null), "INR", insideTrip),
         )
     }
+
+    @Test
+    fun `effectiveConversionRate returns positive finite rate or defaults to 1`() {
+        fun rateOf(value: Float?) = SmsCurrencyRouter.effectiveConversionRate(internationalTrip().copy(conversionRate = value))
+
+        assertEquals(80.0, rateOf(80f), 0.0001)
+        assertEquals(1.0, rateOf(0f), 0.0001)
+        assertEquals(1.0, rateOf(-5f), 0.0001)
+        assertEquals(1.0, rateOf(null), 0.0001)
+        assertEquals(1.0, rateOf(Float.NaN), 0.0001)
+        assertEquals(1.0, rateOf(Float.POSITIVE_INFINITY), 0.0001)
+    }
 }
