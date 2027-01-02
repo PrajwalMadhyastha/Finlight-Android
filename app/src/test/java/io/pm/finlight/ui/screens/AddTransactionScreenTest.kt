@@ -95,7 +95,9 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.Calendar
 import java.util.Date
+import java.util.GregorianCalendar
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalTestApi::class)
@@ -1138,23 +1140,60 @@ class AddTransactionScreenTest {
         assertFalse(result.containsKey("Date"))
     }
 
+    private fun confirmDatePicker(
+        pickDay: Int? = null,
+        confirmTime: Boolean = true,
+    ) {
+        composeTestRule.onNodeWithTag("date_select_chip").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        if (pickDay != null) {
+            composeTestRule
+                .onNode(hasText("November $pickDay, 2026", substring = true) and hasClickAction())
+                .performClick()
+            composeTestRule.waitForIdle()
+        }
+        composeTestRule.onNodeWithText("OK").performClick()
+        composeTestRule.waitForIdle()
+        if (confirmTime) {
+            composeTestRule.onNodeWithText("Select Time").assertIsDisplayed()
+            composeTestRule.onNodeWithText("OK").performClick()
+        } else {
+            composeTestRule.onNodeWithText("Cancel").performClick()
+        }
+        composeTestRule.waitForIdle()
+    }
+
     @Test
     @Config(qualifiers = "w411dp-h915dp")
     fun csvEdit_confirmingDatePickerReturnsDateAndUpdatesUnreadableChip() {
         val harness = renderCsvEditScreen(fields = mapOf("Date" to "31/12/2025", "Description" to "Coffee", "Amount" to "150"))
 
-        composeTestRule.onNodeWithTag("date_select_chip").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("OK").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Cancel").performClick()
-        composeTestRule.waitForIdle()
+        confirmDatePicker(confirmTime = false)
 
         val result = tapUpdateRowAndDecode(harness)
         val returnedDate = result["Date"]
         assertNotNull(returnedDate)
         val formattedChip = FormatUtils.getFormatter("dd MMM", Locale.getDefault()).format(Date(CsvRowEdit.parseDate(returnedDate)!!))
         composeTestRule.onNodeWithTag("date_select_chip").assertTextContains(formattedChip)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun csvEdit_outOfRangeYearOpensPickerAndReturnsPickedDate() {
+        val expectedYear = GregorianCalendar(TimeZone.getDefault()).get(Calendar.YEAR)
+        val harness = renderCsvEditScreen(fields = mapOf("Date" to "09-10-2025 00:00:00", "Description" to "Coffee", "Amount" to "150"))
+
+        composeTestRule.onNodeWithTag("date_select_chip").assertTextContains("Date")
+        confirmDatePicker()
+
+        val returnedDate = tapUpdateRowAndDecode(harness)["Date"]
+        assertNotNull(returnedDate)
+        assertTrue("Expected yyyy-MM-dd HH:mm:ss but got $returnedDate", returnedDate!!.matches(Regex("""\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}""")))
+        val parsed = CsvRowEdit.parseDate(returnedDate)
+        assertNotNull(parsed)
+        val pickedYear = GregorianCalendar(TimeZone.getDefault()).apply { timeInMillis = parsed!! }.get(Calendar.YEAR)
+        assertEquals(expectedYear, pickedYear)
+        assertTrue("Expected year $pickedYear in ${CsvRowEdit.PICKER_YEAR_RANGE}", pickedYear in CsvRowEdit.PICKER_YEAR_RANGE)
     }
 
     @Test
@@ -1468,19 +1507,7 @@ class AddTransactionScreenTest {
                     fields = mapOf("Date" to rawDate, "Description" to "Coffee", "Amount" to "150"),
                 )
 
-            composeTestRule.onNodeWithTag("date_select_chip").performScrollTo().performClick()
-            composeTestRule.waitForIdle()
-            if (pickDay != null) {
-                composeTestRule
-                    .onNode(hasText("November $pickDay, 2026", substring = true) and hasClickAction())
-                    .performClick()
-                composeTestRule.waitForIdle()
-            }
-            composeTestRule.onNodeWithText("OK").performClick()
-            composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithText("Select Time").assertIsDisplayed()
-            composeTestRule.onNodeWithText("OK").performClick()
-            composeTestRule.waitForIdle()
+            confirmDatePicker(pickDay = pickDay, confirmTime = true)
 
             assertEquals(expectedDate, tapUpdateRowAndDecode(harness)["Date"])
         }
@@ -1514,5 +1541,25 @@ class AddTransactionScreenTest {
             rawDate = "2026-11-12 00:00:00",
             pickDay = 15,
             expectedDate = "2026-11-15 00:00:00",
+        )
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h915dp")
+    fun csvEdit_dateOkWithoutChange_keepsLowerBoundaryYear_inAsiaKolkata() =
+        assertCsvDatePickerReturns(
+            zoneId = "Asia/Kolkata",
+            rawDate = "1900-01-01 00:00:00",
+            pickDay = null,
+            expectedDate = "1900-01-01 00:00:00",
+        )
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h915dp")
+    fun csvEdit_dateOkWithoutChange_keepsUpperBoundaryYear_inAsiaKolkata() =
+        assertCsvDatePickerReturns(
+            zoneId = "Asia/Kolkata",
+            rawDate = "2100-12-31 00:00:00",
+            pickDay = null,
+            expectedDate = "2100-12-31 00:00:00",
         )
 }

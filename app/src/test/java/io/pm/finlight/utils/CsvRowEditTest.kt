@@ -1,5 +1,7 @@
 package io.pm.finlight.utils
 
+import androidx.compose.material3.DatePickerDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import io.pm.finlight.TransactionType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -38,16 +40,58 @@ class CsvRowEditTest {
         assertEquals("2025-10-09 10:15:30", FormatUtils.timestampFormatter.format(Date(parsed!!)))
     }
 
+    private fun <T> withDefaultLocale(
+        locale: Locale,
+        block: () -> T,
+    ): T {
+        val original = Locale.getDefault()
+        return try {
+            Locale.setDefault(locale)
+            block()
+        } finally {
+            Locale.setDefault(original)
+        }
+    }
+
+    private fun assertPickerYearRangeBoundaries() {
+        assertNull(CsvRowEdit.parseDate("09-10-2025 00:00:00"))
+        assertNull(CsvRowEdit.parseDate("1899-12-31 23:59:59"))
+        assertNull(CsvRowEdit.parseDate("2101-01-01 00:00:00"))
+        assertNull(CsvRowEdit.parseDate("-2019-01-01 00:00:00"))
+        assertNotNull(CsvRowEdit.parseDate("1900-01-01 00:00:00"))
+        assertNotNull(CsvRowEdit.parseDate("2100-12-31 23:59:59"))
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Test
+    fun pickerYearRange_matchesMaterialDatePickerDefaults() {
+        assertEquals(DatePickerDefaults.YearRange, CsvRowEdit.PICKER_YEAR_RANGE)
+    }
+
     @Test
     fun parseDate_ignoresNonUsDefaultLocale() {
-        val original = Locale.getDefault()
-        try {
-            Locale.setDefault(Locale.FRANCE)
+        withDefaultLocale(Locale.FRANCE) {
             val parsed = CsvRowEdit.parseDate("2025-10-09 10:15:30")
             assertNotNull(parsed)
             assertEquals("2025-10-09 10:15:30", FormatUtils.timestampFormatter.format(Date(parsed!!)))
-        } finally {
-            Locale.setDefault(original)
+        }
+    }
+
+    @Test
+    fun parseDate_treatsYearsOutsidePickerRangeAsUnreadable() {
+        listOf("UTC", "Asia/Kolkata", "America/New_York").forEach { zoneId ->
+            withDefaultTimeZone(zoneId, FormatUtils.timestampFormatter) {
+                assertPickerYearRangeBoundaries()
+            }
+        }
+    }
+
+    @Test
+    fun parseDate_usesGregorianYearUnderNonGregorianLocale() {
+        withDefaultLocale(Locale.forLanguageTag("th-TH-u-ca-buddhist")) {
+            val parsed = CsvRowEdit.parseDate("2025-10-09 10:15:30")
+            assertNotNull(parsed)
+            assertEquals("2025-10-09 10:15:30", FormatUtils.timestampFormatter.format(Date(parsed!!)))
         }
     }
 
